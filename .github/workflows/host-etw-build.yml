@@ -130,14 +130,14 @@ jobs:
           retention-days: 14
 
       - name: Bind live worker from exact build
-        if: github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && ((github.event_name == 'workflow_dispatch' && inputs.live_provider_smoke == true && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/live-provider-v0.0.286')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-provider-v0.0.286' && github.run_attempt == 1 && contains(github.event.pull_request.title, 'v0.0.286')))
+        if: (github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && ((github.event_name == 'workflow_dispatch' && inputs.live_provider_smoke == true && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/live-provider-v0.0.286')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-provider-v0.0.286' && github.run_attempt == 1 && contains(github.event.pull_request.title, 'v0.0.286')))) || (github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-census-345' && github.run_attempt == 1 && contains(github.event.pull_request.title, '0.2.0-dev.345'))
         id: live_worker
         run: |
           $p=Join-Path $PWD 'native/build/x64/publish_references.exe'
           if (!(Test-Path -LiteralPath $p)) {throw 'Native publisher missing'}
           "sha256=$((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Upload exact native worker for manual live smoke
-        if: github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && ((github.event_name == 'workflow_dispatch' && inputs.live_provider_smoke == true && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/live-provider-v0.0.286')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-provider-v0.0.286' && github.run_attempt == 1 && contains(github.event.pull_request.title, 'v0.0.286')))
+        if: (github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && ((github.event_name == 'workflow_dispatch' && inputs.live_provider_smoke == true && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/live-provider-v0.0.286')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-provider-v0.0.286' && github.run_attempt == 1 && contains(github.event.pull_request.title, 'v0.0.286')))) || (github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-census-345' && github.run_attempt == 1 && contains(github.event.pull_request.title, '0.2.0-dev.345'))
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: live-native-worker-input
@@ -201,6 +201,34 @@ jobs:
           if ($LASTEXITCODE -ne 0) {throw 'Native process inventory smoke failed'}
           Write-Host "HOST-PROVISION-MS $($sw.ElapsedMilliseconds)"
           @{schema_version=1; provisioning_ms=$sw.ElapsedMilliseconds; installer_signature=[string]$sig.Status; runner_image=$env:ImageVersion; python=(& $python --version)} | ConvertTo-Json -Compress | Set-Content -Encoding utf8 (Join-Path $root 'provisioning.json')
+      - name: Fetch same-run native provider worker
+        if: (github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && ((github.event_name == 'workflow_dispatch' && inputs.live_provider_smoke == true && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/live-provider-v0.0.286')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-provider-v0.0.286' && github.run_attempt == 1 && contains(github.event.pull_request.title, 'v0.0.286')))) || (github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-census-345' && github.run_attempt == 1 && contains(github.event.pull_request.title, '0.2.0-dev.345'))
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: live-native-worker-input
+          path: ${{ runner.temp }}/host-inputs/live-worker
+      - name: Bounded native census first frozen ten
+        if: github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-census-345' && github.run_attempt == 1 && contains(github.event.pull_request.title, '0.2.0-dev.345')
+        timeout-minutes: 25
+        env:
+          WORKER_SHA256: ${{ needs.host-trace-build.outputs.live_worker_sha256 }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP 'host-inputs'
+          $worker=Join-Path $root 'live-worker/publish_references.exe'
+          $zlib=Join-Path $root 'base/zlib1.dll'
+          $python=Join-Path $root 'venv/Scripts/python.exe'
+          & $python -m e2e.host.live_census --worker $worker --worker-sha256 $env:WORKER_SHA256 --zlib $zlib --scratch (Join-Path $env:RUNNER_TEMP 'census-private') --output (Join-Path $env:RUNNER_TEMP 'census-public/report.json') *> (Join-Path $env:RUNNER_TEMP 'census-private-runner.log')
+          if ($LASTEXITCODE -ne 0) {throw 'Bounded census incomplete; review sanitized receipt'}
+      - name: Retain census metadata only
+        if: always() && (github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-census-345' && github.run_attempt == 1 && contains(github.event.pull_request.title, '0.2.0-dev.345'))
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: live-census-pilot-metadata-only
+          path: ${{ runner.temp }}/census-public/report.json
+          if-no-files-found: warn
+          retention-days: 90
+
       - name: Actual foobar2000 paired synthetic playback (hosted grade)
         env:
           RECEIPT_SHA256: ${{ needs.host-trace-build.outputs.receipt_sha256 }}
@@ -292,12 +320,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Fetch same-run native provider worker
-        if: github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && ((github.event_name == 'workflow_dispatch' && inputs.live_provider_smoke == true && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/live-provider-v0.0.286')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-provider-v0.0.286' && github.run_attempt == 1 && contains(github.event.pull_request.title, 'v0.0.286')))
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: live-native-worker-input
-          path: ${{ runner.temp }}/host-inputs/live-worker
       - name: Bounded live native chart, offer and archive-inspection smoke
         if: github.actor == github.repository_owner && github.repository == 'bgonz808/foo_doujinstyle' && ((github.event_name == 'workflow_dispatch' && inputs.live_provider_smoke == true && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test/live-provider-v0.0.286')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/live-provider-v0.0.286' && github.run_attempt == 1 && contains(github.event.pull_request.title, 'v0.0.286')))
         timeout-minutes: 15
