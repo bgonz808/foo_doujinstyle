@@ -46,3 +46,5 @@ Archive phase adds --zlib and --zlib-sha256. CLI pins identities, invokes one
 native step per process, fsyncs sanitized receipts and stops on errors/pause.
 The native ledger is authoritative, not the CLI log. No live traffic in CI.
 Do not execute before Windows integration and policy/egress qualification.
+
+Revision 343 merges the qualified r340 migration audit into the census candidate; no new live traffic or production promotion.
