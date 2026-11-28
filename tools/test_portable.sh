@@ -69,6 +69,10 @@ for contract in catalog_search_frontend catalog_chart_frontend catalog_legacy_li
   timed "${contract}_compile" "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite "native/test_${contract}.cpp" build-linux/sqlite3.o -o "build-linux/test_${contract}"
   timed "${contract}_run" "build-linux/test_${contract}"
 done
+# Census selection calls the real shared provider validators; reuse their
+# already-compiled production object and the same link dependencies/coverage.
+timed catalog_census_step_compile "$CXX" "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_census_step.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_census_step
+timed catalog_census_step_run build-linux/test_catalog_census_step
 export DOUJINSTYLE_TEST_PUBLISHER="$PWD/build-linux/publish_references"
 export LD_PRELOAD="$PWD/build-linux/libsqlite3.so${LD_PRELOAD:+:$LD_PRELOAD}"
 "$PYTHON" -m tools.portable_test_suite --junit build-linux/quality/tests/portable.xml
