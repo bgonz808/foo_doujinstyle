@@ -48,3 +48,10 @@ The native ledger is authoritative, not the CLI log. No live traffic in CI.
 Do not execute before Windows integration and policy/egress qualification.
 
 Revision 343 merges the qualified r340 migration audit into the census candidate; no new live traffic or production promotion.
+
+Revision 344: r343 Windows builds/BinSkim and four other required workflows
+passed; portable contract link omitted shared descriptor implementation
+(parse_mega_link and validate_url). Reuse the already compiled descriptor and
+utf8proc objects and existing dependency/coverage flags. Strict analysis
+returned zero; portable gate failed before the new test executed. No change
+to production behavior, no live requests.
