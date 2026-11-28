@@ -30,6 +30,7 @@
 #include "catalog_chart_job.hpp"
 #include "catalog_idle_details.hpp"
 #include "catalog_idle_frontend.hpp"
+#include "catalog_census_step.hpp"
 #include "catalog_search_frontend.hpp"
 #include "catalog_chart_frontend.hpp"
 #include "catalog_explicit_job_frontend.hpp"
@@ -445,7 +446,10 @@ public:
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const bool all_forms = request.value("all_forms", false);
-            const auto fetch = [all_forms, db_path](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
+            auto* census_budget=doujin::census_transport::current;
+            if (census_budget && request.value("workers",3)!=1) throw std::runtime_error("Census requires one offer worker");
+            const auto fetch = [all_forms, db_path, census_budget](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
+                doujin::census_transport::Scope census_scope(census_budget);
                 if (stop.stop_requested())
                     throw std::runtime_error("Native offer job cancelled");
                 // Refuse to replay a POST from an earlier interrupted worker.
@@ -645,6 +649,55 @@ public:
         }
 #endif
         const auto db_path = request.at("db").get<std::string>();
+        if (operation == "catalog_census_status") {
+            const auto db=doujin::connect(db_path,SQLITE_OPEN_READONLY);
+            return doujin::census_step::status(db.get());
+        }
+        if (operation == "catalog_census_step") {
+#ifndef _WIN32
+            throw std::runtime_error("Live native census requires Windows");
+#else
+            // Separate opt-in dedicated-worker mode. Existing live smoke
+            // allowlist rejects this operation. No PR workflow enables it.
+            if (!doujin::live_flag(L"DOUJIN_CENSUS_APPROVED") || request.value("policy_reviewed",false)!=true)
+                throw std::runtime_error("Dedicated census requires explicit policy approval");
+            if (doujin::census_transport::current)
+                throw std::runtime_error("Nested census denied");
+            const auto phase=request.at("phase").get<std::string>();
+            const auto now=[] {return std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();};
+            const auto db=doujin::connect(db_path,SQLITE_OPEN_READWRITE);
+            auto version=doujin::prepare(db.get(),"PRAGMA user_version");
+            doujin::next(version.get());
+            if (sqlite3_column_int(version.get(),0)!=2) throw std::runtime_error("Census requires migrated v2 catalog");
+            version.reset();
+            auto job=doujin::census_step::reserve(db.get(),request.at("ids"),phase,now());
+            if (job.is_null()) return {{"status","no-fresh-job"},{"campaign",doujin::census_step::status(db.get())}};
+            doujin::census_transport::Budget budget;
+            doujin::census_transport::Scope scope(&budget);
+            Json result;
+            // The reservation remains inflight if anything throws or the
+            // worker is terminated. Never automatically replay uncertain work.
+            if (phase=="offers")
+                result=run({{"operation","catalog_offer_batch"},{"db",db_path},
+                    {"ids",Json::array({job.at("target")})},{"workers",1},{"all_forms",true}});
+            else
+                result=run({{"operation","catalog_archive_dispatch"},{"db",db_path},
+                    {"jobs",Json::array({Json{{"id",job.at("target")},{"headers",false},{"cover",false}}})},
+                    {"ids",Json::array({job.at("release_id")})},{"workers",1},
+                    {"headers",false},{"cover",false},{"host_zlib",request.at("host_zlib")}});
+            const auto& rows=result.at(phase=="offers"?"results":"events");
+            if (!rows.is_array() || rows.size()!=1 || rows.at(0).at("id")!=job.at("target"))
+                throw std::runtime_error("Incomplete census result: operator review required");
+            const bool paused=!budget.pause.empty() || result.value("rate_limited",false) ||
+                result.value("cancelled",false);
+            const bool observed=phase=="offers"?rows.at(0).at("error").is_null():rows.at(0).at("ok")==true;
+            const std::string outcome=paused?"paused":observed?"observed":"failed";
+            doujin::census_step::finish(db.get(),job,budget,outcome,now(),paused);
+            return {{"status",outcome},{"job",job},{"transport",doujin::census_step::summary(budget)},
+                {"campaign",doujin::census_step::status(db.get())}};
+#endif
+        }
         if (operation == "catalog_browse_step") {
             auto db = doujin::connect(request.at("db").get<std::string>(), SQLITE_OPEN_READWRITE);
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
@@ -680,8 +733,11 @@ public:
             if (!jobs.empty())
                 throw std::runtime_error("Native WinHTTP archive probing requires Windows");
 #endif
-            const auto fetch = [&, idle](const doujin::archive_dispatch::Task& task,
+            auto* census_budget=doujin::census_transport::current;
+            if (census_budget && (idle || request.value("workers",3)!=1)) throw std::runtime_error("Census requires one archive worker");
+            const auto fetch = [&, idle, census_budget](const doujin::archive_dispatch::Task& task,
                                          std::stop_token stop) -> Json {
+                doujin::census_transport::Scope census_scope(census_budget);
                 if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
 #ifdef _WIN32
                 // Every archive probe has its OWN transport/ZIP reader; the
