@@ -1,6 +1,8 @@
 #include "catalog_census_step.hpp"
 #include <cassert>
 #include <iostream>
+#include <filesystem>
+#include <random>
 
 using namespace doujin;
 using namespace doujin::census_step;
@@ -29,6 +31,8 @@ int main() {
     assert(status(db.get()).at("blocked")==false);
     assert(status(db.get()).at("bytes_charged")==600);
     rejects([&]{reserve(db.get(),ids,"offers",102);});
+    rejects([&]{reserve(db.get(),Json::array({1,2,3,4}),"offers",103);});
+    assert(status(db.get()).at("families").at("site").at("observed_received")==500);
     auto next_job=reserve(db.get(),ids,"offers",103);
     assert(next_job.at("target")==1);
     census_transport::Budget paused(false);
@@ -69,5 +73,28 @@ int main() {
     assert(census_transport::current==nullptr);
     {census_transport::Scope scope(&calls);assert(census_transport::current==&calls);}
     assert(census_transport::current==nullptr);
+    census_transport::Budget wrong(false,census_transport::Origin::site);
+    rejects([&]{wrong.begin("www.mediafire.com",true,443,0);});
+    assert(wrong.total.requests==0);
+    // Exercise an interrupted native reservation across actual database close
+    // and reopen. No simulated in-memory restart or implicit lease reclaim.
+    const auto folder=std::filesystem::temp_directory_path()/
+        ("doujin-census-contract-"+std::to_string(std::random_device{}())+"-"+std::to_string(std::random_device{}()));
+    assert(std::filesystem::create_directory(folder));
+    const auto path=(folder/"catalog.sqlite").string();
+    {
+        auto persisted=connect(path,SQLITE_OPEN_CREATE|SQLITE_OPEN_READWRITE);
+        initialize_catalog(persisted.get(),{{"wal",false},{"legacy",Json::array()}});
+        execute(persisted.get(),"INSERT INTO releases(id,listing,seen) VALUES(1,'{}',1)");
+        auto held=reserve(persisted.get(),Json::array({1}),"offers",100);
+        assert(held.at("target")==1);
+    }
+    {
+        auto persisted=connect(path,SQLITE_OPEN_READWRITE);
+        assert(status(persisted.get()).at("blocked")==true);
+        assert(status(persisted.get()).at("families").at("site").at("requests_charged")==census_transport::max_requests);
+        rejects([&]{reserve(persisted.get(),Json::array({1}),"offers",100000);});
+    }
+    std::filesystem::remove_all(folder);
     std::cout<<"CENSUS-STEP contract passed\n";
 }

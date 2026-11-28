@@ -31,7 +31,8 @@ struct Counts {std::uint64_t requests=0, sent=0, received=0;};
 class Budget {
 public:
     using Clock=std::chrono::steady_clock;
-    explicit Budget(bool pace=true) : pacing_(pace), deadline_(Clock::now()+std::chrono::seconds(90)) {}
+    explicit Budget(bool pace=true, std::optional<Origin> permitted=std::nullopt)
+        : pacing_(pace), deadline_(Clock::now()+std::chrono::seconds(90)), permitted_(permitted) {}
     Counts total;
     std::array<Counts,static_cast<std::size_t>(Origin::count)> families{};
     std::string pause;
@@ -41,6 +42,7 @@ public:
         Origin family;
         try { family=origin(host); }
         catch (const std::runtime_error&) { stop("Census transport destination denied"); }
+        if (permitted_ && family!=*permitted_) stop("Census cross-family exchange denied");
         auto& c=families[static_cast<std::size_t>(family)];
         if (total.requests>=max_requests || c.requests>=origin_requests)
             stop("Census exchange budget exhausted");
@@ -77,7 +79,7 @@ public:
 private:
     bool pacing_;
     Clock::time_point deadline_,last_{};
-    std::optional<Origin> active_;
+    std::optional<Origin> permitted_,active_;
     static std::uint64_t remaining(const Counts& c,std::uint64_t cap) {
         return cap-c.sent-c.received;
     }

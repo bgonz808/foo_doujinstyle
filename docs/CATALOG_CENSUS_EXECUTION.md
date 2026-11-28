@@ -34,3 +34,15 @@ Portable native ledger/budget contract; live Windows transport enforcement
 and persisted restart test still require qualification. No live run performed,
 no persistent VM provisioned, no automatic release verdict. Do not run until
 exact-head Windows CI, dedicated host egress/policy review, and migration audit.
+
+Revision 342: bind exact ordered cohort to the private campaign, persist
+provider-family reservation/actual counters (2048 exchanges/128 MiB each;
+combined global cap unchanged), deny cross-family exchanges. Test persisted
+inflight state across database close/reopen. Development-only operator CLI:
+
+    python -m tools.catalog_census_run --worker <exe> --worker-sha256 <sha> --commit <sha> --manifest <private-manifest> --manifest-sha256 <sha> --catalog <working-v2-db> --phase offers --steps 10 --policy-reviewed --output <new-private-jsonl>
+
+Archive phase adds --zlib and --zlib-sha256. CLI pins identities, invokes one
+native step per process, fsyncs sanitized receipts and stops on errors/pause.
+The native ledger is authoritative, not the CLI log. No live traffic in CI.
+Do not execute before Windows integration and policy/egress qualification.
