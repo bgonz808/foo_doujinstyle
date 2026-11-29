@@ -1,5 +1,5 @@
 import unittest
-from e2e.host.live_census import robots_allowed
+from e2e.host.live_census import robots_allowed, robots_decision
 
 class LiveCensusPolicy(unittest.TestCase):
     def test_policy(self):
@@ -10,3 +10,19 @@ class LiveCensusPolicy(unittest.TestCase):
         self.assertFalse(robots_allowed(r("User-agent: *\nDisallow: /*?foo"),[1]))
         self.assertFalse(robots_allowed({"status":429},[1]))
         self.assertTrue(robots_allowed({"status":404},[1]))
+
+    def test_policy_diagnostics(self):
+        def r(text): return {"status":200,"body":text.encode().hex()}
+        x=robots_decision(r("User-agent: *\nDisallow: /"),[1,2])
+        self.assertEqual(x["reason"],"paths-disallowed")
+        self.assertEqual(x["blocked_paths"],2)
+        self.assertEqual(robots_decision({"status":403},[1])["reason"],"http-access-denied")
+        self.assertEqual(robots_decision({"status":429},[1])["reason"],"http-rate-limit")
+        self.assertEqual(robots_decision({"status":302},[1])["reason"],"http-unavailable")
+        x=robots_decision(r("User-agent: *\nDisallow: /*?foo\nCrawl-delay: 10"),[1])
+        self.assertEqual(x["reason"],"unsupported-policy-directives")
+        self.assertEqual(x["pattern_rules"],1)
+        self.assertEqual(x["delay_directives"],1)
+        self.assertFalse(x["allowed"])
+        self.assertNotIn("Disallow",str(x))
+        self.assertFalse(robots_allowed(r("<html>access denied</html>"),[1]))

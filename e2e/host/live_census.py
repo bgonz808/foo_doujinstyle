@@ -20,8 +20,8 @@ from tools.catalog_census_run import receipt
 ROOT=Path(__file__).resolve().parents[2]
 SITE="https://doujinstyle.com"
 COHORT=ROOT/"quality/census-pilot-public-ids.json"
-MAX_OFFERS=10
-MAX_ARCHIVES=20
+MAX_OFFERS=25
+MAX_ARCHIVES=40
 
 
 def require(ok,message):
@@ -37,7 +37,7 @@ def authorized():
             and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
             and os.environ.get("GITHUB_HEAD_REF")=="test/live-census-345"
             and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-            and (ROOT/"REVISION").read_text().strip()=="345")
+            and (ROOT/"REVISION").read_text().strip()=="346")
 
 
 def rpc(worker,command,env):
@@ -55,26 +55,53 @@ def public_url(ident):
     return f"{SITE}/?p=page&type=1&id={ident}"
 
 
-def robots_allowed(result,ids):
+def robots_decision(result,ids):
     status=result.get("status")
+    out={"http_status":status if type(status) is int else None,"allowed":False,
+         "reason":"http-unavailable","body_bytes":0,"body_sha256":None,
+         "pattern_rules":0,"delay_directives":0,"request_rate_directives":0,
+         "blocked_paths":None}
     if status in (404,410):
-        return True
+        out.update(allowed=True,reason="policy-not-found")
+        return out
     if status!=200:
-        return False
-    raw=bytes.fromhex(result.get("body",""))
-    require(len(raw)<=64*1024,"robots-size")
-    text=raw.decode("utf-8-sig",errors="strict")
-    # Conservative: unsupported pattern / delay directives need manual review,
-    # not an implied permission. Do not bypass excluded paths.
+        out["reason"]="http-rate-limit" if status==429 else "http-access-denied" if status in (401,403) else "http-unavailable"
+        return out
+    try:
+        raw=bytes.fromhex(result.get("body",""))
+        require(len(raw)<=64*1024,"robots-size")
+        out.update(body_bytes=len(raw),body_sha256=sha256(raw).hexdigest())
+        text=raw.decode("utf-8-sig",errors="strict")
+    except (ValueError,TypeError):
+        out["reason"]="invalid-policy-document"
+        return out
+    # Preserve the previous fail-closed rule policy. Diagnose rather than
+    # ignoring unsupported directives or attempting different origins.
     for line in text.splitlines():
         line=line.split("#",1)[0].strip()
         key,sep,value=line.partition(":")
-        if sep and (key.strip().lower() in ("crawl-delay","request-rate") or
-                    (key.strip().lower() in ("allow","disallow") and any(c in value for c in "*$"))):
-            return False
+        key=key.strip().lower()
+        if not sep:
+            continue
+        if key=="crawl-delay": out["delay_directives"]+=1
+        if key=="request-rate": out["request_rate_directives"]+=1
+        if key in ("allow","disallow") and any(c in value for c in "*$"):
+            out["pattern_rules"]+=1
+    if out["pattern_rules"] or out["delay_directives"] or out["request_rate_directives"]:
+        out["reason"]="unsupported-policy-directives"
+        return out
+    if not any(line.partition(":")[0].strip().lower()=="user-agent" for line in text.splitlines()) and text.strip() and any(not line.lstrip().startswith("#") and line.strip() for line in text.splitlines()):
+        out["reason"]="unrecognized-policy-document"
+        return out
     robot=RobotFileParser()
     robot.parse(text.splitlines())
-    return all(robot.can_fetch("foobar2000 DoujinStyle",public_url(i)) for i in ids)
+    out["blocked_paths"]=sum(not robot.can_fetch("foobar2000 DoujinStyle",public_url(i)) for i in ids)
+    out.update(allowed=out["blocked_paths"]==0,reason="allowed" if out["blocked_paths"]==0 else "paths-disallowed")
+    return out
+
+
+def robots_allowed(result,ids):
+    return robots_decision(result,ids)["allowed"]
 
 
 def projection(db,ids):
@@ -153,12 +180,19 @@ def execute(a):
         # One bounded, read-only preflight using existing approved native
         # site-resource allowlist. Separate from census exchange accounting.
         robots=rpc(worker,{"operation":"site_resource","kind":"robots","url":SITE+"/robots.txt","cap":65536},env)
-        evidence["policy"]["robots_preflight"]="allowed" if robots_allowed(robots,ids) else "denied-or-ambiguous"
+        decision=robots_decision(robots,ids)
+        evidence["policy"]["decision"]=decision
+        evidence["policy"]["robots_preflight"]="allowed" if decision["allowed"] else "denied-or-ambiguous"
         save()
         if evidence["policy"]["robots_preflight"]!="allowed":
             evidence["status"]="policy-paused";save();return 2
+        # Stop early enough to persist an explicit partial report before CI
+        # timeout. Individual RPCs have their own 120s subprocess watchdog.
+        deadline=time.monotonic()+17*60
         for phase,limit in (("offers",MAX_OFFERS),("archives",MAX_ARCHIVES)):
             for _ in range(limit):
+                if time.monotonic()+125>deadline:
+                    evidence["status"]="partial-time-budget";save();return 0
                 require(file_digest(worker)==a.worker_sha256,"worker-changed")
                 require(file_digest(zlib)==evidence["zlib_sha256"],"zlib-changed")
                 row=receipt(rpc(worker,{"operation":"catalog_census_step","db":str(db),
@@ -170,7 +204,7 @@ def execute(a):
                     evidence["status"]="paused";save();return 2
                 # Failed observations stay in the denominator. No retries.
                 time.sleep(3)
-        evidence["status"]="completed-bounded-pilot"
+        evidence["status"]="completed-bounded-pilot" if evidence["census"]["release_status"]["offer_unchecked"]==0 else "partial-bounded-pilot"
         save()
         return 0
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError):

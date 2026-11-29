@@ -20,3 +20,5 @@ slice, not resetting or retrying completed IDs. Raw working catalog persistence
 on a private runner remains separate. Hosted pilot is not an independent
 network-egress or private seed migration qualification. No live result until
 the artifact is observed and verified.
+
+Revision 346: r345 artifact 15286492309 verified SHA-256 c6d93009860ab912d0d9ca823aed3f629274c3acfa30e2d2ae05cd57a76971b4. Policy-paused before any offer/archive steps; all ten not-run. Previous report failed to retain HTTP status or decision reason. This candidate performs a new bounded read-only policy preflight, preserves fail-closed behavior, and reports HTTP status, normalized reason, rule counts, blocked-path count and body digest. No bypass, alternate origin, or POST retry. Expand the exact original prefix to 25 IDs, up to 40 directory inspections, a 17-minute soft execution budget, native campaign and per-family limits unchanged. Only proceed if policy allows; no claim of permission from a diagnostic. The earlier 10 were never attempted. Cross-run sanitized continuation still pending.
