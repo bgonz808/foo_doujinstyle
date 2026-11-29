@@ -25,7 +25,7 @@ ROOT=Path(__file__).resolve().parents[2]
 COHORT=ROOT/"quality/census-pilot-public-ids.json"
 SITE="https://doujinstyle.com"
 PACE_SECONDS=10
-PRIOR_REPORT_SHA256="1bb618e44c2e0532194cc6d18243473d7f8d9bb00684be88a47d2e692928981e"
+PRIOR_REPORT_SHA256="39b699650a7ad31a7b765393995b46aca20b7d4e9ac3419444a06cacb85213e6"
 COHORT_IDS_SHA256="28b2c7711b6e94ce194ce71db870e70ae7d4e651edb7e169a4db112ebf77eee0"
 
 
@@ -45,7 +45,7 @@ def authorized():
         and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
         and os.environ.get("GITHUB_HEAD_REF")=="test/native-index-census-351"
         and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-        and (ROOT/"REVISION").read_text().strip()=="352")
+        and (ROOT/"REVISION").read_text().strip()=="353")
 
 
 def failure_class(error):
@@ -75,7 +75,7 @@ def failure_detail(error,phase):
         elif "offer destination" in low: stage="offer-redirect"
         elif "no download offer" in low: stage="form-discovery"
         elif "previous post" in low: stage="post-ledger";reason="unresolved-post"
-        elif "mega" in low and ("public file" in low or "public-file" in low):
+        elif "mega" in low and ("public file" in low or "public-file" in low or "download quota" in low):
             stage="mega-api"
             for word,kind in (("quota","quota"),("blocked","blocked"),("temporarily unavailable","temporary-unavailable"),("unavailable","unavailable")):
                 if word in low: reason=kind;break
@@ -140,6 +140,17 @@ def should_pause(result):
     if result.get("rate_limited") or result.get("cancelled"): return True
     return any(failure_class(e.get("error")) in ("http-401","http-403","http-429","http-503")
                for e in result.get("events",[]))
+
+
+def archive_defer_reason(host, digest, paused_providers, historical_copies):
+    if host in paused_providers: return "provider-paused"
+    if digest in historical_copies: return "prior-copy-no-replay"
+    return None
+
+
+def provider_stop(result):
+    if should_pause(result): return True
+    return any(failure_detail(e.get("error"),"archives")["reason"] in ("quota","blocked","temporary-unavailable") for e in result.get("events",[]))
 
 
 def host_family(host):
@@ -244,15 +255,14 @@ def execute(a):
     require(sha256(json.dumps(ids,separators=(",",":")).encode()).hexdigest()==COHORT_IDS_SHA256,"frozen-cohort-digest")
     require(file_digest(a.prior)==PRIOR_REPORT_SHA256,"prior-report-digest")
     previous=json.loads(a.prior.read_text(encoding="utf-8"))
-    require(previous["status"]=="interrupted-or-refused" and previous["commit"]=="ba5f597446fe7a513b144f60ad57c299bbfad28b","prior-run")
+    require(previous["status"]=="paused" and previous["commit"]=="0b06eb0df180c95a87dcd0f1ae25bd2d1a7f391e","prior-run")
     prior=[r for r in previous["cumulative"]["releases"] if r["offer_status"]!="not-run"]
-    require([r["id"] for r in prior]==ids[:101] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
-    legacy={2500:"unsupported-destination",28508:"missing-redirect",2230:"unsupported-destination",1173:"unsupported-destination",2014:"unsupported-destination",396:"unsupported-destination",239:"unsupported-destination",2813:"unsupported-destination",5331:"unsupported-destination",160:"unsupported-destination",7941:"unsupported-destination"}
-    for row in prior:
-        row["offer_diagnostic"]={"reason":legacy.get(row["id"],"historical-unrecorded") if row["offer_status"]=="failed" else "none","stage":"historical-unrecorded"}
-        for copy in row["copies"]:
-            copy["url_subtype"]="historical-unrecorded"
-            copy["archive_diagnostic"]={"reason":"historical-unrecorded","stage":"historical-unrecorded"}
+    require([r["id"] for r in prior]==ids[:166] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
+    require(previous["steps"][-1]["phase"]=="archives" and previous["steps"][-1]["failure_class"]=="http-403","prior-provider-stop")
+    denied=[c for c in prior[-1]["copies"] if c["inspection_status"]=="failed" and c.get("archive_diagnostic",{}).get("http_status")==403]
+    require(len(denied)==1 and denied[0]["host"]=="mediafire.com","prior-provider-identity")
+    paused_providers={"mediafire.com":{"reason":"http-403","release_id":prior[-1]["id"],"copy_sha256":denied[0]["copy_sha256"],"source_run_id":previous["run_id"]}}
+    historical_copies={c["copy_sha256"] for row in prior for c in row["copies"]}
     pending=ids[len(prior):]
     quarantined=set(previous.get("quarantined_release_ids",[]))|{2472}
     a.scratch.mkdir(parents=True,exist_ok=False)
@@ -265,8 +275,9 @@ def execute(a):
               "worker_identity":identity,"zlib_sha256":file_digest(zlib),
               "cohort_sha256":file_digest(COHORT),"cohort":ids,"pace_seconds":PACE_SECONDS,
               "steps":[],"policy":{"mode":"existing-user-initiated-advisory"},
-              "prior_artifact_id":15293495315,"prior_zip_sha256":"4413fb0222adaec39882a4a8c4cb7a1a2aa79f77f6feaf0aac4d637e3e9a4876",
-              "prior_receipt_sha256":PRIOR_REPORT_SHA256,"quarantined_release_ids":sorted(quarantined)}
+              "prior_artifact_id":15294695895,"prior_zip_sha256":"5e99c74738d502cdc6066a0fd8168c24368caf2aab6d431c09f8c77cb59aca36",
+              "prior_receipt_sha256":PRIOR_REPORT_SHA256,"quarantined_release_ids":sorted(quarantined),
+              "paused_providers":paused_providers,"deferred_copies":{}}
     started=time.monotonic()
     last_report=started-60
     last_count=0
@@ -274,6 +285,11 @@ def execute(a):
         nonlocal last_report,last_count
         if db.exists():
             evidence["census"]=projection(db,pending)
+            for row in evidence["census"]["releases"]:
+                for copy in row["copies"]:
+                    deferred=evidence["deferred_copies"].get(copy["copy_sha256"])
+                    if deferred and copy["inspection_status"]=="not-run":
+                        copy["archive_diagnostic"]={"stage":"selection","reason":deferred}
             evidence["cumulative"]=combine(prior,evidence["census"]["releases"],ids)
         tmp=a.output.with_suffix(".tmp")
         tmp.write_text(json.dumps(evidence,sort_keys=True,indent=2)+"\n",encoding="utf-8")
@@ -293,7 +309,9 @@ def execute(a):
                     "inspection_status":cumulative["inspection_status"],
                     "member_interactions":cumulative["member_interactions"],
                     "quarantined_count":len(evidence.get("quarantined_release_ids",[])),
-                    "unknown_archive_reasons":dict(Counter(c.get("archive_diagnostic",{}).get("reason","historical-unrecorded") for row in cumulative["releases"] for c in row["copies"] if c["archive"]=="unknown")),
+                    "paused_providers":sorted(paused_providers),
+                    "deferred_distinct_copies":dict(Counter(evidence["deferred_copies"].values())),
+                    "unknown_archive_reasons":dict(Counter(c.get("archive_diagnostic",{}).get("reason","historical-unrecorded") for c in {c["copy_sha256"]:c for row in cumulative["releases"] for c in row["copies"]}.values() if c["archive"]=="unknown")),
                     "failure_classes":dict(Counter(x["failure_class"] for x in evidence["steps"] if x.get("failure_class") not in ("none",None))),
                     "status":evidence["status"]}
                 print("CENSUS-PROGRESS "+json.dumps(reading,sort_keys=True,separators=(",",":")),flush=True)
@@ -357,6 +375,17 @@ def execute(a):
             for job in result.get("archives",[]):
                 copy=job["id"]
                 if copy in inspected: continue
+                with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True) as con:
+                    record=con.execute("SELECT host,destination FROM copies WHERE id=?",(copy,)).fetchone()
+                require(record is not None,"archive-copy-identity")
+                host,destination=record
+                digest=sha256(destination.encode()).hexdigest()
+                defer=archive_defer_reason(host,digest,paused_providers,historical_copies)
+                if defer:
+                    evidence["deferred_copies"][digest]=defer
+                    inspected.add(copy)
+                    save()
+                    continue
                 if time.monotonic()+delay+30>deadline: break
                 time.sleep(delay)
                 response=publisher.request(db,"catalog_archive_dispatch",
@@ -366,9 +395,10 @@ def execute(a):
                 inspected.add(copy)
                 evidence["steps"].append({"phase":"archives","copy_id":copy,"events":1,
                     "failure_class":failure_class(records[0].get("error"))})
+                if provider_stop(response):
+                    detail=failure_detail(records[0].get("error"),"archives")
+                    paused_providers[host]={"reason":detail["reason"],"release_id":ident,"copy_sha256":digest,"source_run_id":evidence["run_id"]}
                 save()
-                if should_pause(response):
-                    evidence["status"]="paused";save();return 2
         evidence["status"]="completed" if evidence["census"]["release_status"]["offer_unchecked"]==0 else "partial"
         save()
         return 0
@@ -390,7 +420,7 @@ def main():
     p.add_argument("--worker-sha256",required=True)
     try: return execute(p.parse_args())
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError) as exc:
-        safe=str(exc) if type(exc) is ValueError and str(exc) in ("authorization","worker-pin","zlib","cohort","frozen-cohort-digest","prior-report-digest","prior-run","prior-prefix","identity") else type(exc).__name__
+        safe=str(exc) if type(exc) is ValueError and str(exc) in ("authorization","worker-pin","zlib","cohort","frozen-cohort-digest","prior-report-digest","prior-run","prior-prefix","prior-provider-stop","prior-provider-identity","identity") else type(exc).__name__
         print("CENSUS-PREFLIGHT "+safe,flush=True)
         return 2
 

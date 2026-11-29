@@ -1,5 +1,5 @@
 import unittest
-from e2e.host.native_index_census import should_pause, combine, failure_class, failure_detail, url_subtype, safe_form_diagnostics
+from e2e.host.native_index_census import should_pause, combine, failure_class, failure_detail, url_subtype, safe_form_diagnostics, archive_defer_reason, provider_stop
 
 class NativeCensusPauseTests(unittest.TestCase):
     def test_pause(self):
@@ -27,3 +27,12 @@ class NativeCensusPauseTests(unittest.TestCase):
         value=safe_form_diagnostics({"offer_diagnostics":[{"slot":1,"stage":"redirect","http_status":302,"redirect_shape":"http","location":"https://secret"}]})
         self.assertEqual(value[0]["redirect_shape"],"http")
         self.assertNotIn("secret",str(value))
+
+    def test_provider_isolation(self):
+        denied={"events":[{"error":"MediaFire archive link resolution failed: HTTP 403"}]}
+        self.assertTrue(provider_stop(denied))
+        self.assertTrue(provider_stop({"events":[{"error":"MEGA download quota reached"}]}))
+        self.assertFalse(provider_stop({"events":[{"error":"Native archive ZIP member exceeds 32-bit inflate limit"}]}))
+        self.assertEqual(archive_defer_reason("mediafire.com","a",{"mediafire.com":{}},set()),"provider-paused")
+        self.assertIsNone(archive_defer_reason("mega.nz","b",{"mediafire.com":{}},set()))
+        self.assertEqual(archive_defer_reason("mega.nz","b",{},{"b"}),"prior-copy-no-replay")
