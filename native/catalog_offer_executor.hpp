@@ -166,7 +166,8 @@ inline Json commit(sqlite3* db, const Completed& completed, std::int64_t now) {
         {"observed_sources", nullptr}});
     return {{"id", completed.id}, {"offers", offers}, {"statuses", std::move(statuses)}, {"error", error},
             {"copies", copies}, {"had_observation", !observation.is_null()},
-            {"rate_limited", answer.value("rate_limited", false)}};
+            {"rate_limited", answer.value("rate_limited", false)},
+            {"diagnostics", answer.value("diagnostics", Json())}};
 }
 
 // Fetch is called on at most `workers` native threads. Report is called ONLY

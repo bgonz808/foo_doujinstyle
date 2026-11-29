@@ -31,6 +31,47 @@ inline std::string percent_encode(std::string_view value, std::string_view reser
     return result;
 }
 
+// Preserve the wire spelling of URI path/query data. Do not run decoded
+// filenames, Unicode normalization or form decoding over an HTTP target.
+inline std::string wire_http_url(std::string_view url) {
+    const auto scheme_end = url.find("://");
+    if (scheme_end == url.npos) throw std::runtime_error("Missing HTTP URL scheme");
+    auto scheme = lower_ascii(std::string(url.substr(0, scheme_end)));
+    if (scheme != "http" && scheme != "https") throw std::runtime_error("Unexpected HTTP URL scheme");
+    const auto first = url.find_first_of("/?#", scheme_end + 3);
+    const auto authority = scheme + "://" + std::string(url.substr(scheme_end + 3, first - (scheme_end + 3)));
+    validate_url(authority);
+    // Reject raw control and backslash ambiguity rather than hiding it behind escaping.
+    for (const unsigned char c : url)
+        if (c < 32 || c == 127 || c == '\\') throw std::runtime_error("Invalid HTTP URL character");
+    const auto fragment = url.find('#', scheme_end + 3);
+    const auto suffix = first == url.npos || first == fragment ? std::string_view{} :
+        url.substr(first, fragment == url.npos ? url.npos : fragment - first);
+    for (std::size_t i=0; i<suffix.size(); ++i) {
+        if (suffix[i] != '%') continue;
+        constexpr std::string_view digits = "0123456789abcdefABCDEF";
+        if (i+2 >= suffix.size() || digits.find(suffix[i+1]) == digits.npos || digits.find(suffix[i+2]) == digits.npos)
+            throw std::runtime_error("Malformed HTTP URL percent escape");
+        i += 2;
+    }
+    const auto q = suffix.find('?');
+    auto out = authority + percent_encode(suffix.substr(0,q), "/%:@!inline std::string offer_location('()*+,;=");
+    if (q != suffix.npos) out += '?' + percent_encode(suffix.substr(q+1), "/%:@!inline std::string offer_location('()*+,;=?");
+    validate_url(out);
+    return out;
+}
+
+inline std::string wire_http_location(std::string_view base, std::string_view location) {
+    return wire_http_url(resolve_url(base, location));
+}
+
+inline std::string wire_request_target(std::string_view url) {
+    validate_url(url);
+    const auto start = url.find_first_of("/?", url.find("://")+3);
+    if (start == url.npos) return "/";
+    return (url[start]=='?' ? "/" : "") + std::string(url.substr(start));
+}
+
 inline std::string offer_location(const std::string& action, const OfferResponse& response) {
     if (response.status < 200 || response.status >= 400)
         throw std::runtime_error("DoujinStyle offer returned HTTP " + std::to_string(response.status));
@@ -48,14 +89,8 @@ inline std::string offer_location(const std::string& action, const OfferResponse
     if (name == "doujinstyle.com" || name == "www.doujinstyle.com" ||
         name == "doujinstyle.com." || name == "www.doujinstyle.com.")
         throw std::runtime_error("Unexpected download offer destination");
-    if (end == target.npos) return target;
-    const auto path_end = target.find_first_of("?#", end);
-    const auto path = std::string_view(target).substr(end, path_end - end);
-    auto result = authority + percent_encode(path, "/%:@!$&'()*+,;=");
+    auto result = wire_http_url(target);
     const auto fragment = target.find('#', end);
-    if (path_end != target.npos && target[path_end] == '?' && path_end + 1 != std::min(fragment, target.size()))
-        result += '?' + percent_encode(std::string_view(target).substr(path_end + 1, fragment - path_end - 1),
-                                       "/%:@!$&'()*+,;=?");
     if (fragment != target.npos && fragment + 1 != target.size())
         result += '#' + percent_encode(std::string_view(target).substr(fragment + 1), "/%:@!$&'()*+,;=?");
     if (result.size() > 8192) throw std::runtime_error("Download offer URL exceeds its byte limit");

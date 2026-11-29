@@ -25,7 +25,8 @@ inline bool site_url(std::string_view url) {
 
 inline std::string resolve_url(std::string_view base, std::string_view target) {
     if (target.empty()) return std::string(base);
-    if (target.starts_with("//")) return "https:" + std::string(target);
+    if (target.starts_with("//")) return std::string(base.substr(0, base.find(':') + 1)) + std::string(target);
+    if (target.starts_with('#')) return std::string(base.substr(0, base.find('#'))) + std::string(target);
     if (target.find(':') < target.find_first_of("/?#")) return std::string(target);
     base = base.substr(0, base.find_first_of("?#"));
     const auto slash = base.find('/', base.find("://") + 3);
@@ -52,6 +53,12 @@ inline std::string resolve_url(std::string_view base, std::string_view target) {
     std::string output(host);
     for (const auto& part : components) { output += '/'; output += part; }
     if (components.empty()) output += '/';
+    else {
+        const auto original_path = std::string_view(path).substr(0, suffix);
+        // The component scan already retains a terminal empty segment for '/'.
+        // Only terminal dot segments need an explicit directory separator.
+        if ((original_path.ends_with("/.") || original_path.ends_with("/..")) && !output.ends_with('/')) output += '/';
+    }
     if (suffix != path.npos) output += std::string_view(path).substr(suffix);
     return output;
 }

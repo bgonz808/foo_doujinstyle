@@ -56,6 +56,18 @@ inline ContentRange check_mediafire_range(std::string_view range, std::string_vi
 #include <mutex>
 
 namespace doujin {
+// Optional request evidence for native dispatch. A scope belongs to the worker
+// thread and is destroyed before its result leaves that thread.
+inline thread_local nlohmann::ordered_json* catalog_http_trace = nullptr;
+struct CatalogHttpTraceScope {
+    nlohmann::ordered_json* previous;
+    explicit CatalogHttpTraceScope(nlohmann::ordered_json& rows)
+        : previous(catalog_http_trace) { catalog_http_trace = &rows; }
+    ~CatalogHttpTraceScope() { catalog_http_trace = previous; }
+    CatalogHttpTraceScope(const CatalogHttpTraceScope&) = delete;
+    CatalogHttpTraceScope& operator=(const CatalogHttpTraceScope&) = delete;
+};
+
 class MediaFireHttp {
     using Json = nlohmann::json;
 
@@ -69,6 +81,11 @@ class MediaFireHttp {
 
     [[noreturn]] static void fail(const char* stage, DWORD error = GetLastError()) {
         if(auto* observed=live_smoke::current) observed->failed("worker_winhttp",error);
+        if (catalog_http_trace && !catalog_http_trace->empty()) {
+            auto& row = catalog_http_trace->back();
+            row["winhttp_stage"] = stage;
+            row["winhttp_code"] = error;
+        }
         throw std::runtime_error(std::string("WinHTTP ") + stage + " failed (" + std::to_string(error) + ")");
     }
 
@@ -114,20 +131,15 @@ class MediaFireHttp {
         return utf8(header(request, WINHTTP_QUERY_LOCATION));
     }
 
-    static std::string combine(const std::string& base, const std::wstring& location) {
-        std::array<wchar_t, 8193> result{};
-        DWORD capacity = static_cast<DWORD>(result.size());
-        if (FAILED(UrlCombineW(wide(base).c_str(), location.c_str(), result.data(), &capacity, URL_DONT_ESCAPE_EXTRA_INFO)))
-            throw std::runtime_error("Invalid MediaFire redirect or download location");
-        auto url = utf8(result.data());
-        if (const auto fragment = url.find('#'); fragment != url.npos) url.resize(fragment);
-        validate_url(url);
-        return url;
+    static std::string combine(const std::string& base, std::string_view location) {
+        return discovery::wire_http_location(base, location);
     }
 
     template<typename Reply>
     auto exchange(const std::string& url, const wchar_t* method, const std::string& referring_url,
                   std::string_view policy, const std::wstring& headers, std::string body, Reply reply) {
+        if (catalog_http_trace && catalog_http_trace->size() < 128)
+            catalog_http_trace->push_back({{"method", method[0] == L'P' ? "POST" : "GET"}, {"http_status", nullptr}, {"stage", "request-construction"}});
         const auto address = wide(url);
         URL_COMPONENTS parts{};
         parts.dwStructSize = sizeof parts;
@@ -138,8 +150,7 @@ class MediaFireHttp {
         live_smoke::Observation observation;
         live_smoke::Scope scope(live_smoke_enabled()?&observation:nullptr);
         observation.begin(lower_ascii(utf8(host)),parts.nScheme,parts.nPort,url,method,body.size());
-        std::wstring path = parts.dwUrlPathLength ? std::wstring(parts.lpszUrlPath, parts.dwUrlPathLength) : L"/";
-        if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+        const auto path = wide(discovery::wire_request_target(url));
         const Handle connection(WinHttpConnect(session_.value, host.c_str(), parts.nPort, 0));
         if (!connection.value) fail("connection");
         const auto referer = wide(navigation_referrer(referring_url, url, policy));
@@ -156,6 +167,7 @@ class MediaFireHttp {
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof autologon))
             fail("credential policy");
         const auto length = static_cast<DWORD>(body.size());
+        if (catalog_http_trace && !catalog_http_trace->empty()) catalog_http_trace->back()["stage"] = "send-receive";
         if (!WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
             body.empty() ? WINHTTP_NO_REQUEST_DATA : body.data(), length, length, 0) ||
             !WinHttpReceiveResponse(request.value, nullptr))
@@ -165,7 +177,12 @@ class MediaFireHttp {
                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &bytes, WINHTTP_NO_HEADER_INDEX))
             fail("status");
         observation.headers(request.value,status);
+        if (catalog_http_trace && !catalog_http_trace->empty()) {
+            catalog_http_trace->back()["http_status"] = status;
+            catalog_http_trace->back()["stage"] = "response-headers";
+        }
         auto result=reply(request.value, status);
+        if (catalog_http_trace && !catalog_http_trace->empty()) catalog_http_trace->back()["stage"] = "complete";
         observation.complete=true;observation.failure_stage="none";
         return result;
     }
@@ -174,12 +191,13 @@ class MediaFireHttp {
     auto get(std::string url, const std::string& referring_url, std::string policy,
              const std::wstring& headers, Allowed allowed, Reply reply) {
         using Result = std::invoke_result_t<Reply, HINTERNET, DWORD, const std::string&>;
+        url = discovery::wire_http_url(url);
         for (unsigned redirects = 0; redirects <= 5; ++redirects) {
             if (!allowed(url)) throw std::runtime_error("Unexpected catalog request destination");
             auto result = exchange(url, L"GET", referring_url, policy, headers, {},
                 [&](HINTERNET request, DWORD status) -> std::optional<Result> {
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    if (const auto location = header(request, WINHTTP_QUERY_LOCATION); !location.empty()) {
+                    if (const auto location = offer_header(request); !location.empty()) {
                         if (const auto next = response_policy(request); !next.empty()) policy = next;
                         url = combine(url, location);
                         return {};
@@ -232,8 +250,8 @@ public:
                 if (status != 200) return {{"status", status}};
                 const auto page = read(request, 1024 * 1024);
                 const auto link = extract_mediafire_download(page, response_policy(request));
-                const auto base = link.base.empty() ? effective : combine(effective, wide(link.base));
-                const auto target = combine(base, wide(link.href));
+                const auto base = link.base.empty() ? effective : combine(effective, link.base);
+                const auto target = combine(base, link.href);
                 if (!mediafire_index_url(target, false))
                     throw std::runtime_error("Unexpected MediaFire download destination");
                 return {{"status", status}, {"url", target}, {"referrer", effective}, {"policy", link.policy}};

@@ -45,7 +45,7 @@ def authorized():
         and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
         and os.environ.get("GITHUB_HEAD_REF")=="test/native-index-census-351"
         and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-        and (ROOT/"REVISION").read_text().strip()=="353")
+        and (ROOT/"REVISION").read_text().strip()=="356")
 
 
 def failure_class(error):
@@ -136,9 +136,67 @@ def safe_form_diagnostics(listing):
     return out
 
 
+def event_diagnostic(event,phase):
+    error=event.get("error")
+    detail=failure_detail(error,phase)
+    native=event.get("diagnostics") or {}
+    allowed_stages=("post-ledger","post-owner","session-init","release-get","form-discovery","offer-resolution","archive-probe")
+    stage=native.get("stage")
+    detail["native_stage"]=stage if stage in allowed_stages else "unrecorded"
+    hops=[]
+    for hop in native.get("http",[])[:128]:
+        if not isinstance(hop,dict): continue
+        status=hop.get("http_status")
+        code=hop.get("winhttp_code")
+        hop_stage=hop.get("stage")
+        hops.append({"method":hop.get("method") if hop.get("method") in ("GET","POST") else "unknown",
+            "http_status":status if type(status) is int and 100<=status<=599 else None,
+            "stage":hop_stage if hop_stage in ("request-construction","send-receive","response-headers","complete") else "unknown",
+            "winhttp_code":code if type(code) is int and 0<=code<=0xffffffff else None,
+            "winhttp_stage":hop.get("winhttp_stage") if hop.get("winhttp_stage") in ("URL parsing","text conversion","connection","request","redirect configuration","credential policy","response","status","header","body read","timeout configuration","session") else None})
+    detail["http_hops"]=hops
+    if detail["http_status"] is None and hops: detail["http_status"]=hops[-1]["http_status"]
+    if error: detail["error_fingerprint"]=sha256(error.encode("utf-8","replace")).hexdigest()
+    return detail
+
+
+def acquisition_outcome(event,detail):
+    if not event.get("error"): return "observed"
+    if detail["reason"]=="no-offer" and event.get("had_observation") and detail.get("http_status")==200:
+        return "observed-no-offer"
+    if event.get("offers"): return "partial-observation"
+    if detail["reason"] in ("unsupported-destination","missing-redirect") and event.get("had_observation") and detail.get("http_hops"):
+        return "observed-unresolved"
+    return "acquisition-failed"
+
+
+class CircuitBreaker:
+    # No automatic reset after an open circuit, and no retry of an uncertain POST.
+    def __init__(self, consecutive=3, window=10, maximum=5):
+        self.consecutive=consecutive
+        self.window=window
+        self.maximum=maximum
+        self.history=[]
+        self.streak=0
+        self.open=False
+
+    def record(self, outcome):
+        failed=outcome=="acquisition-failed"
+        self.streak=self.streak+1 if failed else 0
+        self.history=(self.history+[failed])[-self.window:]
+        self.open=self.open or self.streak>=self.consecutive or (len(self.history)==self.window and sum(self.history)>=self.maximum)
+        return self.open
+
+    def state(self):
+        return {"open":self.open,"consecutive_acquisition_failures":self.streak,
+            "window_count":len(self.history),"window_failures":sum(self.history),
+            "consecutive_limit":self.consecutive,"window_limit":self.maximum,"window_size":self.window}
+
+
 def should_pause(result):
     if result.get("rate_limited") or result.get("cancelled"): return True
-    return any(failure_class(e.get("error")) in ("http-401","http-403","http-429","http-503")
+    return any(failure_class(e.get("error")) in ("http-401","http-403","http-429","http-503") or
+               any(h.get("http_status") in (401,403,429,503) for h in event_diagnostic(e,"offers")["http_hops"])
                for e in result.get("events",[]))
 
 
@@ -278,6 +336,10 @@ def execute(a):
               "prior_artifact_id":15294695895,"prior_zip_sha256":"5e99c74738d502cdc6066a0fd8168c24368caf2aab6d431c09f8c77cb59aca36",
               "prior_receipt_sha256":PRIOR_REPORT_SHA256,"quarantined_release_ids":sorted(quarantined),
               "paused_providers":paused_providers,"deferred_copies":{}}
+    breaker=CircuitBreaker()
+    offer_evidence={}
+    archive_evidence={}
+    evidence["circuit_breaker"]=breaker.state()
     started=time.monotonic()
     last_report=started-60
     last_count=0
@@ -286,11 +348,15 @@ def execute(a):
         if db.exists():
             evidence["census"]=projection(db,pending)
             for row in evidence["census"]["releases"]:
+                if row["id"] in offer_evidence: row.update(offer_evidence[row["id"]])
                 for copy in row["copies"]:
+                    if copy["copy_sha256"] in archive_evidence: copy["archive_diagnostic"]=archive_evidence[copy["copy_sha256"]]
                     deferred=evidence["deferred_copies"].get(copy["copy_sha256"])
                     if deferred and copy["inspection_status"]=="not-run":
                         copy["archive_diagnostic"]={"stage":"selection","reason":deferred}
             evidence["cumulative"]=combine(prior,evidence["census"]["releases"],ids)
+            evidence["acquisition_outcomes"]=dict(Counter(row.get("acquisition_outcome","historical-"+row["offer_status"]) for row in evidence["cumulative"]["releases"]))
+            evidence["circuit_breaker"]=breaker.state()
         tmp=a.output.with_suffix(".tmp")
         tmp.write_text(json.dumps(evidence,sort_keys=True,indent=2)+"\n",encoding="utf-8")
         tmp.replace(a.output)
@@ -304,7 +370,7 @@ def execute(a):
                 rate=max(0,attempted-len(prior))/elapsed
                 reading={"attempted":attempted,"target":len(ids),"elapsed_seconds":round(elapsed),
                     "releases_per_minute":round(rate*60,2),"estimated_remaining_seconds":round((len(ids)-attempted)/rate) if rate else None,
-                    "release_status":statuses,"distinct_copies":cumulative["distinct_copies"],
+                    "release_status":statuses,"acquisition_outcomes":evidence["acquisition_outcomes"],"circuit_breaker":breaker.state(),"distinct_copies":cumulative["distinct_copies"],
                     "hosts":cumulative["hosts"],"archives":cumulative["archives"],
                     "inspection_status":cumulative["inspection_status"],
                     "member_interactions":cumulative["member_interactions"],
@@ -360,8 +426,12 @@ def execute(a):
             result=publisher.request(db,"catalog_index_dispatch",ids=[ident],workers=1,all_forms=True)
             events=result.get("events")
             require(isinstance(events,list) and len(events)==1 and events[0]["id"]==ident,"native-result")
-            reason=failure_class(events[0].get("error"))
-            evidence["steps"].append({"phase":"offers","release_id":ident,"events":1,"failure_class":reason})
+            detail=event_diagnostic(events[0],"offers")
+            reason=detail["reason"]
+            outcome=acquisition_outcome(events[0],detail)
+            offer_evidence[ident]={"offer_diagnostic":detail,"acquisition_outcome":outcome}
+            opened=breaker.record(outcome)
+            evidence["steps"].append({"phase":"offers","release_id":ident,"events":1,"failure_class":reason,"diagnostic":detail,"acquisition_outcome":outcome})
             pending_posts=publisher.request(db,"catalog_post_attempts")
             unresolved={p["id"] for p in pending_posts}
             quarantined.update(unresolved)
@@ -369,6 +439,8 @@ def execute(a):
             save()
             if should_pause(result) or (ident in unresolved and reason not in ("missing-redirect","unsupported-destination","not-found")):
                 evidence["status"]="paused";save();return 2
+            if opened:
+                evidence["status"]="circuit-open";save();return 2
             # Interleave directory probes so a later site pause does not
             # discard the archive plans already discovered. Per-copy dedup
             # within the run; no full downloads or header/artwork reads.
@@ -393,13 +465,16 @@ def execute(a):
                 records=response.get("events",[])
                 require(len(records)==1 and records[0]["id"]==copy,"archive-event")
                 inspected.add(copy)
+                detail=event_diagnostic(records[0],"archives")
+                archive_evidence[digest]=detail
                 evidence["steps"].append({"phase":"archives","copy_id":copy,"events":1,
-                    "failure_class":failure_class(records[0].get("error"))})
+                    "failure_class":detail["reason"],"diagnostic":detail})
                 if provider_stop(response):
                     detail=failure_detail(records[0].get("error"),"archives")
                     paused_providers[host]={"reason":detail["reason"],"release_id":ident,"copy_sha256":digest,"source_run_id":evidence["run_id"]}
                 save()
         evidence["status"]="completed" if evidence["census"]["release_status"]["offer_unchecked"]==0 else "partial"
+        if evidence["acquisition_outcomes"].get("acquisition-failed",0): evidence["status"]="completed-with-acquisition-failures" if evidence["status"]=="completed" else "partial-with-acquisition-failures"
         save()
         return 0
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError) as exc:

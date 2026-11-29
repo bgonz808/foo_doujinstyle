@@ -446,6 +446,10 @@ public:
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const bool all_forms = request.value("all_forms", false);
             const auto fetch = [all_forms, db_path](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
+                Json trace = Json::array();
+                doujin::CatalogHttpTraceScope trace_scope(trace);
+                std::string stage = "post-ledger";
+                try {
                 if (stop.stop_requested())
                     throw std::runtime_error("Native offer job cancelled");
                 // Refuse to replay a POST from an earlier interrupted worker.
@@ -454,10 +458,11 @@ public:
                     auto audit = doujin::connect(db_path, SQLITE_OPEN_READONLY);
                     if (doujin::post_attempt::pending(audit.get(), task.id))
                         return {{"observation", nullptr}, {"offers", Json::array()},
-                            {"error", "Previous POST outcome unresolved; manual review required"}};
+                            {"error", "Previous POST outcome unresolved; manual review required"}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 }
                 // Per-release owner is stable for multiple forms within this
                 // job, but cannot coincide with an owner from an earlier run.
+                stage = "post-owner";
                 std::random_device entropy;
                 std::string owner;
                 for (int i = 0; i != 4; ++i) {
@@ -467,15 +472,19 @@ public:
                 }
                 // Cookies for a detail GET and its POST must belong to the
                 // same release, not leak to another concurrent release.
+                stage = "session-init";
                 doujin::MediaFireHttp session;
+                stage = "release-get";
                 const auto document = session.catalog_document(task.url, doujin::catalog_html_limit,
                                                                  doujin::discovery::site_url);
                 if (document.status == 429)
                     return {{"observation", nullptr}, {"offers", Json::array()},
-                            {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}};
+                            {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 if (document.status != 200)
                     throw std::runtime_error("DoujinStyle release returned HTTP " + std::to_string(document.status));
+                stage = "form-discovery";
                 doujin::discovery::ReleaseOffers release(task.id, document);
+                stage = "offer-resolution";
                 auto result = release.resolve(all_forms, doujin::discovery::site_url,
                     [&](const auto& action, const auto& source, const auto& policy, const auto& body) {
                         if (stop.stop_requested())
@@ -491,7 +500,14 @@ public:
                 if (result.at("error").is_string() &&
                     result.at("error").get_ref<const std::string&>().find("HTTP 429") != std::string::npos)
                     result["rate_limited"] = true;
+                result["diagnostics"] = {{"stage",stage},{"http",trace}};
                 return result;
+                } catch (const std::exception& error) {
+                    const std::string message(error.what());
+                    return {{"observation",nullptr},{"offers",Json::array()},{"error",message.substr(0,2048)},
+                        {"rate_limited",message.find("HTTP 429") != std::string::npos},
+                        {"diagnostics",{{"stage",stage},{"http",trace}}}};
+                }
             };
             if (operation == "catalog_index_dispatch")
                 return doujin::index_dispatch::run(db.get(), request.at("ids"),
@@ -688,6 +704,9 @@ public:
                 // publisher's IPC frontend remains on the coordinator thread.
                 if (idle) (void)run({{"operation", "idle_wait"}});
                 if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
+                Json trace = Json::array();
+                doujin::CatalogHttpTraceScope trace_scope(trace);
+                try {
                 Publisher peer;
                 auto archive = peer.run({{"operation", "archive_inspect_job"},
                     {"url", task.url}, {"referrer", task.referrer},
@@ -697,7 +716,13 @@ public:
                 const auto payload = archive.value("cover_payload", Json());
                 archive.erase("cover_payload");
                 return {{"archive", std::move(archive)}, {"cover_payload", payload},
-                        {"error", nullptr}};
+                        {"error", nullptr}, {"diagnostics", {{"stage","archive-probe"},{"http",trace}}}};
+                } catch (const std::exception& error) {
+                    const std::string message(error.what());
+                    return {{"archive",nullptr},{"error",message.substr(0,2048)},
+                        {"rate_limited",message.find("HTTP 429") != std::string::npos},
+                        {"diagnostics",{{"stage","archive-probe"},{"http",trace}}}};
+                }
 #else
                 (void)task;
                 (void)idle;

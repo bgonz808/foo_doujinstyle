@@ -1,5 +1,5 @@
 import unittest
-from e2e.host.native_index_census import should_pause, combine, failure_class, failure_detail, url_subtype, safe_form_diagnostics, archive_defer_reason, provider_stop
+from e2e.host.native_index_census import should_pause, combine, failure_class, failure_detail, url_subtype, safe_form_diagnostics, archive_defer_reason, provider_stop, event_diagnostic, acquisition_outcome, CircuitBreaker
 
 class NativeCensusPauseTests(unittest.TestCase):
     def test_pause(self):
@@ -36,3 +36,28 @@ class NativeCensusPauseTests(unittest.TestCase):
         self.assertEqual(archive_defer_reason("mediafire.com","a",{"mediafire.com":{}},set()),"provider-paused")
         self.assertIsNone(archive_defer_reason("mega.nz","b",{"mediafire.com":{}},set()))
         self.assertEqual(archive_defer_reason("mega.nz","b",{},{"b"}),"prior-copy-no-replay")
+
+    def test_systemic_failure_breaker(self):
+        b=CircuitBreaker()
+        for i in range(3):
+            event={"error":"unexpected private detail","had_observation":False}
+            detail=event_diagnostic(event,"offers")
+            self.assertNotIn("private detail",str(detail))
+            self.assertEqual(acquisition_outcome(event,detail),"acquisition-failed")
+            self.assertEqual(b.record("acquisition-failed"),i==2)
+        self.assertTrue(b.record("observed"))
+        c=CircuitBreaker()
+        for i in range(10):
+            self.assertEqual(c.record("acquisition-failed" if i%2==0 else "observed"),i==9)
+        d=CircuitBreaker()
+        for _ in range(1000): self.assertFalse(d.record("observed-no-offer"))
+
+    def test_native_status_hops(self):
+        event={"error":"Unexpected catalog request destination","diagnostics":{"stage":"release-get","http":[{"method":"GET","http_status":302,"stage":"complete","url":"private"},{"method":"GET","http_status":403,"stage":"complete"}]}}
+        detail=event_diagnostic(event,"offers")
+        self.assertEqual(detail["http_status"],403)
+        self.assertEqual(detail["native_stage"],"release-get")
+        self.assertNotIn("private",str(detail))
+        self.assertTrue(should_pause({"events":[event]}))
+        negative={"error":"No download offer was found","had_observation":True,"diagnostics":{"stage":"form-discovery","http":[{"method":"GET","http_status":200,"stage":"complete"}]}}
+        self.assertEqual(acquisition_outcome(negative,event_diagnostic(negative,"offers")),"observed-no-offer")
