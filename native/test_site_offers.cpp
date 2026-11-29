@@ -182,4 +182,17 @@ int main(int argc, char** argv) {
     }));
     assert(rejected([&] { failed.submit(25, "3", allowed, submit); }));
     assert(posts == 1);
+    ReleaseOffers diagnosed(25, {200, page, document, ""});
+    const auto outcome = diagnosed.resolve(true, allowed, [](const auto&...) {
+        return OfferResponse{302, "http://example.test/private?secret=xyz"};
+    });
+    const auto& diag = outcome.at("observation").at("offer_diagnostics").at(0);
+    assert(diag.at("stage") == "redirect" && diag.at("http_status") == 302);
+    assert(diag.at("redirect_shape") == "http" && diag.at("outcome") == "failed");
+    assert(diag.dump().find("secret") == std::string::npos);
+    ReleaseOffers accepted(25, {200, page, document, ""});
+    const auto good = accepted.resolve(true, allowed, [](const auto&...) {
+        return OfferResponse{302, "https://www.mediafire.com/file/abc/test.zip"};
+    });
+    assert(good.at("observation").at("offer_diagnostics").at(0).at("stage") == "resolved");
 }

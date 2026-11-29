@@ -159,7 +159,7 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
         {"error", error}, {"ok", error.is_null()}, {"cover_payload", cover},
         {"format", archive.is_object() ? archive.value("format", Json()) : Json()},
         {"audio_members", archive.is_object() ? archive.value("audio_members", Json()) : Json()},
-        {"archive_http", compact_http}};
+        {"archive_http", compact_http}, {"diagnostics", reply.value("diagnostics", Json())}};
     return event;
 }
 
