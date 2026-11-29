@@ -73,6 +73,9 @@ int main() {
     assert(census_transport::current==nullptr);
     {census_transport::Scope scope(&calls);assert(census_transport::current==&calls);}
     assert(census_transport::current==nullptr);
+    census_transport::Budget path_policy(false,census_transport::Origin::site,10,"User-agent: *\nDisallow: /private");
+    rejects([&]{path_policy.begin("doujinstyle.com",true,443,0,"/private");});
+    assert(path_policy.total.requests==0);
     census_transport::Budget wrong(false,census_transport::Origin::site);
     rejects([&]{wrong.begin("www.mediafire.com",true,443,0);});
     assert(wrong.total.requests==0);

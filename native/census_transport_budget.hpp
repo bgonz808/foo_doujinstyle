@@ -2,6 +2,7 @@
 // Optional dedicated census scope. Counts application WinHTTP exchanges and
 // request/response BODY bytes, not TCP/TLS/header bytes or OS retransmissions.
 // Single worker only. Scope is explicitly propagated to native fetch threads.
+#include "catalog_robots_advisory.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -31,25 +32,34 @@ struct Counts {std::uint64_t requests=0, sent=0, received=0;};
 class Budget {
 public:
     using Clock=std::chrono::steady_clock;
-    explicit Budget(bool pace=true, std::optional<Origin> permitted=std::nullopt)
-        : pacing_(pace), deadline_(Clock::now()+std::chrono::seconds(90)), permitted_(permitted) {}
+    explicit Budget(bool pace=true, std::optional<Origin> permitted=std::nullopt,
+                    unsigned delay_seconds=1, std::string site_policy={})
+        : pacing_(pace), deadline_(Clock::now()+std::chrono::seconds(90)), permitted_(permitted),
+          delay_(delay_seconds), site_policy_(std::move(site_policy)) {
+        if (delay_seconds<1 || delay_seconds>60 || site_policy_.size()>65536)
+            throw std::runtime_error("Invalid census pacing or policy");
+    }
     Counts total;
     std::array<Counts,static_cast<std::size_t>(Origin::count)> families{};
     std::string pause;
-    void begin(std::string_view host, bool tls, unsigned port, std::uint64_t sent) {
+    void begin(std::string_view host, bool tls, unsigned port, std::uint64_t sent, std::string_view path="/") {
         check();
         if (!tls || port!=443) stop("Census transport destination denied");
         Origin family;
         try { family=origin(host); }
         catch (const std::runtime_error&) { stop("Census transport destination denied"); }
         if (permitted_ && family!=*permitted_) stop("Census cross-family exchange denied");
+        if (family==Origin::site && !site_policy_.empty()) {
+            const auto verdict=robots_advisory::inspect(site_policy_,path);
+            if (verdict.excluded || verdict.ambiguous) stop("Census site path policy denied");
+        }
         auto& c=families[static_cast<std::size_t>(family)];
         if (total.requests>=max_requests || c.requests>=origin_requests)
             stop("Census exchange budget exhausted");
         if (sent>remaining(total,max_bytes) || sent>remaining(c,origin_bytes))
             stop("Census body budget exhausted");
         if (pacing_ && last_!=Clock::time_point{})
-            std::this_thread::sleep_until(last_+std::chrono::seconds(1));
+            std::this_thread::sleep_until(last_+delay_);
         check();
         active_=family;
         last_=Clock::now();
@@ -80,6 +90,8 @@ private:
     bool pacing_;
     Clock::time_point deadline_,last_{};
     std::optional<Origin> permitted_,active_;
+    std::chrono::seconds delay_;
+    std::string site_policy_;
     static std::uint64_t remaining(const Counts& c,std::uint64_t cap) {
         return cap-c.sent-c.received;
     }

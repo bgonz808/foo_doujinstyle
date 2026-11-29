@@ -6,6 +6,8 @@ sanitized projection leaves scratch. Never rerun a failed live attempt.
 import argparse
 from hashlib import sha256
 import json
+import math
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -37,7 +39,7 @@ def authorized():
             and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
             and os.environ.get("GITHUB_HEAD_REF")=="test/live-census-345"
             and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-            and (ROOT/"REVISION").read_text().strip()=="346")
+            and (ROOT/"REVISION").read_text().strip()=="347")
 
 
 def rpc(worker,command,env):
@@ -60,7 +62,7 @@ def robots_decision(result,ids):
     out={"http_status":status if type(status) is int else None,"allowed":False,
          "reason":"http-unavailable","body_bytes":0,"body_sha256":None,
          "pattern_rules":0,"delay_directives":0,"request_rate_directives":0,
-         "blocked_paths":None}
+         "blocked_paths":None,"crawl_delay_seconds":1}
     if status in (404,410):
         out.update(allowed=True,reason="policy-not-found")
         return out
@@ -83,11 +85,20 @@ def robots_decision(result,ids):
         key=key.strip().lower()
         if not sep:
             continue
-        if key=="crawl-delay": out["delay_directives"]+=1
+        if key=="crawl-delay":
+            out["delay_directives"]+=1
+            # Conservative maximum across all groups, not a reduced limit
+            # inferred from incomplete agent-group matching.
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?",value.strip()):
+                out["reason"]="invalid-crawl-delay";return out
+            delay=float(value.strip())
+            if not math.isfinite(delay) or delay>60:
+                out["reason"]="crawl-delay-exceeds-pilot";return out
+            out["crawl_delay_seconds"]=max(out["crawl_delay_seconds"],math.ceil(delay))
         if key=="request-rate": out["request_rate_directives"]+=1
         if key in ("allow","disallow") and any(c in value for c in "*$"):
             out["pattern_rules"]+=1
-    if out["pattern_rules"] or out["delay_directives"] or out["request_rate_directives"]:
+    if out["pattern_rules"] or out["request_rate_directives"]:
         out["reason"]="unsupported-policy-directives"
         return out
     if not any(line.partition(":")[0].strip().lower()=="user-agent" for line in text.splitlines()) and text.strip() and any(not line.lstrip().startswith("#") and line.strip() for line in text.splitlines()):
@@ -188,6 +199,11 @@ def execute(a):
             evidence["status"]="policy-paused";save();return 2
         # Stop early enough to persist an explicit partial report before CI
         # timeout. Individual RPCs have their own 120s subprocess watchdog.
+        delay=decision["crawl_delay_seconds"]
+        site_policy=bytes.fromhex(robots.get("body","")).decode("utf-8-sig") if decision["http_status"]==200 else ""
+        # Includes the interval after the robots request and between native
+        # processes. Do not start a new site exchange before the full delay.
+        time.sleep(delay+1)
         deadline=time.monotonic()+17*60
         for phase,limit in (("offers",MAX_OFFERS),("archives",MAX_ARCHIVES)):
             for _ in range(limit):
@@ -196,14 +212,16 @@ def execute(a):
                 require(file_digest(worker)==a.worker_sha256,"worker-changed")
                 require(file_digest(zlib)==evidence["zlib_sha256"],"zlib-changed")
                 row=receipt(rpc(worker,{"operation":"catalog_census_step","db":str(db),
-                    "phase":phase,"ids":ids,"policy_reviewed":True,"host_zlib":str(zlib)},env))
+                    "phase":phase,"ids":ids,"policy_reviewed":True,"host_zlib":str(zlib),
+                    "crawl_delay_seconds":delay if phase=="offers" else 1,
+                    "site_policy":site_policy if phase=="offers" else ""},env))
                 evidence["steps"].append(row)
                 save()
                 if row["status"]=="no-fresh-job": break
                 if row["status"]=="paused" or evidence["census"]["unresolved_post_count"]:
                     evidence["status"]="paused";save();return 2
                 # Failed observations stay in the denominator. No retries.
-                time.sleep(3)
+                time.sleep(max(3,delay+1) if phase=="offers" else 3)
         evidence["status"]="completed-bounded-pilot" if evidence["census"]["release_status"]["offer_unchecked"]==0 else "partial-bounded-pilot"
         save()
         return 0

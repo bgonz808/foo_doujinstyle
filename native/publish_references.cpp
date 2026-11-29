@@ -671,9 +671,13 @@ public:
             doujin::next(version.get());
             if (sqlite3_column_int(version.get(),0)!=2) throw std::runtime_error("Census requires migrated v2 catalog");
             version.reset();
+            const auto delay=request.value("crawl_delay_seconds",1u);
+            const auto site_policy=request.value("site_policy",std::string{});
+            if (delay<1 || delay>60 || site_policy.size()>65536)
+                throw std::runtime_error("Invalid census pacing or policy");
             auto job=doujin::census_step::reserve(db.get(),request.at("ids"),phase,now());
             if (job.is_null()) return {{"status","no-fresh-job"},{"campaign",doujin::census_step::status(db.get())}};
-            doujin::census_transport::Budget budget(true,doujin::census_step::family_origin(job.at("family").get<std::string>()));
+            doujin::census_transport::Budget budget(true,doujin::census_step::family_origin(job.at("family").get<std::string>()),delay,site_policy);
             doujin::census_transport::Scope scope(&budget);
             Json result;
             // The reservation remains inflight if anything throws or the

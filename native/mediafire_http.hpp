@@ -158,7 +158,7 @@ class MediaFireHttp {
             fail("credential policy");
         const auto length = static_cast<DWORD>(body.size());
         if (auto* b=census_transport::current)
-            b->begin(lower_ascii(utf8(host)),parts.nScheme==INTERNET_SCHEME_HTTPS,parts.nPort,length);
+            b->begin(lower_ascii(utf8(host)),parts.nScheme==INTERNET_SCHEME_HTTPS,parts.nPort,length,utf8(path));
         if (!WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
             body.empty() ? WINHTTP_NO_REQUEST_DATA : body.data(), length, length, 0) ||
             !WinHttpReceiveResponse(request.value, nullptr))
