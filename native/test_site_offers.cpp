@@ -116,6 +116,12 @@ int main(int argc, char** argv) {
            "/file/fixture/Album+%5Brmz-015%EF%BC%8F6%5D.rar/file?action=check&dkey=one&r=504&dkey=two");
     assert(doujin::discovery::wire_http_location(encoded, "?q=%2f&dkey=a&dkey=b") ==
            "https://www.mediafire.com/file/fixture/Album+%5Brmz-015%EF%BC%8F6%5D.rar/file?q=%2f&dkey=a&dkey=b");
+    assert(doujin::discovery::wire_http_location("https://doujinstyle.com/", "/?p=home&page=1") ==
+           "https://doujinstyle.com/?p=home&page=1");
+    assert(doujin::discovery::wire_http_location("https://example.test/a/b", "/a//") ==
+           "https://example.test/a//");
+    assert(doujin::discovery::wire_http_location("https://example.test/a/b", "/a/.") ==
+           "https://example.test/a/");
     assert(doujin::discovery::wire_http_location(encoded, "../%252F/%2F/") ==
            "https://www.mediafire.com/file/fixture/%252F/%2F/");
     assert(doujin::discovery::wire_http_location("http://127.0.0.1:1234/start", "//127.0.0.1:1234/next/") ==

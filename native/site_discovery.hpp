@@ -55,7 +55,9 @@ inline std::string resolve_url(std::string_view base, std::string_view target) {
     if (components.empty()) output += '/';
     else {
         const auto original_path = std::string_view(path).substr(0, suffix);
-        if (original_path.ends_with('/') || original_path.ends_with("/.") || original_path.ends_with("/..")) output += '/';
+        // The component scan already retains a terminal empty segment for '/'.
+        // Only terminal dot segments need an explicit directory separator.
+        if ((original_path.ends_with("/.") || original_path.ends_with("/..")) && !output.ends_with('/')) output += '/';
     }
     if (suffix != path.npos) output += std::string_view(path).substr(suffix);
     return output;
