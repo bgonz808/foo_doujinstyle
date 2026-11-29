@@ -37,15 +37,44 @@ def public_url(i):
     return f"{SITE}/?p=page&type=1&id={i}"
 
 
-def authorized():
-    return (sys.platform=="win32" and os.environ.get("GITHUB_ACTIONS")=="true"
-        and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
-        and os.environ.get("GITHUB_REPOSITORY")=="bgonz808/foo_doujinstyle"
-        and os.environ.get("GITHUB_ACTOR")=="bgonz808"
-        and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
-        and os.environ.get("GITHUB_HEAD_REF")=="test/native-index-census-351"
-        and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-        and (ROOT/"REVISION").read_text().strip()=="356")
+def authorized(env=None, platform=None):
+    env = os.environ if env is None else env
+    platform = sys.platform if platform is None else platform
+    return (platform=="win32" and env.get("GITHUB_ACTIONS")=="true"
+        and env.get("RUNNER_ENVIRONMENT")=="github-hosted"
+        and env.get("GITHUB_REPOSITORY")=="bgonz808/foo_doujinstyle"
+        and env.get("GITHUB_ACTOR")=="bgonz808"
+        and env.get("GITHUB_EVENT_NAME")=="workflow_dispatch"
+        and env.get("GITHUB_REF")=="refs/heads/main"
+        and env.get("GITHUB_RUN_ATTEMPT")=="1"
+        and env.get("DOUJIN_CENSUS_APPROVED")=="1")
+
+
+def resume_prefix(previous, ids, prior_run, prior_sha):
+    require(str(previous["run_id"])==prior_run,"prior-run")
+    require(previous["cohort"]==ids[:len(previous["cohort"])],"prior-prefix")
+    prior=[r for r in previous["cumulative"]["releases"] if r["offer_status"]!="not-run"]
+    require([r["id"] for r in prior]==ids[:len(prior)] and
+            all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
+    if prior_run=="46220612602":
+        require(prior_sha==PRIOR_REPORT_SHA256 and previous["status"]=="paused" and
+                previous["commit"]=="0b06eb0df180c95a87dcd0f1ae25bd2d1a7f391e" and
+                len(prior)==166,"prior-run")
+        require(previous["steps"][-1]["phase"]=="archives" and previous["steps"][-1]["failure_class"]=="http-403","prior-provider-stop")
+        denied=[c for c in prior[-1]["copies"] if c["inspection_status"]=="failed" and c.get("archive_diagnostic",{}).get("http_status")==403]
+        require(len(denied)==1 and denied[0]["host"]=="mediafire.com","prior-provider-identity")
+        pauses={"mediafire.com":{"reason":"http-403","release_id":prior[-1]["id"],"copy_sha256":denied[0]["copy_sha256"],"source_run_id":previous["run_id"]}}
+    else:
+        # Only a clean, explicitly bounded continuation is automatically eligible.
+        # Policy stops, interrupted runs, ambiguous POSTs and open breakers require review.
+        require(previous["status"]=="partial" and previous.get("launch_mode")=="manual-main-v1"
+                and previous.get("cohort")==ids and len(prior)>=166,"prior-run")
+        require(previous.get("circuit_breaker",{}).get("open")==False,"prior-run")
+        require(not previous.get("census",{}).get("unresolved_post_count"),"prior-run")
+        require(all(row.get("acquisition_outcome")!="acquisition-failed" for row in prior),"prior-run")
+        pauses=previous["paused_providers"]
+        require("mediafire.com" in pauses,"prior-provider-identity")
+    return prior,pauses
 
 
 def failure_class(error):
@@ -311,17 +340,16 @@ def execute(a):
     ids=json.loads(COHORT.read_text())["release_ids"]
     require(len(ids)==1000 and len(set(ids))==1000 and all(type(i) is int and i>0 for i in ids),"cohort")
     require(sha256(json.dumps(ids,separators=(",",":")).encode()).hexdigest()==COHORT_IDS_SHA256,"frozen-cohort-digest")
-    require(file_digest(a.prior)==PRIOR_REPORT_SHA256,"prior-report-digest")
+    require(1<=a.max_new<=834,"batch-limit")
+    require(re.fullmatch(r"[1-9][0-9]{0,19}",a.prior_run) is not None,"prior-run")
+    require(re.fullmatch(r"[0-9a-f]{64}",a.prior_sha256) is not None,"prior-report-digest")
+    require(file_digest(a.prior)==a.prior_sha256,"prior-report-digest")
     previous=json.loads(a.prior.read_text(encoding="utf-8"))
-    require(previous["status"]=="paused" and previous["commit"]=="0b06eb0df180c95a87dcd0f1ae25bd2d1a7f391e","prior-run")
-    prior=[r for r in previous["cumulative"]["releases"] if r["offer_status"]!="not-run"]
-    require([r["id"] for r in prior]==ids[:166] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
-    require(previous["steps"][-1]["phase"]=="archives" and previous["steps"][-1]["failure_class"]=="http-403","prior-provider-stop")
-    denied=[c for c in prior[-1]["copies"] if c["inspection_status"]=="failed" and c.get("archive_diagnostic",{}).get("http_status")==403]
-    require(len(denied)==1 and denied[0]["host"]=="mediafire.com","prior-provider-identity")
-    paused_providers={"mediafire.com":{"reason":"http-403","release_id":prior[-1]["id"],"copy_sha256":denied[0]["copy_sha256"],"source_run_id":previous["run_id"]}}
+    prior,paused_providers=resume_prefix(previous,ids,a.prior_run,a.prior_sha256)
     historical_copies={c["copy_sha256"] for row in prior for c in row["copies"]}
     pending=ids[len(prior):]
+    require(bool(pending),"cohort-complete")
+    selected=pending[:a.max_new]
     quarantined=set(previous.get("quarantined_release_ids",[]))|{2472}
     a.scratch.mkdir(parents=True,exist_ok=False)
     a.output.parent.mkdir(parents=True,exist_ok=False)
@@ -333,8 +361,8 @@ def execute(a):
               "worker_identity":identity,"zlib_sha256":file_digest(zlib),
               "cohort_sha256":file_digest(COHORT),"cohort":ids,"pace_seconds":PACE_SECONDS,
               "steps":[],"policy":{"mode":"existing-user-initiated-advisory"},
-              "prior_artifact_id":15294695895,"prior_zip_sha256":"5e99c74738d502cdc6066a0fd8168c24368caf2aab6d431c09f8c77cb59aca36",
-              "prior_receipt_sha256":PRIOR_REPORT_SHA256,"quarantined_release_ids":sorted(quarantined),
+              "launch_mode":"manual-main-v1","max_new_releases":a.max_new,
+              "prior_run_id":a.prior_run,"prior_receipt_sha256":a.prior_sha256,"quarantined_release_ids":sorted(quarantined),
               "paused_providers":paused_providers,"deferred_copies":{}}
     breaker=CircuitBreaker()
     offer_evidence={}
@@ -420,7 +448,7 @@ def execute(a):
         save()
         deadline=time.monotonic()+300*60
         inspected=set()
-        for ident in pending:
+        for ident in selected:
             if time.monotonic()+delay+30>deadline: break
             time.sleep(delay)
             result=publisher.request(db,"catalog_index_dispatch",ids=[ident],workers=1,all_forms=True)
@@ -493,9 +521,12 @@ def main():
     for name in ("worker","zlib","scratch","output","prior"):
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--worker-sha256",required=True)
+    p.add_argument("--prior-run",required=True)
+    p.add_argument("--prior-sha256",required=True)
+    p.add_argument("--max-new",type=int,required=True)
     try: return execute(p.parse_args())
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError) as exc:
-        safe=str(exc) if type(exc) is ValueError and str(exc) in ("authorization","worker-pin","zlib","cohort","frozen-cohort-digest","prior-report-digest","prior-run","prior-prefix","prior-provider-stop","prior-provider-identity","identity") else type(exc).__name__
+        safe=str(exc) if type(exc) is ValueError and str(exc) in ("authorization","worker-pin","zlib","cohort","frozen-cohort-digest","prior-report-digest","prior-run","prior-prefix","prior-provider-stop","prior-provider-identity","identity","batch-limit","cohort-complete") else type(exc).__name__
         print("CENSUS-PREFLIGHT "+safe,flush=True)
         return 2
 
