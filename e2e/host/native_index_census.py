@@ -23,7 +23,8 @@ ROOT=Path(__file__).resolve().parents[2]
 COHORT=ROOT/"quality/census-pilot-public-ids.json"
 SITE="https://doujinstyle.com"
 PACE_SECONDS=10
-PRIOR=ROOT/"quality/census-r349-observations.json"
+PRIOR_REPORT_SHA256="7d3596ebd8762466fade9c6a476e150804cb60b587b193eb8bc17837114f6534"
+COHORT_IDS_SHA256="28b2c7711b6e94ce194ce71db870e70ae7d4e651edb7e169a4db112ebf77eee0"
 
 
 def require(ok,message):
@@ -40,9 +41,9 @@ def authorized():
         and os.environ.get("GITHUB_REPOSITORY")=="bgonz808/foo_doujinstyle"
         and os.environ.get("GITHUB_ACTOR")=="bgonz808"
         and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
-        and os.environ.get("GITHUB_HEAD_REF")=="test/native-index-census-349"
+        and os.environ.get("GITHUB_HEAD_REF")=="test/native-index-census-351"
         and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-        and (ROOT/"REVISION").read_text().strip()=="350")
+        and (ROOT/"REVISION").read_text().strip()=="351")
 
 
 def failure_class(error):
@@ -76,6 +77,7 @@ def combine(prior,current,ids):
         rows[row["id"]]=row
     require(set(rows)==set(ids),"cohort-mismatch")
     unique={}
+    conflicts=set()
     hosts=defaultdict(set)
     statuses=Counter()
     for row in rows.values():
@@ -87,7 +89,8 @@ def combine(prior,current,ids):
             if old:
                 require(old["host"]==c["host"],"copy-identity-conflict")
                 if old["inspection_status"]=="observed":
-                    require(c["inspection_status"]!="observed" or old==c,"conflicting-archive-evidence")
+                    if c["inspection_status"]=="observed" and old!=c:
+                        conflicts.add(key)
                     continue
             unique[key]=c
     hc=Counter(host_family(c["host"]) for c in unique.values())
@@ -99,7 +102,7 @@ def combine(prior,current,ids):
             members[(host_family(c["host"]),c["archive"],m["method"],m["suffix"],m["encryption"])]+=m["count"]
     return {"cohort_size":len(ids),"release_status":dict(statuses),"distinct_copies":len(unique),
         "hosts":[{"host":h,"copies":n,"releases":len(hosts[h])} for h,n in sorted(hc.items(),key=lambda kv:(-kv[1],kv[0]))],
-        "archives":dict(archives),"inspection_status":dict(checked),
+        "archives":dict(archives),"inspection_status":dict(checked),"conflicting_copy_observations":len(conflicts),
         "member_interactions":[{"host":h,"archive":a,"method":m,"suffix":s,"encryption":e,"members":n}
             for (h,a,m,s,e),n in sorted(members.items())],
         "releases":[rows[i] for i in ids]}
@@ -150,11 +153,15 @@ def execute(a):
     require(file_digest(worker)==a.worker_sha256,"worker-pin")
     require(zlib.is_file(),"zlib")
     ids=json.loads(COHORT.read_text())["release_ids"]
-    require(len(ids)==100 and len(set(ids))==100 and all(type(i) is int and i>0 for i in ids),"cohort")
-    previous=json.loads(PRIOR.read_text())
-    prior=previous["releases"]
-    require([r["id"] for r in prior]==ids[:15] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
+    require(len(ids)==1000 and len(set(ids))==1000 and all(type(i) is int and i>0 for i in ids),"cohort")
+    require(sha256(json.dumps(ids,separators=(",",":")).encode()).hexdigest()==COHORT_IDS_SHA256,"frozen-cohort-digest")
+    require(file_digest(a.prior)==PRIOR_REPORT_SHA256,"prior-report-digest")
+    previous=json.loads(a.prior.read_text(encoding="utf-8"))
+    require(previous["status"]=="completed" and previous["commit"]=="4321e65a302caf6376aa97db5d09245781698514","prior-run")
+    prior=previous["cumulative"]["releases"]
+    require([r["id"] for r in prior]==ids[:100] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
     pending=ids[len(prior):]
+    quarantined=set(previous.get("quarantined_release_ids",[]))|{2472}
     a.scratch.mkdir(parents=True,exist_ok=False)
     a.output.parent.mkdir(parents=True,exist_ok=False)
     db=(a.scratch/"catalog.sqlite").resolve()
@@ -165,15 +172,38 @@ def execute(a):
               "worker_identity":identity,"zlib_sha256":file_digest(zlib),
               "cohort_sha256":file_digest(COHORT),"cohort":ids,"pace_seconds":PACE_SECONDS,
               "steps":[],"policy":{"mode":"existing-user-initiated-advisory"},
-              "prior_artifact_id":previous["artifact_id"],"prior_zip_sha256":previous["zip_sha256"],
-              "prior_receipt_sha256":file_digest(PRIOR)}
+              "prior_artifact_id":15293066117,"prior_zip_sha256":"00fb5d86f7026c1ed776c413ca8476fbf61329212a0bfa4278bdc88b19129816",
+              "prior_receipt_sha256":PRIOR_REPORT_SHA256,"quarantined_release_ids":sorted(quarantined)}
+    started=time.monotonic()
+    last_report=started-60
+    last_count=0
     def save():
+        nonlocal last_report,last_count
         if db.exists():
             evidence["census"]=projection(db,pending)
             evidence["cumulative"]=combine(prior,evidence["census"]["releases"],ids)
         tmp=a.output.with_suffix(".tmp")
         tmp.write_text(json.dumps(evidence,sort_keys=True,indent=2)+"\n",encoding="utf-8")
         tmp.replace(a.output)
+        if "cumulative" in evidence:
+            now=time.monotonic()
+            cumulative=evidence["cumulative"]
+            statuses=cumulative["release_status"]
+            attempted=statuses.get("observed",0)+statuses.get("failed",0)
+            if attempted-last_count>=10 or now-last_report>=60 or evidence["status"]!="started":
+                elapsed=max(now-started,1)
+                rate=max(0,attempted-len(prior))/elapsed
+                reading={"attempted":attempted,"target":len(ids),"elapsed_seconds":round(elapsed),
+                    "releases_per_minute":round(rate*60,2),"estimated_remaining_seconds":round((len(ids)-attempted)/rate) if rate else None,
+                    "release_status":statuses,"distinct_copies":cumulative["distinct_copies"],
+                    "hosts":cumulative["hosts"],"archives":cumulative["archives"],
+                    "inspection_status":cumulative["inspection_status"],
+                    "member_interactions":cumulative["member_interactions"],
+                    "quarantined_count":len(evidence.get("quarantined_release_ids",[])),
+                    "failure_classes":dict(Counter(x["failure_class"] for x in evidence["steps"] if x.get("failure_class") not in ("none",None))),
+                    "status":evidence["status"]}
+                print("CENSUS-PROGRESS "+json.dumps(reading,sort_keys=True,separators=(",",":")),flush=True)
+                last_report,last_count=now,attempted
     save()
     publisher=ReferencePublisher(worker,host_zlib=zlib)
     try:
@@ -210,7 +240,7 @@ def execute(a):
             evidence["status"]="policy-http-paused";save();return 2
         evidence["pace_seconds"]=delay
         save()
-        deadline=time.monotonic()+42*60
+        deadline=time.monotonic()+300*60
         inspected=set()
         for ident in pending:
             if time.monotonic()+delay+30>deadline: break
@@ -222,7 +252,8 @@ def execute(a):
             evidence["steps"].append({"phase":"offers","release_id":ident,"events":1,"failure_class":reason})
             pending_posts=publisher.request(db,"catalog_post_attempts")
             unresolved={p["id"] for p in pending_posts}
-            evidence["quarantined_release_ids"]=sorted(unresolved)
+            quarantined.update(unresolved)
+            evidence["quarantined_release_ids"]=sorted(quarantined)
             save()
             if should_pause(result) or (ident in unresolved and reason not in ("missing-redirect","unsupported-destination","not-found")):
                 evidence["status"]="paused";save();return 2
@@ -258,7 +289,7 @@ def execute(a):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    for name in ("worker","zlib","scratch","output"):
+    for name in ("worker","zlib","scratch","output","prior"):
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--worker-sha256",required=True)
     try: return execute(p.parse_args())
