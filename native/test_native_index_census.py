@@ -1,7 +1,36 @@
 import unittest
+from e2e.host.native_index_census import authorized, resume_prefix
 from e2e.host.native_index_census import should_pause, combine, failure_class, failure_detail, url_subtype, safe_form_diagnostics, archive_defer_reason, provider_stop, event_diagnostic, acquisition_outcome, CircuitBreaker
 
 class NativeCensusPauseTests(unittest.TestCase):
+    def test_manual_authorization(self):
+        env={"GITHUB_ACTIONS":"true","RUNNER_ENVIRONMENT":"github-hosted",
+             "GITHUB_REPOSITORY":"bgonz808/foo_doujinstyle","GITHUB_ACTOR":"bgonz808",
+             "GITHUB_EVENT_NAME":"workflow_dispatch","GITHUB_REF":"refs/heads/main",
+             "GITHUB_RUN_ATTEMPT":"1","DOUJIN_CENSUS_APPROVED":"1"}
+        self.assertTrue(authorized(env,"win32"))
+        for key in env:
+            with self.subTest(key=key):
+                self.assertFalse(authorized({**env,key:"wrong"},"win32"))
+        self.assertFalse(authorized(env,"linux"))
+
+    def test_manual_checkpoint_prefix(self):
+        ids=list(range(1,1001))
+        rows=[{"id":i,"offer_status":"observed" if i<=186 else "not-run",
+               "acquisition_outcome":"observed","copies":[]} for i in ids]
+        previous={"run_id":"1234","cohort":ids,"status":"partial","launch_mode":"manual-main-v1",
+                  "circuit_breaker":{"open":False},"census":{"unresolved_post_count":0},
+                  "paused_providers":{"mediafire.com":{}},"cumulative":{"releases":rows}}
+        prior,pauses=resume_prefix(previous,ids,"1234","a"*64)
+        self.assertEqual(len(prior),186)
+        self.assertIn("mediafire.com",pauses)
+        for change in ({"status":"circuit-open"},{"circuit_breaker":{"open":True}},
+                       {"census":{"unresolved_post_count":1}},{"paused_providers":{}}):
+            with self.assertRaises(ValueError):
+                resume_prefix({**previous,**change},ids,"1234","a"*64)
+        with self.assertRaises(ValueError):
+            resume_prefix(previous,ids,"1235","a"*64)
+
     def test_pause(self):
         for code in (401,403,429,503):
             self.assertTrue(should_pause({"events":[{"error":f"DoujinStyle release returned HTTP {code}"}]}))
