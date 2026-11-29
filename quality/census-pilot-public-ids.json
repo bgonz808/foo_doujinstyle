@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "cohort": "first-25-of-frozen-2026-11-26",
+  "release_ids": [
+    30469,
+    6173,
+    10831,
+    24786,
+    28738,
+    26011,
+    15929,
+    14208,
+    26741,
+    29307,
+    1091,
+    22464,
+    28578,
+    21893,
+    2472,
+    9901,
+    24028,
+    23800,
+    5851,
+    6840,
+    24365,
+    13180,
+    21295,
+    25326,
+    7409
+  ],
+  "scope": "Public catalog release identifiers only; no source database, raw offer, share URL or private manifest."
+}
