@@ -101,6 +101,28 @@ jobs:
             py -3 -m unittest -v native.test_catalog_index_plan_ipc.NativeIndexPlanTests
             if ($LASTEXITCODE -ne 0) { throw 'Worker SQLite contracts failed' }
           }
+      - name: Mandatory native WinHTTP receiving-server URL regression
+        if: matrix.arch == 'x64'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lock = Get-Content -Raw tools/windows-toolchain-lock.json | ConvertFrom-Json
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vcvars = @(& $vswhere -latest -products '*' -find 'VC\Auxiliary\Build\vcvarsall.bat')
+          if ($vcvars.Count -ne 1) { throw 'Expected one MSVC environment initializer' }
+          $root = (Get-Location).Path
+          $scratch = Join-Path $env:RUNNER_TEMP 'wire-url-contract'
+          New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+          Push-Location $scratch
+          try {
+            $command = 'call "' + $vcvars[0] + '" x64 ' + $lock.windows_sdk_version + ' -vcvars_ver=' + $lock.msvc_version + ' && cl.exe /nologo /std:c++20 /utf-8 /EHsc /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DNDEBUG "' + $root + '\native\test_site_offers.cpp" "' + $root + '\native\descriptor.cpp" /Fe:wire-url.exe /link winhttp.lib shlwapi.lib bcrypt.lib'
+            & cmd.exe /d /c $command
+            if ($LASTEXITCODE -ne 0) { throw 'WinHTTP fixture compilation failed' }
+            $env:DOUJINSTYLE_TEST_SITE_SESSION = (Resolve-Path 'wire-url.exe').Path
+          } finally { Pop-Location }
+          & $env:DOUJINSTYLE_TEST_SITE_SESSION
+          if ($LASTEXITCODE -ne 0) { throw 'Native offer URL contract failed' }
+          py -3 -m test_wire_url
+          if ($LASTEXITCODE -ne 0) { throw 'Mandatory WinHTTP receiving-server contract failed or skipped' }
       - name: Local two-PE BinSkim and mitigation gate
         run: ./tools/run_binskim.ps1 -Architecture $env:TARGET_ARCH
       - name: Fetch and verify official pinned LLVM 23.1.6 for Windows

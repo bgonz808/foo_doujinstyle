@@ -55,8 +55,11 @@ inline std::string wire_http_url(std::string_view url) {
         i += 2;
     }
     const auto q = suffix.find('?');
-    auto out = authority + percent_encode(suffix.substr(0,q), "/%:@!inline std::string offer_location('()*+,;=");
-    if (q != suffix.npos) out += '?' + percent_encode(suffix.substr(q+1), "/%:@!inline std::string offer_location('()*+,;=?");
+    // RFC 3986 pchar plus '/' and existing percent escapes; query also permits '?'.
+    constexpr std::string_view path_chars = "/%:@!" "$" "&'()*+,;=";
+    constexpr std::string_view query_chars = "/%:@!" "$" "&'()*+,;=?";
+    auto out = authority + percent_encode(suffix.substr(0,q), path_chars);
+    if (q != suffix.npos) out += '?' + percent_encode(suffix.substr(q+1), query_chars);
     validate_url(out);
     return out;
 }

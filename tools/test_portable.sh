@@ -63,6 +63,30 @@ timed publisher_link "$CXX" "${coverage_flags[@]}" -pthread build-linux/publish_
 echo "PORTABLE-METRIC stage=compile_and_link seconds=$((SECONDS-start)) workers=2"
 build-linux/publish_references --version
 build-linux/test_facet_sort
+timed site_offers_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_site_offers.cpp build-linux/descriptor.o -o build-linux/test_site_offers
+timed site_offers_run build-linux/test_site_offers
+# Historical negative control: compile the same test against the exact merged
+# r355 header, without changing the checkout. CI must observe the known failure.
+wire_baseline=aaab4e435a5b3ac007f28b845dbe9ba9437e650e
+if git cat-file -e "$wire_baseline:native/site_offers.hpp" 2>/dev/null; then
+  mkdir -p build-linux/wire-baseline
+  git show "$wire_baseline:native/site_offers.hpp" > build-linux/wire-baseline/site_offers.hpp
+  cp native/test_site_offers.cpp build-linux/wire-baseline/test_site_offers.cpp
+  timed site_offers_baseline_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native build-linux/wire-baseline/test_site_offers.cpp build-linux/descriptor.o -o build-linux/wire-baseline/test_site_offers
+  baseline_rc=0
+  build-linux/wire-baseline/test_site_offers --wire-contract > build-linux/wire-baseline/result.log 2>&1 || baseline_rc=$?
+  cat build-linux/wire-baseline/result.log
+  if [[ "$baseline_rc" != 1 ]] || ! grep -Fq 'WIRE-CONTRACT mismatch: https://example.test/?p=home&page=1' build-linux/wire-baseline/result.log; then
+    echo 'Expected r355 URL regression was not reproduced' >&2
+    exit 1
+  fi
+  echo 'WIRE-CONTRACT RED: exact r355 header rejected by same contract'
+elif [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  echo 'Required historical wire baseline missing' >&2
+  exit 1
+else
+  echo 'Historical wire baseline unavailable (shallow local checkout); current contract executed'
+fi
 timed decoder_budget_compile "$CXX" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I native native/test_mp3_startup.cpp -o build-linux/test_decoder_io_budget
 timed decoder_budget_contract build-linux/test_decoder_io_budget
 for contract in catalog_search_frontend catalog_chart_frontend catalog_legacy_links catalog_explicit_job_frontend; do

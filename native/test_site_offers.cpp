@@ -1,3 +1,7 @@
+// Contract checks must remain active even in a release-mode fixture build.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "site_offers.hpp"
 #ifdef _WIN32
 #include "mediafire_http.hpp"
@@ -9,7 +13,45 @@
 using doujin::discovery::OfferResponse;
 using doujin::discovery::ReleaseOffers;
 
+// Keep this small, explicit exit-code contract usable against historical source.
+static int wire_contract() {
+    using doujin::discovery::wire_http_url;
+    using doujin::discovery::wire_request_target;
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        {"https://example.test/?p=home&page=1", "https://example.test/?p=home&page=1"},
+        {"https://example.test/a$&'()*+,;=:@!/?x=$&x=a+b&x=%2B",
+         "https://example.test/a$&'()*+,;=:@!/?x=$&x=a+b&x=%2B"},
+        {"https://example.test/a b?x=a b", "https://example.test/a%20b?x=a%20b"},
+        {"https://example.test/a[]{}|^\x60<>\x22?x=[]", "https://example.test/a%5B%5D%7B%7D%7C%5E%60%3C%3E%22?x=%5B%5D"},
+        {"https://example.test/a%2f/%252F//?a=%2b&a=%2B&empty=&flag",
+         "https://example.test/a%2f/%252F//?a=%2b&a=%2B&empty=&flag"},
+        {"https://example.test/?", "https://example.test/?"},
+        {"https://example.test?key=a&key=b#ignored", "https://example.test?key=a&key=b"},
+        {"https://example.test/夜 Mix.rar?name=曲", "https://example.test/%E5%A4%9C%20Mix.rar?name=%E6%9B%B2"},
+    };
+    for (const auto& [input, expected] : cases) {
+        try {
+            const auto actual = wire_http_url(input);
+            if (actual != expected || wire_http_url(actual) != actual) {
+                std::cerr << "WIRE-CONTRACT mismatch: " << input << " -> " << actual << '\n';
+                return 1;
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "WIRE-CONTRACT mismatch: " << input << ": " << e.what() << '\n';
+            return 1;
+        }
+    }
+    if (wire_request_target("https://example.test?key=a&key=b") != "/?key=a&key=b") {
+        std::cerr << "WIRE-CONTRACT request target mismatch\n";
+        return 1;
+    }
+    std::cout << "WIRE-CONTRACT PASS: " << std::size(cases) << " URL cases and request target\n";
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--wire-contract") return wire_contract();
+    if (argc == 1 && wire_contract() != 0) return 1;
 #ifdef _WIN32
     if (argc == 3 && std::string_view(argv[1]) == "--wire-url") {
         const std::string url = argv[2];
