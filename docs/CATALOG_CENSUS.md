@@ -31,3 +31,16 @@ volume, one writer, backup/restore and disposable candidate build snapshots.
 Hosted ephemeral CI is not a deployed long-lived VM. No live acquisition yet.
 
 Revision 338 reconciles r337 with merged playback matrix r336; both test suites retained.
+
+## Execution
+Use production catalog_index_dispatch and its returned archive plan with
+catalog_archive_dispatch; directory-only idle planning already avoids
+re-inspecting completed directories. No separate census scheduler. r348
+retains offline cohort/cardinality reporting and native migration audit;
+removes the redundant r344 dedicated execution path. The portable 1,000-release
+fixture exercises real native planning/commits/reopen/dedup and unsupported
+host retention, with synthetic transport responses only.
+Live hosted runs r345–347 paused before offers; r347 verified report
+[15288413756](https://github.com/bgonz808/foo_doujinstyle/actions/runs/46207969646/artifacts/15288413756)
+reports 25/25 paths disallowed and 10s maximum delay. Live census disabled
+pending verified site permission; no retries or alternate access route.

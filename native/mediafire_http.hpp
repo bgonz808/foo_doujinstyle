@@ -1,7 +1,6 @@
 #pragma once
 #include "http_user_agent.hpp"
 #include "live_provider_trace.hpp"
-#include "census_transport_budget.hpp"
 
 #include "mediafire_page.hpp"
 #include "mega_public.hpp"
@@ -157,8 +156,6 @@ class MediaFireHttp {
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof autologon))
             fail("credential policy");
         const auto length = static_cast<DWORD>(body.size());
-        if (auto* b=census_transport::current)
-            b->begin(lower_ascii(utf8(host)),parts.nScheme==INTERNET_SCHEME_HTTPS,parts.nPort,length,utf8(path));
         if (!WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
             body.empty() ? WINHTTP_NO_REQUEST_DATA : body.data(), length, length, 0) ||
             !WinHttpReceiveResponse(request.value, nullptr))
@@ -168,7 +165,6 @@ class MediaFireHttp {
                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &bytes, WINHTTP_NO_HEADER_INDEX))
             fail("status");
         observation.headers(request.value,status);
-        if (auto* b=census_transport::current) b->status(status);
         auto result=reply(request.value, status);
         observation.complete=true;observation.failure_stage="none";
         return result;
@@ -200,21 +196,13 @@ class MediaFireHttp {
         return std::string(referrer_policy(utf8(header(request, WINHTTP_QUERY_CUSTOM, L"Referrer-Policy"))));
     }
 
-    static BOOL budgeted_read(HINTERNET request,void* buffer,DWORD wanted,DWORD* count) {
-        auto* b=census_transport::current;
-        if (b) wanted=static_cast<DWORD>(b->limit(wanted));
-        const BOOL ok=live_smoke::read(request,buffer,wanted,count);
-        if (ok && b) b->received(*count);
-        return ok;
-    }
-
     static std::string read(HINTERNET request, std::size_t cap) {
         std::array<char, 8192> block{};
         std::string body;
         while (true) {
             DWORD count = 0;
             const auto wanted = static_cast<DWORD>(std::min(block.size(), cap + 1 - body.size()));
-            if (!budgeted_read(request,block.data(),wanted,&count)) fail("body read");
+            if (!live_smoke::read(request,block.data(),wanted,&count)) fail("body read");
             if (!count) return body;
             body.append(block.data(), count);
             if (body.size() > cap) throw std::runtime_error("MediaFire response exceeded its byte limit");
@@ -316,7 +304,7 @@ public:
                 std::array<char, 65536> chunk{};
                 while (true) {
                     DWORD n = 0;
-                    if (!budgeted_read(request, chunk.data(), static_cast<DWORD>(chunk.size()), &n))
+                    if (!live_smoke::read(request, chunk.data(), static_cast<DWORD>(chunk.size()), &n))
                         fail("MediaFire download read");
                     if (!n) break;
                     length.append(n);
@@ -375,7 +363,7 @@ public:
                     std::size_t received = 0;
                     while (received < wanted) {
                         DWORD count = 0;
-                        if (!budgeted_read(request, data.data() + received,
+                        if (!WinHttpReadData(request, data.data() + received,
                                              static_cast<DWORD>(wanted - received), &count)) fail("MEGA download read");
                         if (!count) throw std::runtime_error("MEGA download ended early");
                         received += count;
@@ -385,7 +373,7 @@ public:
                 }
                 char surplus = 0;
                 DWORD extras = 0;
-                if (!budgeted_read(request, &surplus, 1, &extras)) fail("MEGA download final read");
+                if (!WinHttpReadData(request, &surplus, 1, &extras)) fail("MEGA download final read");
                 if (extras) throw std::runtime_error("MEGA download exceeded advertised length");
                 return true;
             });
