@@ -1,5 +1,5 @@
 import unittest
-from e2e.host.native_index_census import should_pause, combine, failure_class
+from e2e.host.native_index_census import should_pause, combine, failure_class, failure_detail, url_subtype, safe_form_diagnostics
 
 class NativeCensusPauseTests(unittest.TestCase):
     def test_pause(self):
@@ -17,3 +17,13 @@ class NativeCensusPauseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             combine([r(1,"observed",[c])],[r(1,"observed",[c])],[1])
         self.assertEqual(failure_class("The download form did not return a host redirect"),"missing-redirect")
+
+    def test_diagnostics(self):
+        self.assertEqual(failure_detail("MediaFire archive range returned HTTP 416; response body skipped","archives")["http_status"],416)
+        self.assertEqual(failure_detail("MEGA download quota reached","archives")["reason"],"quota")
+        self.assertEqual(failure_detail("Native archive ZIP member exceeds 32-bit inflate limit","archives")["reason"],"zip-member-size-limit")
+        self.assertEqual(url_subtype("https://mega.nz/folder/abc#secret","mega.nz"),"mega-folder")
+        self.assertEqual(url_subtype("https://artist.bandcamp.com/album/secret","artist.bandcamp.com"),"bandcamp-album")
+        value=safe_form_diagnostics({"offer_diagnostics":[{"slot":1,"stage":"redirect","http_status":302,"redirect_shape":"http","location":"https://secret"}]})
+        self.assertEqual(value[0]["redirect_shape"],"http")
+        self.assertNotIn("secret",str(value))

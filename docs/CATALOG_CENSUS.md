@@ -50,3 +50,5 @@ r350: frozen first 100 public release IDs. Carry r349 metadata-only observations
 
 ## 1,000-release continuation
 r351: verify exact prior report SHA-256, skip all 100 attempted IDs, extend the immutable original cohort to 1,000. Single worker, same cadence, 300-minute soft budget; partial results are valid. Log sanitized cumulative readings every 10 releases or 60 seconds at commit boundaries; raw URLs and native diagnostics remain private. Cross-run metadata receipt only. Prior unknown copies still require authorized re-resolution or private catalog recovery. No automatic replay on failure.
+
+r352: resume at 101/1000 from verified r351 receipt. r351 passed 900 IDs to a native archive filter capped at 512; scope archive dispatch to the current release. Preserve per-form POST status, redirect shape and stage in the existing listing observation; report URL subtype, archive failure stage/status, signature class and available probe counters, without URLs/keys/raw messages. Historical missing details explicitly labeled; no replay.

@@ -156,7 +156,8 @@ public:
         : page(detail(document.body, id, document.url, document.policy)), id_(id) {}
 
     template<typename Allowed, typename Post>
-    std::string submit(std::int64_t id, std::string_view slot, Allowed allowed, Post post) {
+    std::string submit(std::int64_t id, std::string_view slot, Allowed allowed, Post post, Json* diagnostic = nullptr) {
+        if (diagnostic) (*diagnostic)["stage"] = "form-validation";
         const auto& forms = page.at("forms");
         if (id != id_ || next_ == forms.size() || forms[next_].value("source", "0") != slot)
             throw std::runtime_error("No pending DoujinStyle download form for this release and slot");
@@ -177,7 +178,29 @@ public:
             content += percent_encode(form.at(field).get_ref<const std::string&>(), {}, true);
         }
         content += "&download_link=" + percent_encode(form.at("button_value").get_ref<const std::string&>(), {}, true);
-        return offer_location(action, post(action, source, policy, content));
+        if (diagnostic) (*diagnostic)["stage"] = "post";
+        const auto response = post(action, source, policy, content);
+        if (diagnostic) {
+            (*diagnostic)["stage"] = "redirect";
+            (*diagnostic)["http_status"] = response.status;
+            const auto& loc = response.location;
+            const auto prefix = lower_ascii(loc.substr(0, 8));
+            std::string shape = loc.empty() ? "absent" : prefix.starts_with("https://") ? "https" :
+                prefix.starts_with("http://") ? "http" : loc.starts_with("//") ? "scheme-relative" :
+                loc.find(':') == loc.npos ? "relative" : "other-scheme-or-invalid";
+            (*diagnostic)["redirect_shape"] = shape;
+            if (!loc.empty()) {
+                try {
+                    const auto resolved = resolve_url(action, loc);
+                    (*diagnostic)["same_site"] = discovery::site_url(resolved);
+                } catch (const std::runtime_error&) {
+                    (*diagnostic)["same_site"] = nullptr;
+                }
+            }
+        }
+        const auto result = offer_location(action, response);
+        if (diagnostic) (*diagnostic)["stage"] = "resolved";
+        return result;
     }
 
     template<typename Allowed, typename Post>
@@ -186,19 +209,24 @@ public:
         auto observation = page.at("row");
         observation["download_forms"] = forms;
         auto offers = Json::array();
+        auto diagnostics = Json::array();
         Json error;
         if (forms.empty()) error = "No download offer was found";
         for (std::size_t index = 0; index < forms.size(); ++index) {
             const auto slot = forms[index].value("source", "0");
             const auto number = integer(slot).value();
             const auto source = number == 0 ? "doujinstyle" : "doujinstyle:" + std::to_string(number);
+            Json diagnostic{{"slot",number},{"stage","form-validation"},{"outcome","failed"}};
             try {
-                auto url = submit(id_, slot, allowed, post);
+                auto url = submit(id_, slot, allowed, post, &diagnostic);
                 auto offer = describe_offer(url);
                 const bool stop = !all_forms && index == 0 && inspectable_offer(url, offer);
                 offers.push_back(Json::array({source, std::move(offer), std::move(url)}));
+                diagnostic["outcome"] = "resolved";
+                diagnostics.push_back(diagnostic);
                 if (stop) break;
             } catch (const std::runtime_error& failure) {
+                diagnostics.push_back(diagnostic);
                 const std::string_view reason(failure.what());
                 // A policy/service stop takes precedence over any earlier form failure.
                 if (reason.find("HTTP 401") != reason.npos || reason.find("HTTP 403") != reason.npos ||
@@ -209,6 +237,7 @@ public:
                 if (error.is_null()) error = failure.what();
             }
         }
+        observation["offer_diagnostics"] = std::move(diagnostics);
         return {{"observation", std::move(observation)}, {"offers", std::move(offers)}, {"error", std::move(error)}};
     }
 

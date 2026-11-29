@@ -544,7 +544,7 @@ public:
                 if (doujin::mediafire_index_url(url, true)) {
                     const auto resolved = mediafire_->resolve({{"url", url}, {"referrer", request.value("referrer", "")}});
                     if (resolved.at("status") != 200)
-                        throw std::runtime_error("MediaFire archive link resolution failed");
+                        throw std::runtime_error("MediaFire archive link resolution failed: HTTP " + std::to_string(resolved.at("status").get<unsigned>()));
                     args["url"] = resolved.at("url");
                     args["referrer"] = resolved.value("referrer", "");
                     args["policy"] = resolved.value("policy", "");
@@ -980,7 +980,7 @@ private:
     Json open_remote_zip(const Json& args, doujin::CatalogFetch fetch, std::string filename = {}) {
         zip_.reset();
         active_zip_ = ZipProvider::none;
-        if (!zlib_.load(args.at("host_zlib").get<std::string>())) return nullptr;
+        if (!zlib_.load(args.at("host_zlib").get<std::string>())) throw std::runtime_error("Native archive zlib unavailable");
         const auto budget = args.at("budget").get<std::size_t>();
         const auto requests = args.at("requests").get<unsigned>();
         const auto suffix = args.at("suffix").get<std::size_t>();
@@ -1002,7 +1002,7 @@ private:
             return result;
         }
         for (const auto& row : reader->rows)
-            if (row.method == 8 && (row.size > UINT32_MAX || row.packed > UINT32_MAX)) return nullptr;
+            if (row.method == 8 && (row.size > UINT32_MAX || row.packed > UINT32_MAX)) throw std::runtime_error("Native archive ZIP member exceeds 32-bit inflate limit");
         auto result = archive_counts(*reader);
         result["members"] = zip_rows(reader->rows);
         result["format"] = "zip";

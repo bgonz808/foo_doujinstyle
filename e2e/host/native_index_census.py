@@ -9,6 +9,8 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 import os
+import re
+from urllib.parse import urlsplit
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -23,7 +25,7 @@ ROOT=Path(__file__).resolve().parents[2]
 COHORT=ROOT/"quality/census-pilot-public-ids.json"
 SITE="https://doujinstyle.com"
 PACE_SECONDS=10
-PRIOR_REPORT_SHA256="7d3596ebd8762466fade9c6a476e150804cb60b587b193eb8bc17837114f6534"
+PRIOR_REPORT_SHA256="1bb618e44c2e0532194cc6d18243473d7f8d9bb00684be88a47d2e692928981e"
 COHORT_IDS_SHA256="28b2c7711b6e94ce194ce71db870e70ae7d4e651edb7e169a4db112ebf77eee0"
 
 
@@ -43,7 +45,7 @@ def authorized():
         and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
         and os.environ.get("GITHUB_HEAD_REF")=="test/native-index-census-351"
         and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-        and (ROOT/"REVISION").read_text().strip()=="351")
+        and (ROOT/"REVISION").read_text().strip()=="352")
 
 
 def failure_class(error):
@@ -57,6 +59,81 @@ def failure_class(error):
         return "unsupported-destination"
     if "HTTP 404" in error or "HTTP 410" in error: return "not-found"
     return "other-error"
+
+
+def failure_detail(error,phase):
+    reason=failure_class(error)
+    stage="none" if not error else "unclassified"
+    status=None
+    if error:
+        match=re.search(r"\bHTTP ([1-5][0-9]{2})\b",error)
+        if match: status=int(match.group(1))
+        low=error.lower()
+        if "release returned http" in low: stage="release-get"
+        elif "offer returned http" in low or "host redirect" in low: stage="offer-redirect"
+        elif "form destination" in low: stage="form-validation"
+        elif "offer destination" in low: stage="offer-redirect"
+        elif "no download offer" in low: stage="form-discovery"
+        elif "previous post" in low: stage="post-ledger";reason="unresolved-post"
+        elif "mega" in low and ("public file" in low or "public-file" in low):
+            stage="mega-api"
+            for word,kind in (("quota","quota"),("blocked","blocked"),("temporarily unavailable","temporary-unavailable"),("unavailable","unavailable")):
+                if word in low: reason=kind;break
+        elif "mega" in low and ("attribute" in low or "cipher" in low): stage="mega-decrypt"
+        elif "link resolution" in low: stage="provider-resolve"
+        elif "winhttp" in low:
+            stage="transport"
+            reason="winhttp-error" if reason=="other-error" else reason
+        elif "budget" in low or "byte limit" in low or "request limit" in low: stage="probe-budget";reason="budget-exhausted" if reason=="other-error" else reason
+        elif "zlib unavailable" in low: stage="reader-init";reason="zlib-unavailable"
+        elif "32-bit inflate limit" in low: stage="archive-directory";reason="zip-member-size-limit"
+        elif "range" in low or "content-length" in low or "content-encoding" in low:
+            stage="provider-range"
+            if reason=="other-error": reason="range-contract" if status is None else "range-http"
+        elif "zip" in low or "directory" in low: stage="archive-directory"
+    result={"reason":reason,"stage":stage,"http_status":status}
+    if error and stage=="transport":
+        match=re.search(r"\(([0-9]{1,6})\)$",error)
+        if match: result["winhttp_code"]=int(match.group(1))
+    return result
+
+
+def url_subtype(url,host):
+    try: p=urlsplit(url)
+    except ValueError: return "malformed"
+    path=p.path
+    if host=="mega.nz":
+        if path.startswith("/folder/") or p.fragment.startswith("F!"): return "mega-folder"
+        if path.startswith("/file/") or p.fragment.startswith("!"):
+            return "mega-file-with-key" if p.fragment else "mega-file-no-key"
+        return "mega-other"
+    if host=="mediafire.com":
+        if path.startswith("/folder/"): return "mediafire-folder"
+        if path.startswith("/file/"): return "mediafire-file"
+        if (p.hostname or "").startswith("download"): return "mediafire-direct"
+        return "mediafire-other"
+    if host=="bandcamp.com" or host.endswith(".bandcamp.com"):
+        return "bandcamp-album" if path.startswith("/album/") else "bandcamp-track" if path.startswith("/track/") else "bandcamp-other"
+    if host=="drive.google.com":
+        return "drive-folder" if "/folders/" in path else "drive-file" if "/file/" in path else "drive-other"
+    return "other-provider"
+
+
+def safe_form_diagnostics(listing):
+    out=[]
+    for item in listing.get("offer_diagnostics",[])[:32]:
+        if not isinstance(item,dict): continue
+        slot=item.get("slot")
+        if type(slot) is not int or not 0<=slot<=999999: continue
+        stage=item.get("stage")
+        shape=item.get("redirect_shape")
+        status=item.get("http_status")
+        out.append({"slot":slot,"stage":stage if stage in ("form-validation","post","redirect","resolved") else "unclassified",
+                    "outcome":"resolved" if item.get("outcome")=="resolved" else "failed",
+                    "http_status":status if type(status) is int and 100<=status<=599 else None,
+                    "redirect_shape":shape if shape in ("absent","https","http","scheme-relative","relative","other-scheme-or-invalid") else None,
+                    "same_site":item.get("same_site") if type(item.get("same_site")) is bool else None})
+    return out
 
 
 def should_pause(result):
@@ -119,21 +196,31 @@ def projection(db,ids):
     with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True) as con:
         releases=[]
         for ident in ids:
-            checked,error=con.execute("SELECT offer_checked,offer_error FROM releases WHERE id=?",(ident,)).fetchone()
+            checked,error,listing=con.execute("SELECT offer_checked,offer_error,listing FROM releases WHERE id=?",(ident,)).fetchone()
+            forms=safe_form_diagnostics(json.loads(listing)) if listing else []
             copies=[]
-            for destination,host,archive,archive_checked,archive_error in con.execute(
-                "SELECT DISTINCT c.destination,c.host,c.archive,c.archive_checked,c.archive_error "
+            for destination,host,archive,archive_checked,archive_error,url in con.execute(
+                "SELECT DISTINCT c.destination,c.host,c.archive,c.archive_checked,c.archive_error,c.share_url "
                 "FROM copies c JOIN release_copies rc ON c.id=rc.copy_id WHERE rc.release_id=? AND rc.current=1",(ident,)):
                 try:
                     grade,fmt,members,gaps,candidate=classify(archive)
                 except (ValueError,TypeError,OverflowError):
                     grade,fmt,members,gaps,candidate="invalid-record",None,{},set(),False
+                raw=json.loads(archive) if archive and grade!="invalid-record" else {}
+                detail=failure_detail(archive_error,"archives")
+                if archive_checked is None:
+                    detail={"stage":"selection","reason":"not-selected-or-not-yet-probed"}
+                elif not archive_error and fmt not in ("zip","zip64"):
+                    detail={"stage":"signature","reason":"zip-invalid-or-incomplete" if raw.get("format")=="zip_invalid_or_incomplete" else "signature-only" if fmt not in (None,"unknown") else "unrecognized-signature"}
+                http=raw.get("archive_http",{})
+                counters={k:http[k] for k in ("requests","body_bytes") if type(http.get(k)) is int and http[k]>=0}
                 copies.append({"copy_sha256":sha256(destination.encode()).hexdigest(),"host":host_label(host),
+                    "url_subtype":url_subtype(url,host_label(host)),"archive_diagnostic":detail,"probe_counters":counters,
                     "archive":fmt or "unknown","evidence_grade":grade,
                     "inspection_status":"not-run" if archive_checked is None else "failed" if archive_error is not None else "observed",
                     "members":[{"method":m,"suffix":s,"encryption":e,"count":n} for (m,s,e),n in sorted(members.items())],
                     "gaps":sorted(gaps),"structural_candidate":candidate})
-            releases.append({"id":ident,"offer_status":"not-run" if checked is None else "failed" if error is not None else "observed",
+            releases.append({"id":ident,"offer_diagnostic":failure_detail(error,"offers") if checked is not None else {"stage":"selection","reason":"not-run"},"form_diagnostics":forms,"offer_status":"not-run" if checked is None else "failed" if error is not None else "observed",
                              "copies":sorted(copies,key=lambda c:c["copy_sha256"])})
         out["releases"]=releases
         out["unresolved_post_count"]=con.execute("SELECT COUNT(*) FROM catalog_post_attempts").fetchone()[0]
@@ -157,9 +244,15 @@ def execute(a):
     require(sha256(json.dumps(ids,separators=(",",":")).encode()).hexdigest()==COHORT_IDS_SHA256,"frozen-cohort-digest")
     require(file_digest(a.prior)==PRIOR_REPORT_SHA256,"prior-report-digest")
     previous=json.loads(a.prior.read_text(encoding="utf-8"))
-    require(previous["status"]=="completed" and previous["commit"]=="4321e65a302caf6376aa97db5d09245781698514","prior-run")
-    prior=previous["cumulative"]["releases"]
-    require([r["id"] for r in prior]==ids[:100] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
+    require(previous["status"]=="interrupted-or-refused" and previous["commit"]=="ba5f597446fe7a513b144f60ad57c299bbfad28b","prior-run")
+    prior=[r for r in previous["cumulative"]["releases"] if r["offer_status"]!="not-run"]
+    require([r["id"] for r in prior]==ids[:101] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
+    legacy={2500:"unsupported-destination",28508:"missing-redirect",2230:"unsupported-destination",1173:"unsupported-destination",2014:"unsupported-destination",396:"unsupported-destination",239:"unsupported-destination",2813:"unsupported-destination",5331:"unsupported-destination",160:"unsupported-destination",7941:"unsupported-destination"}
+    for row in prior:
+        row["offer_diagnostic"]={"reason":legacy.get(row["id"],"historical-unrecorded") if row["offer_status"]=="failed" else "none","stage":"historical-unrecorded"}
+        for copy in row["copies"]:
+            copy["url_subtype"]="historical-unrecorded"
+            copy["archive_diagnostic"]={"reason":"historical-unrecorded","stage":"historical-unrecorded"}
     pending=ids[len(prior):]
     quarantined=set(previous.get("quarantined_release_ids",[]))|{2472}
     a.scratch.mkdir(parents=True,exist_ok=False)
@@ -172,7 +265,7 @@ def execute(a):
               "worker_identity":identity,"zlib_sha256":file_digest(zlib),
               "cohort_sha256":file_digest(COHORT),"cohort":ids,"pace_seconds":PACE_SECONDS,
               "steps":[],"policy":{"mode":"existing-user-initiated-advisory"},
-              "prior_artifact_id":15293066117,"prior_zip_sha256":"00fb5d86f7026c1ed776c413ca8476fbf61329212a0bfa4278bdc88b19129816",
+              "prior_artifact_id":15293495315,"prior_zip_sha256":"4413fb0222adaec39882a4a8c4cb7a1a2aa79f77f6feaf0aac4d637e3e9a4876",
               "prior_receipt_sha256":PRIOR_REPORT_SHA256,"quarantined_release_ids":sorted(quarantined)}
     started=time.monotonic()
     last_report=started-60
@@ -200,6 +293,7 @@ def execute(a):
                     "inspection_status":cumulative["inspection_status"],
                     "member_interactions":cumulative["member_interactions"],
                     "quarantined_count":len(evidence.get("quarantined_release_ids",[])),
+                    "unknown_archive_reasons":dict(Counter(c.get("archive_diagnostic",{}).get("reason","historical-unrecorded") for row in cumulative["releases"] for c in row["copies"] if c["archive"]=="unknown")),
                     "failure_classes":dict(Counter(x["failure_class"] for x in evidence["steps"] if x.get("failure_class") not in ("none",None))),
                     "status":evidence["status"]}
                 print("CENSUS-PROGRESS "+json.dumps(reading,sort_keys=True,separators=(",",":")),flush=True)
@@ -266,7 +360,7 @@ def execute(a):
                 if time.monotonic()+delay+30>deadline: break
                 time.sleep(delay)
                 response=publisher.request(db,"catalog_archive_dispatch",
-                    jobs=[job],ids=pending,workers=1,headers=False,cover=False,host_zlib=str(zlib))
+                    jobs=[job],ids=[ident],workers=1,headers=False,cover=False,host_zlib=str(zlib))
                 records=response.get("events",[])
                 require(len(records)==1 and records[0]["id"]==copy,"archive-event")
                 inspected.add(copy)
@@ -278,8 +372,10 @@ def execute(a):
         evidence["status"]="completed" if evidence["census"]["release_status"]["offer_unchecked"]==0 else "partial"
         save()
         return 0
-    except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError):
+    except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError) as exc:
         evidence["status"]="interrupted-or-refused"
+        evidence["interruption"]=failure_detail(str(exc),"runner")
+        evidence["interruption"]["exception_type"]=type(exc).__name__
         try: save()
         except (OSError,ValueError,KeyError,TypeError,sqlite3.Error): pass
         return 2
@@ -293,7 +389,10 @@ def main():
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--worker-sha256",required=True)
     try: return execute(p.parse_args())
-    except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError): return 2
+    except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError) as exc:
+        safe=str(exc) if type(exc) is ValueError and str(exc) in ("authorization","worker-pin","zlib","cohort","frozen-cohort-digest","prior-report-digest","prior-run","prior-prefix","identity") else type(exc).__name__
+        print("CENSUS-PREFLIGHT "+safe,flush=True)
+        return 2
 
 
 if __name__=="__main__":
