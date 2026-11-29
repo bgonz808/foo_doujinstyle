@@ -56,6 +56,18 @@ inline ContentRange check_mediafire_range(std::string_view range, std::string_vi
 #include <mutex>
 
 namespace doujin {
+// Optional request evidence for native dispatch. A scope belongs to the worker
+// thread and is destroyed before its result leaves that thread.
+inline thread_local nlohmann::ordered_json* catalog_http_trace = nullptr;
+struct CatalogHttpTraceScope {
+    nlohmann::ordered_json* previous;
+    explicit CatalogHttpTraceScope(nlohmann::ordered_json& rows)
+        : previous(catalog_http_trace) { catalog_http_trace = &rows; }
+    ~CatalogHttpTraceScope() { catalog_http_trace = previous; }
+    CatalogHttpTraceScope(const CatalogHttpTraceScope&) = delete;
+    CatalogHttpTraceScope& operator=(const CatalogHttpTraceScope&) = delete;
+};
+
 class MediaFireHttp {
     using Json = nlohmann::json;
 
@@ -69,6 +81,11 @@ class MediaFireHttp {
 
     [[noreturn]] static void fail(const char* stage, DWORD error = GetLastError()) {
         if(auto* observed=live_smoke::current) observed->failed("worker_winhttp",error);
+        if (catalog_http_trace && !catalog_http_trace->empty()) {
+            auto& row = catalog_http_trace->back();
+            row["winhttp_stage"] = stage;
+            row["winhttp_code"] = error;
+        }
         throw std::runtime_error(std::string("WinHTTP ") + stage + " failed (" + std::to_string(error) + ")");
     }
 
@@ -121,6 +138,8 @@ class MediaFireHttp {
     template<typename Reply>
     auto exchange(const std::string& url, const wchar_t* method, const std::string& referring_url,
                   std::string_view policy, const std::wstring& headers, std::string body, Reply reply) {
+        if (catalog_http_trace && catalog_http_trace->size() < 128)
+            catalog_http_trace->push_back({{"method", method[0] == L'P' ? "POST" : "GET"}, {"http_status", nullptr}, {"stage", "request-construction"}});
         const auto address = wide(url);
         URL_COMPONENTS parts{};
         parts.dwStructSize = sizeof parts;
@@ -148,6 +167,7 @@ class MediaFireHttp {
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof autologon))
             fail("credential policy");
         const auto length = static_cast<DWORD>(body.size());
+        if (catalog_http_trace && !catalog_http_trace->empty()) catalog_http_trace->back()["stage"] = "send-receive";
         if (!WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
             body.empty() ? WINHTTP_NO_REQUEST_DATA : body.data(), length, length, 0) ||
             !WinHttpReceiveResponse(request.value, nullptr))
@@ -157,7 +177,12 @@ class MediaFireHttp {
                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &bytes, WINHTTP_NO_HEADER_INDEX))
             fail("status");
         observation.headers(request.value,status);
+        if (catalog_http_trace && !catalog_http_trace->empty()) {
+            catalog_http_trace->back()["http_status"] = status;
+            catalog_http_trace->back()["stage"] = "response-headers";
+        }
         auto result=reply(request.value, status);
+        if (catalog_http_trace && !catalog_http_trace->empty()) catalog_http_trace->back()["stage"] = "complete";
         observation.complete=true;observation.failure_stage="none";
         return result;
     }

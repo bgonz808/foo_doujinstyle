@@ -824,7 +824,19 @@ class NativePublisherTests(unittest.TestCase):
                     python_http.get.side_effect = [({}, page, url), first, ({"Location": mirror}, b"", url)]
                     python = fetch_offer(python_http, row, all_forms=all_forms)
                     self.assertEqual(python_http.get.call_count, expected_posts + 1)
-                    self.assertEqual(native[:2], python[:2])
+                    self.assertEqual(native[0], python[0])
+                    observation=dict(native[1])
+                    diagnostics=observation.pop("offer_diagnostics")
+                    self.assertEqual(len(diagnostics),expected_posts)
+                    self.assertEqual([item["slot"] for item in diagnostics],[3,5][:expected_posts])
+                    self.assertEqual(diagnostics[0]["outcome"],"failed" if initial is None else "resolved")
+                    if initial is None:
+                        self.assertEqual(diagnostics[0]["stage"],"post")
+                        self.assertNotIn("http_status",diagnostics[0])
+                    else:
+                        self.assertEqual(diagnostics[0]["stage"],"resolved")
+                        self.assertEqual(diagnostics[0]["http_status"],302)
+                    self.assertEqual(observation,python[1])
                     self.assertEqual(native[2], [list(offer) for offer in python[2]])
                     self.assertEqual(native[3], python[3])
 
@@ -854,7 +866,10 @@ class NativePublisherTests(unittest.TestCase):
                                 for field in ("first_seen", "last_seen"):
                                     if field in source:
                                         self.assertLessEqual(abs(source[field] - int(time.time())), 5)
-                    self.assertEqual(*(stable(snapshot) for snapshot in snapshots))
+                    native_snapshot,python_snapshot=snapshots
+                    persisted=dict(native_snapshot[0])
+                    self.assertEqual(persisted.pop("offer_diagnostics"),diagnostics)
+                    self.assertEqual(stable((persisted,*native_snapshot[1:])),stable(python_snapshot))
 
     def test_native_directory_indexes_and_publishes_a_cached_offer_with_legacy_parity(self):
         buffer = BytesIO()
