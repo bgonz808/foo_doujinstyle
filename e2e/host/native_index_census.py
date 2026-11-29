@@ -5,6 +5,7 @@ Real worker retains its normal identity, GET/POST cookies and referrers.
 No alternate routes, retries, media acquisition, or new scheduler.
 """
 import argparse
+from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 import os
@@ -22,6 +23,7 @@ ROOT=Path(__file__).resolve().parents[2]
 COHORT=ROOT/"quality/census-pilot-public-ids.json"
 SITE="https://doujinstyle.com"
 PACE_SECONDS=10
+PRIOR=ROOT/"quality/census-r349-observations.json"
 
 
 def require(ok,message):
@@ -40,16 +42,67 @@ def authorized():
         and os.environ.get("GITHUB_EVENT_NAME")=="pull_request"
         and os.environ.get("GITHUB_HEAD_REF")=="test/native-index-census-349"
         and os.environ.get("GITHUB_RUN_ATTEMPT")=="1"
-        and (ROOT/"REVISION").read_text().strip()=="349")
+        and (ROOT/"REVISION").read_text().strip()=="350")
+
+
+def failure_class(error):
+    # Never export arbitrary provider messages, URLs or credentials.
+    if not error: return "none"
+    for code in (401,403,429,503):
+        if f"HTTP {code}" in error: return f"http-{code}"
+    if "No download offer was found" in error: return "no-offer"
+    if "did not return a host redirect" in error: return "missing-redirect"
+    if "Unexpected download offer destination" in error or "Unexpected download offer form" in error:
+        return "unsupported-destination"
+    if "HTTP 404" in error or "HTTP 410" in error: return "not-found"
+    return "other-error"
 
 
 def should_pause(result):
     if result.get("rate_limited") or result.get("cancelled"): return True
-    for event in result.get("events",[]):
-        error=event.get("error") or ""
-        if any(f"HTTP {status}" in error for status in (401,403,429,503)):
-            return True
-    return False
+    return any(failure_class(e.get("error")) in ("http-401","http-403","http-429","http-503")
+               for e in result.get("events",[]))
+
+
+def host_family(host):
+    return "bandcamp.com" if host=="bandcamp.com" or host.endswith(".bandcamp.com") else host
+
+
+def combine(prior,current,ids):
+    require(len({r["id"] for r in prior})==len(prior),"prior-duplicate")
+    rows={r["id"]:r for r in prior}
+    for row in current:
+        require(row["id"] not in rows,"replayed-prior")
+        rows[row["id"]]=row
+    require(set(rows)==set(ids),"cohort-mismatch")
+    unique={}
+    hosts=defaultdict(set)
+    statuses=Counter()
+    for row in rows.values():
+        statuses[row["offer_status"]]+=1
+        for c in row["copies"]:
+            key=c["copy_sha256"]
+            hosts[host_family(c["host"])].add(row["id"])
+            old=unique.get(key)
+            if old:
+                require(old["host"]==c["host"],"copy-identity-conflict")
+                if old["inspection_status"]=="observed":
+                    require(c["inspection_status"]!="observed" or old==c,"conflicting-archive-evidence")
+                    continue
+            unique[key]=c
+    hc=Counter(host_family(c["host"]) for c in unique.values())
+    archives=Counter(c["archive"] for c in unique.values())
+    checked=Counter(c["inspection_status"] for c in unique.values())
+    members=Counter()
+    for c in unique.values():
+        for m in c["members"]:
+            members[(host_family(c["host"]),c["archive"],m["method"],m["suffix"],m["encryption"])]+=m["count"]
+    return {"cohort_size":len(ids),"release_status":dict(statuses),"distinct_copies":len(unique),
+        "hosts":[{"host":h,"copies":n,"releases":len(hosts[h])} for h,n in sorted(hc.items(),key=lambda kv:(-kv[1],kv[0]))],
+        "archives":dict(archives),"inspection_status":dict(checked),
+        "member_interactions":[{"host":h,"archive":a,"method":m,"suffix":s,"encryption":e,"members":n}
+            for (h,a,m,s,e),n in sorted(members.items())],
+        "releases":[rows[i] for i in ids]}
 
 
 def projection(db,ids):
@@ -97,7 +150,11 @@ def execute(a):
     require(file_digest(worker)==a.worker_sha256,"worker-pin")
     require(zlib.is_file(),"zlib")
     ids=json.loads(COHORT.read_text())["release_ids"]
-    require(len(ids)==25 and len(set(ids))==25 and all(type(i) is int and i>0 for i in ids),"cohort")
+    require(len(ids)==100 and len(set(ids))==100 and all(type(i) is int and i>0 for i in ids),"cohort")
+    previous=json.loads(PRIOR.read_text())
+    prior=previous["releases"]
+    require([r["id"] for r in prior]==ids[:15] and all(r["offer_status"] in ("observed","failed") for r in prior),"prior-prefix")
+    pending=ids[len(prior):]
     a.scratch.mkdir(parents=True,exist_ok=False)
     a.output.parent.mkdir(parents=True,exist_ok=False)
     db=(a.scratch/"catalog.sqlite").resolve()
@@ -107,9 +164,13 @@ def execute(a):
               "run_id":os.environ["GITHUB_RUN_ID"],"worker_sha256":a.worker_sha256,
               "worker_identity":identity,"zlib_sha256":file_digest(zlib),
               "cohort_sha256":file_digest(COHORT),"cohort":ids,"pace_seconds":PACE_SECONDS,
-              "steps":[],"policy":{"mode":"existing-user-initiated-advisory"}}
+              "steps":[],"policy":{"mode":"existing-user-initiated-advisory"},
+              "prior_artifact_id":previous["artifact_id"],"prior_zip_sha256":previous["zip_sha256"],
+              "prior_receipt_sha256":file_digest(PRIOR)}
     def save():
-        if db.exists(): evidence["census"]=projection(db,ids)
+        if db.exists():
+            evidence["census"]=projection(db,pending)
+            evidence["cumulative"]=combine(prior,evidence["census"]["releases"],ids)
         tmp=a.output.with_suffix(".tmp")
         tmp.write_text(json.dumps(evidence,sort_keys=True,indent=2)+"\n",encoding="utf-8")
         tmp.replace(a.output)
@@ -119,7 +180,7 @@ def execute(a):
         publisher.request(db,"initialize",wal=False,legacy=[])
         with sqlite3.connect(db) as con:
             con.executemany("INSERT INTO releases(id,listing,seen) VALUES(?,?,?)",
-                [(i,json.dumps({"id":i,"url":public_url(i)}),int(time.time())) for i in ids])
+                [(i,json.dumps({"id":i,"url":public_url(i)}),int(time.time())) for i in pending])
         save()
         robots=publisher.request(db,"site_resource",kind="robots",url=SITE+"/robots.txt",cap=65536)
         status=robots["status"]
@@ -149,32 +210,41 @@ def execute(a):
             evidence["status"]="policy-http-paused";save();return 2
         evidence["pace_seconds"]=delay
         save()
-        deadline=time.monotonic()+20*60
-        jobs={}
-        for ident in ids:
+        deadline=time.monotonic()+42*60
+        inspected=set()
+        for ident in pending:
             if time.monotonic()+delay+30>deadline: break
             time.sleep(delay)
             result=publisher.request(db,"catalog_index_dispatch",ids=[ident],workers=1,all_forms=True)
-            require(isinstance(result.get("events"),list),"native-result")
-            evidence["steps"].append({"phase":"offers","release_id":ident,
-                "events":len(result["events"]),"elapsed_policy_seconds":delay})
+            events=result.get("events")
+            require(isinstance(events,list) and len(events)==1 and events[0]["id"]==ident,"native-result")
+            reason=failure_class(events[0].get("error"))
+            evidence["steps"].append({"phase":"offers","release_id":ident,"events":1,"failure_class":reason})
+            pending_posts=publisher.request(db,"catalog_post_attempts")
+            unresolved={p["id"] for p in pending_posts}
+            evidence["quarantined_release_ids"]=sorted(unresolved)
+            save()
+            if should_pause(result) or (ident in unresolved and reason not in ("missing-redirect","unsupported-destination","not-found")):
+                evidence["status"]="paused";save();return 2
+            # Interleave directory probes so a later site pause does not
+            # discard the archive plans already discovered. Per-copy dedup
+            # within the run; no full downloads or header/artwork reads.
             for job in result.get("archives",[]):
-                jobs[job["id"]]=job
-            save()
-            if should_pause(result) or evidence["census"]["unresolved_post_count"]:
-                evidence["status"]="paused";save();return 2
-        # Reuse actual production archive plan, never create a new one.
-        for copy,job in jobs.items():
-            if time.monotonic()+delay+30>deadline: break
-            time.sleep(delay)
-            result=publisher.request(db,"catalog_archive_dispatch",
-                jobs=[job],ids=ids,workers=1,headers=False,cover=False,host_zlib=str(zlib))
-            evidence["steps"].append({"phase":"archives","copy_id":copy,
-                "events":len(result.get("events",[]))})
-            save()
-            if should_pause(result):
-                evidence["status"]="paused";save();return 2
-        evidence["status"]="completed" if evidence["census"]["release_status"]["offer_unchecked"]==0 and len([s for s in evidence["steps"] if s["phase"]=="archives"])==len(jobs) else "partial"
+                copy=job["id"]
+                if copy in inspected: continue
+                if time.monotonic()+delay+30>deadline: break
+                time.sleep(delay)
+                response=publisher.request(db,"catalog_archive_dispatch",
+                    jobs=[job],ids=pending,workers=1,headers=False,cover=False,host_zlib=str(zlib))
+                records=response.get("events",[])
+                require(len(records)==1 and records[0]["id"]==copy,"archive-event")
+                inspected.add(copy)
+                evidence["steps"].append({"phase":"archives","copy_id":copy,"events":1,
+                    "failure_class":failure_class(records[0].get("error"))})
+                save()
+                if should_pause(response):
+                    evidence["status"]="paused";save();return 2
+        evidence["status"]="completed" if evidence["census"]["release_status"]["offer_unchecked"]==0 else "partial"
         save()
         return 0
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError):

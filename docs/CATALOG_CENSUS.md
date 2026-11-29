@@ -44,3 +44,6 @@ Live hosted runs r345–347 paused before offers; r347 verified report
 [15288413756](https://github.com/bgonz808/foo_doujinstyle/actions/runs/46207969646/artifacts/15288413756)
 reports 25/25 paths disallowed and 10s maximum delay. Live census disabled
 pending verified site permission; no retries or alternate access route.
+
+## Hosted cumulative pilot
+r350: frozen first 100 public release IDs. Carry r349 metadata-only observations (15 attempted, 14 successful, 15 copies; source artifact 15290066295), skip all previously attempted IDs including unresolved POST 2472. Process remaining 85 sequentially with at least 10 seconds between jobs; interleave production directory-only archive probes and dedup per copy. Stop on actual HTTP policy/rate-limit errors; quarantine an individual completed non-policy form failure without replay. Normalize Bandcamp subdomains in aggregate; preview vs free archive tracked #142. Prior raw URLs were not retained, so earlier copies remain uninspected until a separately approved re-resolution or private catalog recovery. Cumulative metadata projection only, not a reconstructed native DB.
