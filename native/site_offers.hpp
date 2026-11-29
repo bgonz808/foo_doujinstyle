@@ -199,6 +199,13 @@ public:
                 offers.push_back(Json::array({source, std::move(offer), std::move(url)}));
                 if (stop) break;
             } catch (const std::runtime_error& failure) {
+                const std::string_view reason(failure.what());
+                // A policy/service stop takes precedence over any earlier form failure.
+                if (reason.find("HTTP 401") != reason.npos || reason.find("HTTP 403") != reason.npos ||
+                    reason.find("HTTP 429") != reason.npos || reason.find("HTTP 503") != reason.npos) {
+                    error = failure.what();
+                    break;
+                }
                 if (error.is_null()) error = failure.what();
             }
         }

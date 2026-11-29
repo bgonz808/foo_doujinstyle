@@ -1,0 +1,246 @@
+{
+  "artifact_id": 15290066295,
+  "run_id": 46210365954,
+  "zip_sha256": "6e55dae1bc89b11e6e7facdd33c6e0153f0040fe21afec5088d94fe0175e0c66",
+  "releases": [
+    {
+      "id": 30469,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "fb991662523125b5a05e54bd0f777c76c0a0807c95e2298abbc97760e9144160",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 6173,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "c8f562f75ce3738171548e481a2d1b709dafa8dcc3a2cf70204cb5c3925343b1",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 10831,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "56814f0b9aa6cc08feac48b2b65ac5a29cf4b9f04db519e9d2f0e153c6413306",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 24786,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "f511366d80ece62e5b7370d2176960699053b6714959c5d718ed4f89b5ec86bb",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 28738,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "15fea50fd3cce8fa21dd96cbd9a6c2d0e9aca1b4e11d5655570d6b16d1f5c5ff",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 26011,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "3bb9cb80f4020f68a381d9074a617c5a4feec5933cc040716e0d2cb9cdda06be",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 15929,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "05532bbfda8ee020993f5faef66d585bc96c42b93c743f694a048892081ab093",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        },
+        {
+          "copy_sha256": "100bbd370f422cd0d1bd84c7730fe4106b020d6a31644dd2e074a51fb0ef00f5",
+          "host": "mega.nz",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 14208,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "1eaa697a8b43442943aec5ba1c9958b417c7a4847d8d842a62ecdc108c829772",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 26741,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "c2f7b9a2745dd387bafe4c3a70549996ef07a91c9a328ec1749bfb0d3b7d7e52",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 29307,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "d63283a315a284cc15b60941a72595c5ed9ae92e0f79e6d7104bd7cefb761fa4",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 1091,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "88b39fc981c0287eb6ddddfa44481783bde9c0c4d53947bd1fef09f710377546",
+          "host": "youwillfindyourway.bandcamp.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 22464,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "bbdd523e22f3ebd2ab39f965f2f5d2d000a4160cbe841b900a6557d7d9ba2003",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 28578,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "89faa2f9a35830544dd68dd406a84f71231d1b30bfb26c0d4c582eb09fb88e06",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 21893,
+      "offer_status": "observed",
+      "copies": [
+        {
+          "copy_sha256": "cd5b37a74f9ec0f4fcc2adffe564c4e055ecf38e57c85e48d77a60e64480530b",
+          "host": "mediafire.com",
+          "archive": "unknown",
+          "evidence_grade": "not-inspected",
+          "inspection_status": "not-run",
+          "members": [],
+          "gaps": [],
+          "structural_candidate": false
+        }
+      ]
+    },
+    {
+      "id": 2472,
+      "offer_status": "failed",
+      "copies": []
+    }
+  ]
+}
