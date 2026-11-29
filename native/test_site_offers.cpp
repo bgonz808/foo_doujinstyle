@@ -11,6 +11,17 @@ using doujin::discovery::ReleaseOffers;
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
+    if (argc == 3 && std::string_view(argv[1]) == "--wire-url") {
+        const std::string url = argv[2];
+        const auto origin = url.substr(0, url.find('/', 7));
+        if (!origin.starts_with("http://127.0.0.1:")) return 2;
+        const auto loopback = [&](std::string_view target) { return target.starts_with(origin + '/'); };
+        doujin::MediaFireHttp session;
+        const auto result = session.catalog_document(url, doujin::catalog_html_limit, loopback);
+        if (result.status != 200) return 3;
+        std::cout << result.body << '\n';
+        return 0;
+    }
     if (argc == 2) {
         const std::string url = argv[1];
         const auto origin = url.substr(0, url.find('/', 7));
@@ -98,6 +109,29 @@ int main(int argc, char** argv) {
     assert(rejected([&] { normalize(302, "../tracking"); }));
     assert(rejected([&] { normalize(302, "https://user@other.test/"); }));
     assert(rejected([&] { normalize(302, "https://doujinstyle.com./other"); }));
+    constexpr std::string_view encoded = "https://www.mediafire.com/file/fixture/Album+%5Brmz-015%EF%BC%8F6%5D.rar/file?action=check&dkey=one&r=504&dkey=two";
+    assert(normalize(302, std::string(encoded)) == encoded);
+    assert(doujin::discovery::wire_http_url(encoded) == encoded);
+    assert(doujin::discovery::wire_request_target(encoded) ==
+           "/file/fixture/Album+%5Brmz-015%EF%BC%8F6%5D.rar/file?action=check&dkey=one&r=504&dkey=two");
+    assert(doujin::discovery::wire_http_location(encoded, "?q=%2f&dkey=a&dkey=b") ==
+           "https://www.mediafire.com/file/fixture/Album+%5Brmz-015%EF%BC%8F6%5D.rar/file?q=%2f&dkey=a&dkey=b");
+    assert(doujin::discovery::wire_http_location("https://doujinstyle.com/", "/?p=home&page=1") ==
+           "https://doujinstyle.com/?p=home&page=1");
+    assert(doujin::discovery::wire_http_location("https://example.test/a/b", "/a//") ==
+           "https://example.test/a//");
+    assert(doujin::discovery::wire_http_location("https://example.test/a/b", "/a/.") ==
+           "https://example.test/a/");
+    assert(doujin::discovery::wire_http_location(encoded, "../%252F/%2F/") ==
+           "https://www.mediafire.com/file/fixture/%252F/%2F/");
+    assert(doujin::discovery::wire_http_location("http://127.0.0.1:1234/start", "//127.0.0.1:1234/next/") ==
+           "http://127.0.0.1:1234/next/");
+    assert(doujin::discovery::wire_http_url("https://example.test/Album+［Ａ／Ｂ］.rar?x=a+b&x=%2B") ==
+           "https://example.test/Album+%EF%BC%BB%EF%BC%A1%EF%BC%8F%EF%BC%A2%EF%BC%BD.rar?x=a+b&x=%2B");
+    assert(rejected([&] { doujin::discovery::wire_http_url("https://example.test/%zz"); }));
+    assert(rejected([&] { doujin::discovery::wire_http_url("https://user@example.test/a"); }));
+    assert(rejected([&] { doujin::discovery::wire_http_url("https://example.test/a\\b"); }));
+    assert(rejected([&] { doujin::discovery::wire_http_url("https://example.test/a\r\nb"); }));
     ReleaseOffers failed(25, {200, page, document, ""});
     assert(rejected([&] {
         failed.submit(25, "3", allowed, [](const auto&...) -> OfferResponse {
