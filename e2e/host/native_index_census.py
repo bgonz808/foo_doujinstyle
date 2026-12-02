@@ -6,6 +6,7 @@ No alternate routes, retries, media acquisition, or new scheduler.
 """
 import argparse
 from collections import Counter, defaultdict
+from contextlib import closing
 from hashlib import sha256
 import json
 import os
@@ -16,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 from urllib.robotparser import RobotFileParser
 
 from native.reference_publisher import ReferencePublisher
@@ -291,7 +293,7 @@ def projection(db,ids):
           "current_release_copy_pairs","hosts","archive_formats","archive_evidence_grades",
           "copy_check_status","copy_interactions","member_interactions","observed_gap_rankings")
     out={k:x[k] for k in keep}
-    with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True) as con:
+    with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as con:
         releases=[]
         for ident in ids:
             checked,error,listing=con.execute("SELECT offer_checked,offer_error,listing FROM releases WHERE id=?",(ident,)).fetchone()
@@ -414,7 +416,7 @@ def execute(a):
     publisher=ReferencePublisher(worker,host_zlib=zlib)
     try:
         publisher.request(db,"initialize",wal=False,legacy=[])
-        with sqlite3.connect(db) as con:
+        with closing(sqlite3.connect(db)) as con, con:
             con.executemany("INSERT INTO releases(id,listing,seen) VALUES(?,?,?)",
                 [(i,json.dumps({"id":i,"url":public_url(i)}),int(time.time())) for i in pending])
         save()
@@ -475,7 +477,7 @@ def execute(a):
             for job in result.get("archives",[]):
                 copy=job["id"]
                 if copy in inspected: continue
-                with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True) as con:
+                with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as con:
                     record=con.execute("SELECT host,destination FROM copies WHERE id=?",(copy,)).fetchone()
                 require(record is not None,"archive-copy-identity")
                 host,destination=record
@@ -516,18 +518,49 @@ def execute(a):
         publisher.close()
 
 
+def batch_limit(text):
+    # GitHub rendered the workflow_dispatch number input as "834.0" in run
+    # 46319886949. Accept only an integral ASCII decimal; range is enforced
+    # by execute().
+    match=re.fullmatch(r"([1-9][0-9]{0,3})(?:\.0+)?",text)
+    if match is None: raise ValueError("batch-limit")
+    return int(match.group(1))
+
+
+class ArgumentRefusal(Exception):
+    pass
+
+
+class PreflightParser(argparse.ArgumentParser):
+    # stderr is retained only in the private log; argparse would also echo
+    # raw values. Publish a fixed option name instead.
+    def error(self, message):
+        match=re.match(r"argument (--[a-z0-9-]+)",message)
+        known=match is not None and any(match.group(1) in a.option_strings for a in self._actions)
+        print("CENSUS-PREFLIGHT "+("argument:"+match.group(1) if known else "arguments"),flush=True)
+        raise ArgumentRefusal()
+
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__)
+    p=PreflightParser(description=__doc__)
     for name in ("worker","zlib","scratch","output","prior"):
         p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--worker-sha256",required=True)
     p.add_argument("--prior-run",required=True)
     p.add_argument("--prior-sha256",required=True)
-    p.add_argument("--max-new",type=int,required=True)
+    p.add_argument("--max-new",type=batch_limit,required=True)
     try: return execute(p.parse_args())
+    except ArgumentRefusal:
+        return 2
     except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,subprocess.SubprocessError) as exc:
         safe=str(exc) if type(exc) is ValueError and str(exc) in ("authorization","worker-pin","zlib","cohort","frozen-cohort-digest","prior-report-digest","prior-run","prior-prefix","prior-provider-stop","prior-provider-identity","identity","batch-limit","cohort-complete") else type(exc).__name__
         print("CENSUS-PREFLIGHT "+safe,flush=True)
+        return 2
+    except Exception as exc:
+        # Traceback stays in the private stderr log; the public line names
+        # only the exception type.
+        traceback.print_exc()
+        print("CENSUS-PREFLIGHT unexpected:"+type(exc).__name__,flush=True)
         return 2
 
 
