@@ -32,10 +32,14 @@ struct Member {
 struct Catalog {
     Version version = Version::rar4;
     bool solid_archive = false, encrypted_headers = false, volume = false;
+    // False when the reader stopped supplying bytes inside the declared archive size
+    // (range budget or window exhausted): members holds everything seen until then.
+    bool complete = true;
     std::vector<Member> members;
 };
 
-// Returns up to `length` bytes at `offset` (fewer only at end of archive).
+// Returns up to `length` bytes at `offset`. A short result inside the declared archive
+// size means the bytes are unavailable to this caller (budget), not that the archive ends.
 using Read = std::function<std::string(std::uint64_t offset, std::size_t length)>;
 
 inline std::uint32_t crc32(std::string_view data, std::uint32_t crc = 0) {
@@ -172,10 +176,11 @@ inline std::string slashes(std::string name) {
     return name;
 }
 
+// Empty result: the reader cannot supply the whole header (caller marks the catalog incomplete).
 inline std::string read_exact(const Read& read, std::uint64_t at, std::size_t length, std::string first) {
     if (first.size() >= length) return first.substr(0, length);
     auto full = read(at, length);
-    if (full.size() < length) fail("RAR header truncated");
+    if (full.size() < length) return {};
     return full;
 }
 
@@ -190,6 +195,7 @@ inline Catalog walk4(const Read& read, std::uint64_t size, std::size_t max_membe
     for (std::size_t guard = 0; pos < size; ++guard) {
         if (guard > 4 * max_members + 1024) fail("RAR4 header walk exceeded its block limit");
         auto first = read(pos, static_cast<std::size_t>(std::min<std::uint64_t>(first_read, size - pos)));
+        if (first.size() < std::min<std::uint64_t>(7, size - pos)) { cat.complete = false; return cat; }
         if (first.size() < 7) fail("RAR header truncated");
         const auto crc = static_cast<std::uint16_t>(le(first, 0, 2));
         const auto type = static_cast<unsigned>(static_cast<unsigned char>(first[2]));
@@ -197,6 +203,7 @@ inline Catalog walk4(const Read& read, std::uint64_t size, std::size_t max_membe
         const auto hsize = static_cast<std::size_t>(le(first, 5, 2));
         if (hsize < 7 || hsize > size - pos) fail("RAR4 header size out of bounds");
         const auto header = read_exact(read, pos, hsize, std::move(first));
+        if (header.empty()) { cat.complete = false; return cat; }
         if ((crc32(std::string_view(header).substr(2)) & 0xffff) != crc) fail("RAR4 header CRC mismatch");
         std::uint64_t add = 0;
         if (type == 0x73) {
@@ -264,6 +271,7 @@ inline Catalog walk5(const Read& read, std::uint64_t size, std::size_t max_membe
     for (std::size_t guard = 0; pos < size; ++guard) {
         if (guard > 4 * max_members + 1024) fail("RAR5 header walk exceeded its block limit");
         auto first = read(pos, static_cast<std::size_t>(std::min<std::uint64_t>(first_read, size - pos)));
+        if (first.size() < std::min<std::uint64_t>(6, size - pos)) { cat.complete = false; return cat; }
         if (first.size() < 6) fail("RAR header truncated");
         const auto crc = static_cast<std::uint32_t>(le(first, 0, 4));
         std::size_t at = 4;
@@ -272,6 +280,7 @@ inline Catalog walk5(const Read& read, std::uint64_t size, std::size_t max_membe
         const auto total = at + static_cast<std::size_t>(header_size);
         if (total > size - pos) fail("RAR header truncated");
         const auto header = read_exact(read, pos, total, std::move(first));
+        if (header.empty()) { cat.complete = false; return cat; }
         if (crc32(std::string_view(header).substr(4)) != crc) fail("RAR5 header CRC mismatch");
         const auto type = vint(header, at);
         const auto hflags = vint(header, at);
