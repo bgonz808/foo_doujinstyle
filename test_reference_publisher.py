@@ -487,6 +487,44 @@ class NativePublisherTests(unittest.TestCase):
         subprocess.run([str(Path(INPUT_FIXTURE).resolve()), str(track.relative_to(self.root)), "archive.rar"],
                        cwd=self.root, check=True, capture_output=True, timeout=10)
 
+    @unittest.skipUnless(INPUT_FIXTURE and os.getenv("DOUJINSTYLE_TEST_ARCHIVE_INSPECTION"),
+                         "Set DOUJINSTYLE_TEST_INPUT_FIXTURE and DOUJINSTYLE_TEST_ARCHIVE_INSPECTION")
+    def test_cue_sheet_publishes_one_reference_per_track(self):
+        # Image + CUE: indexed sheet -> one draggable reference per CUE track with its frame range.
+        from native.test_archive_inspection_parity import DISC1_CUE, DISC2_CUE, flac_image
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr(zipfile.ZipInfo("Album/Disc-1.flac"), flac_image(600), compress_type=zipfile.ZIP_STORED)
+            archive.writestr(zipfile.ZipInfo("Album/Disc-1.cue"), DISC1_CUE, compress_type=zipfile.ZIP_DEFLATED)
+            archive.writestr(zipfile.ZipInfo("Album/Disc-2.flac"), flac_image(300), compress_type=zipfile.ZIP_STORED)
+            archive.writestr(zipfile.ZipInfo("Album/Disc-2.cue"), DISC2_CUE, compress_type=zipfile.ZIP_DEFLATED)
+        path = self.root / "archive.zip"
+        path.write_bytes(buffer.getvalue())
+        report = json.loads(subprocess.run([os.environ["DOUJINSTYLE_TEST_ARCHIVE_INSPECTION"], str(path)],
+                                           check=True, capture_output=True, timeout=10).stdout)
+        release = {"id": 32, "album": "Summer Tracks", "url": ds_url(p="page", type=1, id=32)}
+        output = self.root / "cue"
+        with closing(CatalogCache(self.database, publisher=ReferencePublisher(PUBLISHER))) as cache:
+            copy = cache.add_copy(release, {}, "https://example.test/archive.zip")
+            cache.put_archive(copy, report, None)
+            self.assertEqual(export(cache, output, [32])["written"], 4)
+        tracks = {}
+        for reference in output.glob("*.djt"):
+            fields = {}
+            for line in reference.read_text(encoding="utf-8").splitlines()[1:]:
+                key, _, value = line.partition("=")
+                fields.setdefault(key, value)
+            tracks[(fields.get("DISCNUMBER"), fields["TRACKNUMBER"])] = fields
+            subprocess.run([str(Path(INPUT_FIXTURE).resolve()), str(reference.relative_to(self.root)), "archive.zip"],
+                           cwd=self.root, check=True, capture_output=True, timeout=10)
+        self.assertEqual(sorted(tracks), [("1", "1"), ("1", "2"), ("2", "1"), ("2", "2")])
+        one, two = tracks[("1", "1")], tracks[("1", "2")]
+        self.assertEqual((one["MEMBER"], one["CUE_FRAMES"], one["TITLE"], one["ARTIST"], one["DURATION_MS"]),
+                         ("Album/Disc-1.flac", "0:14430", "One", "ROMZ RECORD", "192400"))
+        self.assertEqual((two["CUE_FRAMES"], two["TITLE"], two["ARTIST"], two["DURATION_MS"], two["TOTALDISCS"]),
+                         ("14430:", "二", "B", "407600", "2"))
+        self.assertEqual(tracks[("2", "2")]["CUE_FRAMES"], "4500:")
+
     def test_packaged_idle_worker_requires_native_writer_and_refreshes_status(self):
         # Native idle entrypoint MUST work without Python; the old zipapp mode
         # is intentionally rejected instead of silently restoring an adapter.
