@@ -5,6 +5,7 @@
 // Network workers never own a writer or call the UI. The selected release IDs
 // are derived from current DB links, never accepted from a remote response.
 #include "catalog_ingest.hpp"
+#include "thread_name.hpp"
 #include "content_kind.hpp"
 #include "catalog_index_plan.hpp"
 #include <algorithm>
@@ -184,6 +185,7 @@ Json run(sqlite3* db, const Json& jobs, const Json& ids, int workers, std::int64
     std::condition_variable cv;
     std::deque<Completed> completed;
     const auto worker = [&] {
+        thread_name::set("archive-probe");
         while (!halt.load() && !stop.stop_requested()) {
             const auto at = next.fetch_add(1);
             if (at >= tasks.size()) break;

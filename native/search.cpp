@@ -3,6 +3,7 @@
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
 #include "catalog_status.hpp"
+#include "thread_name.hpp"
 #include "archive_playback_stats.hpp"
 #include "descriptor.hpp"
 #include "host_zlib.hpp"
@@ -1873,6 +1874,7 @@ private:
             if (!cache.is_absolute() || !fs::is_regular_file(cache)) return;
             tags_ready_.store(false);
             tags_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+                doujin::thread_name::set("catalog-tags");
                 try { tags_native_ = doujin::catalog_tags(filename, stop); } catch (const std::exception&) {}
                 tags_ready_.store(true);
             });
@@ -2064,6 +2066,7 @@ private:
         if (index_text_.empty()) SetDlgItemTextW(window_, id_index_contents, L"Reading catalog coverage…");
         index_ready_.store(false);
         index_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+            doujin::thread_name::set("catalog-status");
             try { index_native_ = doujin::catalog_status(filename, stop); } catch (const std::exception&) {}
             index_ready_.store(true);
         });

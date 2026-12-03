@@ -1,4 +1,5 @@
 #include "worker_build_identity.hpp"
+#include "thread_name.hpp"
 #include "catalog_ingest.hpp"
 #include "audio_prefix.hpp"
 #include "bangumi.hpp"
@@ -1398,6 +1399,7 @@ private:
     bool closing_ = false;
 
     void consume() noexcept {
+        doujin::thread_name::set("artwork");
         Publisher fetcher;
         for (;;) {
             Task item{};
