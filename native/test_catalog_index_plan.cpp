@@ -1,4 +1,6 @@
 #include "catalog_index_plan.hpp"
+#include "catalog_idle_plan.hpp"
+#include <set>
 #include <cassert>
 #include <stdexcept>
 #include <string>
@@ -55,6 +57,12 @@ int main() {
     assert(cue.size() == 1 && cue[0]["id"] == 19);
     const auto retry = select(db.get(), nlohmann::json::array({7}), 1000000, true)["archives"];
     assert(retry.size() == 1 && retry[0]["id"] == 23);
+    // The background idle header layer honours the same retry TTL (it would otherwise re-probe a
+    // failing copy on every idle tick); never-attempted passes and CUE re-plans are unchanged.
+    std::set<std::int64_t> idle;
+    const auto idle_jobs = doujin::idle_plan::select(db.get(), doujin::idle_plan::tags, 1000000);
+    for (const auto& job : idle_jobs.at("archives")) idle.insert(job.at("id").get<std::int64_t>());
+    assert((idle == std::set<std::int64_t>{16, 19, 23}));
     for (const auto& bad : {nlohmann::json::array(), nlohmann::json::array({1,1}),
                             nlohmann::json::array({-1}), nlohmann::json::array({"1"})}) {
         try { (void)select(db.get(), bad, 1000000, true); assert(false); }
