@@ -190,6 +190,13 @@ inline Json combine_archive(Json archive, const Json& old) {
         std::all_of(candidates.begin(), candidates.end(), [&](const auto& path) { return samples.contains(path); }))
         archive["header_probe_pass_complete"] = true;
     if (!samples.empty()) archive["audio_probes"] = std::move(samples);
+    // A directory-only pass keeps indexed CUE sheets whose member bytes did not change.
+    if (!archive.contains("cue_sheets") && old.value("cue_sheets", Json()).is_object()) {
+        auto sheets = Json::object();
+        for (const auto& [path, sheet] : old.at("cue_sheets").items())
+            if (unchanged.contains(path)) sheets[path] = sheet;
+        archive["cue_sheets"] = std::move(sheets);
+    }
     const auto cover = old.value("cached_front_cover", Json());
     if (!archive.contains("cached_front_cover") && cover.is_string() && unchanged.contains(cover.get<std::string>()))
         archive["cached_front_cover"] = cover;

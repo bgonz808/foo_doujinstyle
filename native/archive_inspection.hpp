@@ -6,6 +6,7 @@
 #include "catalog_zip_range.hpp"
 #include "content_kind.hpp"
 #include "rar_catalog.hpp"
+#include "cue_sheet.hpp"
 #include "zip_inventory.hpp"
 #include "zip_name_resolution.hpp"
 #include "audio_prefix.hpp"
@@ -144,6 +145,47 @@ inline bool cover_payload(Json& result, const std::string& name, const std::stri
     return true;
 }
 
+// A CUE sheet as indexed: parsed tracks with CD-frame ranges and FILE names resolved to members.
+// "status" is parsed | malformed | undecodable | compressed | an I/O error (re-probed later).
+inline Json cue_json(std::string_view cue_path, std::string_view raw, const std::vector<std::string>& paths) {
+    const auto decoded = cue::decode(raw);
+    if (!decoded) return {{"status", "undecodable"}};
+    const auto sheet = cue::parse(decoded->text);
+    if (!sheet) return {{"status", "malformed"}, {"encoding", decoded->encoding}};
+    Json out{{"status", "parsed"}, {"encoding", decoded->encoding}};
+    const auto text_field = [&](const char* key, const std::string& value) { if (!value.empty()) out[key] = value; };
+    text_field("title", sheet->title);
+    text_field("performer", sheet->performer);
+    text_field("songwriter", sheet->songwriter);
+    text_field("genre", sheet->genre);
+    text_field("date", sheet->date);
+    text_field("catalog", sheet->catalog);
+    text_field("comment", sheet->comment);
+    if (sheet->disc_number) out["disc_number"] = sheet->disc_number;
+    if (sheet->total_discs) out["total_discs"] = sheet->total_discs;
+    Json files = Json::array();
+    for (const auto& file : sheet->files) {
+        Json tracks = Json::array();
+        for (std::size_t i = 0; i < file.tracks.size(); ++i) {
+            const auto& t = file.tracks[i];
+            Json track{{"number", t.number}, {"start", t.start}};
+            if (i + 1 < file.tracks.size()) track["end"] = file.tracks[i + 1].start;
+            for (const auto& [key, value] : {std::pair{"title", &t.title}, std::pair{"performer", &t.performer},
+                                             std::pair{"songwriter", &t.songwriter}, std::pair{"isrc", &t.isrc}})
+                if (!value->empty()) track[key] = *value;
+            tracks.push_back(std::move(track));
+        }
+        const auto member = cue::resolve(cue_path, file.name, paths);
+        files.push_back({{"name", file.name}, {"member", member ? Json(*member) : Json()}, {"tracks", std::move(tracks)}});
+    }
+    out["files"] = std::move(files);
+    return out;
+}
+
+inline bool cue_member(std::string_view path) {
+    return zip_inventory::suffix(zip_inventory::path_slashes(path)) == ".cue";
+}
+
 // Sequential RAR header walk allowance: one small range per member header (headers are
 // interleaved with member data). Walks beyond it are reported as incomplete, never guessed.
 inline constexpr std::size_t rar_walk_bytes = 1024 * 1024;
@@ -206,6 +248,23 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Optio
                         }
                     }
                     result["header_probe_pass_complete"] = complete;
+                    // CUE sheets: stored sheets are read directly; compressed ones need the RAR decoder.
+                    std::vector<std::string> paths;
+                    for (const auto& m : catalog->members) if (!m.directory) paths.push_back(m.name);
+                    result["cue_sheets"] = Json::object();
+                    for (const auto& m : catalog->members) {
+                        if (m.directory || !cue_member(m.name) || m.encrypted) continue;
+                        if (m.size > cue::max_text_bytes) { result["cue_sheets"][m.name] = {{"status", "oversized"}}; continue; }
+                        if (!usable(m)) { result["cue_sheets"][m.name] = {{"status", "compressed"}}; continue; }
+                        reader.begin_probe(cue::max_text_bytes + 8192, options.member_requests);
+                        try {
+                            result["cue_sheets"][m.name] = cue_json(m.name, rar_stored_prefix(reader, m, cue::max_text_bytes), paths);
+                        } catch (const CatalogRangeChanged&) {
+                            throw;
+                        } catch (const std::runtime_error& error) {
+                            result["cue_sheets"][m.name] = {{"status", error.what()}};
+                        }
+                    }
                 }
                 if (options.cover) {
                     std::vector<CoverCandidate> eligible;
@@ -366,6 +425,28 @@ inline Json inspect(CatalogZipRange& reader, Options options = {}) {
             }
         }
         result["header_probe_pass_complete"] = complete;
+        // CUE sheets (stored or DEFLATE): bounded text, parsed and resolved against member paths.
+        std::vector<std::string> paths;
+        for (const auto& item : source) {
+            const auto& path = item.at("filename").get_ref<const std::string&>();
+            if (!path.ends_with('/')) paths.push_back(path);
+        }
+        result["cue_sheets"] = Json::object();
+        for (std::size_t at = 0; at < source.size(); ++at) {
+            const auto& row = reader.rows.at(at);
+            const auto& name = source.at(at).at("filename").get_ref<const std::string&>();
+            if (name.ends_with('/') || !cue_member(name) || (row.flags & 1)) continue;
+            if (row.method != 0 && row.method != 8) { result["cue_sheets"][name] = {{"status", "unsupported method"}}; continue; }
+            if (row.size > cue::max_text_bytes) { result["cue_sheets"][name] = {{"status", "oversized"}}; continue; }
+            reader.begin_probe(cue::max_text_bytes + 8192, options.member_requests);
+            try {
+                result["cue_sheets"][name] = cue_json(name, reader.member(row.header, cue::max_text_bytes), paths);
+            } catch (const CatalogRangeChanged&) {
+                throw;
+            } catch (const std::runtime_error& error) {
+                result["cue_sheets"][name] = {{"status", error.what()}};
+            }
+        }
     }
     if (options.cover) {
         result["artwork"] = projected.at("artwork");

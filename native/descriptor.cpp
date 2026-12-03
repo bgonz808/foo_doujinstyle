@@ -229,6 +229,21 @@ std::string format_member_data(const MemberData& data) {
            std::to_string(data.size) + ":" + std::to_string(data.crc);
 }
 
+TrackFrames parse_track_frames(std::string_view text) {
+    const auto colon = text.find(':');
+    if (colon == text.npos || colon == 0) throw std::runtime_error("invalid CUE track frames");
+    TrackFrames frames{number(text.substr(0, colon)), std::nullopt};
+    if (colon + 1 < text.size()) {
+        frames.end = number(text.substr(colon + 1));
+        if (*frames.end <= frames.start) throw std::runtime_error("invalid CUE track frames");
+    }
+    return frames;
+}
+
+std::string format_track_frames(const TrackFrames& frames) {
+    return std::to_string(frames.start) + ":" + (frames.end ? std::to_string(*frames.end) : std::string());
+}
+
 std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size) {
     if (data.offset > archive_size || data.packed_size > archive_size - data.offset) return {};
     return ZipMember{data.offset, data.packed_size, data.size, data.crc, 0};
@@ -582,6 +597,10 @@ Descriptor parse_descriptor(std::string_view text) {
             if (result.member_data) throw std::runtime_error("duplicate member data");
             result.member_data = parse_member_data(value);
         }
+        else if (key == "CUE_FRAMES") {
+            if (result.track_frames) throw std::runtime_error("duplicate CUE track frames");
+            result.track_frames = parse_track_frames(value);
+        }
         else if (key == "FILENAME") result.filename = value;
         else if (key == "RELEASE_ID") {
             if (!is_release_id(value)) throw std::runtime_error("invalid DoujinStyle release ID");
@@ -601,6 +620,7 @@ Descriptor parse_descriptor(std::string_view text) {
     if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
         (result.member_data && result.zip_locator))
         throw std::runtime_error("archive container requires member data and a member");
+    if (result.track_frames && result.member.empty()) throw std::runtime_error("CUE track frames require an archive member");
     if (result.member.empty()) validate_url(result.url);
     else validate_archive_url(result.url);
     if (!result.referrer.empty()) validate_url(result.referrer);

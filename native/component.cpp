@@ -2168,7 +2168,8 @@ public:
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
                     // Bounded decoder startup is chosen by sniffed member content (policy registry),
                     // not by filename; the extension is only a tie-breaker for inconclusive bytes.
-                    if (metadata_pending_ && entry->method == 8 && entry->size > doujin::DecoderIoBudget::compressed_limit &&
+                    if (metadata_pending_ && !descriptor_.track_frames && entry->method == 8 &&
+                        entry->size > doujin::DecoderIoBudget::compressed_limit &&
                         doujin::content::bounded_decoder_startup(sniff_member(abort).kind)) {
                         budgeted_member_ = *entry;
                         budgeted_path_ = path;
@@ -2241,6 +2242,11 @@ public:
         }
         if (archive_resource_) archive_resource_->report("decoder ready");
         decoder_ = decoder;
+        range_offset_ = 0;
+        range_since_seek_ = 0;
+        range_ended_ = false;
+        if (descriptor_.track_frames && descriptor_.track_frames->start)
+            playback_stage("CUE track start", [&] { decoder_->seek(range_start(), abort); });
         if (trace_bitrate_) {
             try {
                 t_int32 rate = 0;
@@ -2253,6 +2259,7 @@ public:
     }
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
+        if (range_ended_) return false;
         auto run = [&] {
             const auto result = playback_stage("audio decode", [&] { return decoder_->run(chunk, abort); });
             if (first_audio_ && budgeted_source_.is_valid() && budgeted_source_->rejected())
@@ -2268,6 +2275,22 @@ public:
             result = run();
         }
         if (result) sampled_legacy_info_ = false;
+        if (result && descriptor_.track_frames && descriptor_.track_frames->end && chunk.get_sample_rate()) {
+            const auto rate = static_cast<double>(chunk.get_sample_rate());
+            const auto length = static_cast<double>(*descriptor_.track_frames->end - descriptor_.track_frames->start) / 75.0;
+            const auto limit = static_cast<std::uint64_t>(std::llround(length * rate));
+            const auto position = static_cast<std::uint64_t>(std::llround(range_offset_ * rate)) + range_since_seek_;
+            const auto count = static_cast<std::uint64_t>(chunk.get_sample_count());
+            if (position >= limit) {
+                range_ended_ = true;
+                return false;
+            }
+            if (count > limit - position) {
+                chunk.set_sample_count(static_cast<t_size>(limit - position));
+                range_ended_ = true;
+            }
+            range_since_seek_ += chunk.get_sample_count();
+        }
         if (seek_trace_) {
             if (result && chunk.get_sample_count() != 0) {
                 if (playback_) doujin::host_trace::emit("component.decoder.seek.first_pcm", chunk.get_sample_count());
@@ -2330,7 +2353,10 @@ public:
         const auto bytes = archive_resource_ ? archive_resource_->body_bytes() : 0;
         const auto ranges = archive_resource_ ? archive_resource_->range_count() : 0;
         const auto restores = playback_member_ ? playback_member_->restores() : DeflatedMember::Restores{};
-        playback_stage("audio seek", [&] { decoder_->seek(seconds, abort); });
+        playback_stage("audio seek", [&] { decoder_->seek(range_start() + seconds, abort); });
+        range_offset_ = seconds;
+        range_since_seek_ = 0;
+        range_ended_ = false;
         sampled_legacy_info_ = false;
         legacy_live_info_.copy(legacy_live_baseline_);
         if (playback_ && archive_resource_) seek_trace_ = SeekTrace{started, seconds, bytes, ranges, restores};
@@ -2444,6 +2470,10 @@ private:
                     stricmp_utf8(name, "RELEASE GENRE") == 0 || stricmp_utf8(name, "RELEASE EVENT") == 0 ||
                     stricmp_utf8(name, "BANGUMI URL") == 0 || stricmp_utf8(name, "DATE SOURCE") == 0) continue;
                 if (stricmp_utf8(name, "RELEASE YEAR") == 0 && combined.meta_exists("DATE")) continue;
+                if (descriptor_.track_frames && (stricmp_utf8(name, "TITLE") == 0 || stricmp_utf8(name, "ARTIST") == 0 ||
+                    stricmp_utf8(name, "TRACKNUMBER") == 0 || stricmp_utf8(name, "TOTALTRACKS") == 0 ||
+                    stricmp_utf8(name, "DISCNUMBER") == 0 || stricmp_utf8(name, "TOTALDISCS") == 0 ||
+                    stricmp_utf8(name, "ISRC") == 0 || stricmp_utf8(name, "COMPOSER") == 0)) continue;
                 const auto destination = stricmp_utf8(name, "ALBUMARTIST") == 0 ? "ALBUM ARTIST" : name;
                 const auto count = actual.meta_enum_value_count(field);
                 if (!count || !*actual.meta_enum_value(field, 0)) continue;
@@ -2454,7 +2484,7 @@ private:
             }
             for (t_size field = 0; field < actual.info_get_count(); ++field)
                 combined.info_set(actual.info_enum_name(field), actual.info_enum_value(field));
-            if (actual.get_length() > 0) combined.set_length(actual.get_length());
+            if (actual.get_length() > 0 && !descriptor_.track_frames) combined.set_length(actual.get_length());
             auto replaygain = combined.get_replaygain();
             replaygain.overwrite(actual.get_replaygain());
             combined.set_replaygain(replaygain);
@@ -2527,6 +2557,13 @@ private:
     std::string budgeted_path_;
     unsigned budgeted_flags_ = 0;
     bool first_audio_ = true, metadata_pending_ = false, playback_ = false;
+    // CUE track range state: seconds from the track start at the last seek, samples since then.
+    double range_offset_ = 0;
+    std::uint64_t range_since_seek_ = 0;
+    bool range_ended_ = false;
+    double range_start() const {
+        return descriptor_.track_frames ? static_cast<double>(descriptor_.track_frames->start) / 75.0 : 0.0;
+    }
     bool trace_bitrate_ = false, reported_native_live_ = false;
     bool sampled_legacy_info_ = false, have_legacy_live_baseline_ = false;
     file_info_impl legacy_live_baseline_, legacy_live_info_;

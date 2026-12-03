@@ -25,6 +25,13 @@ struct MemberData {
     bool operator==(const MemberData&) const = default;
 };
 
+// CUE track range in CD frames (1/75 s) from the start of the member; open end = member end.
+struct TrackFrames {
+    std::uint64_t start;
+    std::optional<std::uint64_t> end;
+    bool operator==(const TrackFrames&) const = default;
+};
+
 struct Descriptor {
     std::string url;
     std::string referrer;
@@ -32,6 +39,7 @@ struct Descriptor {
     std::optional<ZipLocator> zip_locator;
     std::string container;  // empty = ZIP (located by name or ZIP locator); "rar" requires member_data
     std::optional<MemberData> member_data;
+    std::optional<TrackFrames> track_frames;
     std::string filename;
     std::string release_id;
     std::map<std::string, std::string> metadata;
@@ -73,6 +81,8 @@ ZipLocator parse_zip_locator(std::string_view text);
 std::string format_zip_locator(const ZipLocator& locator);
 MemberData parse_member_data(std::string_view text);
 std::string format_member_data(const MemberData& data);
+TrackFrames parse_track_frames(std::string_view text);
+std::string format_track_frames(const TrackFrames& frames);
 // Stored member addressed by published data location; nullopt when it falls outside the archive.
 std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size);
 // One resolution path for every container: published member data (RAR), else ZIP locator, else ZIP name.

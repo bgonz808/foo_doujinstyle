@@ -1215,6 +1215,17 @@ private:
             using doujin::projection::text;
             const auto kind = item.find("kind");
             if ((kind != item.end() && *kind != "audio_candidate") || doujin::truthy(get(item, "encrypted"))) continue;
+            // A disc image described by a CUE sheet publishes one reference per sheet track.
+            if (const auto& cue = projection.cue_tracks(text(get(item, "path"))); !cue.empty()) {
+                const auto image = std::string(text(get(item, "path")));
+                for (const auto& track : cue) {
+                    auto descriptor = projection.descriptor(item, url, &track);
+                    if (descriptor.empty()) continue;
+                    references.push_back({file_name(image + "\ncue " + std::to_string(track.disc) + "." +
+                                                    std::to_string(track.number)), std::move(descriptor), {}});
+                }
+                continue;
+            }
             auto descriptor = projection.descriptor(item, url);
             if (descriptor.empty()) continue;
             const auto member = text(get(item, "path"));

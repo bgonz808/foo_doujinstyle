@@ -214,6 +214,14 @@ inline std::pair<std::string, std::string> release_date(const Json& release, con
     return {};
 }
 
+// One CUE track of an indexed sheet, addressed to the audio member it plays from.
+struct CueTrack {
+    unsigned number = 0, disc = 0, discs = 0;
+    std::uint64_t start = 0;
+    std::optional<std::uint64_t> end;
+    std::string title, performer, songwriter, isrc, album, album_performer, genre, date;
+};
+
 class ReleaseProjection {
 public:
     ReleaseProjection(const Json& release, const Json& archive, const Json& tracks)
@@ -264,9 +272,61 @@ public:
         }
         collect_artist(get(archive_, "audio_sample"));
         if (artists.size() == 1) album_artist_ = artists.begin()->second;
+        // Parsed CUE sheets claim their resolved members; the first sheet (by path) wins a member,
+        // so duplicate sheets (e.g. the same CUE in two encodings) never double the tracks.
+        std::vector<std::string> sheets;
+        for (const auto& [path, sheet] : get(archive_, "cue_sheets").items())
+            if (text(get(sheet, "status")) == "parsed") sheets.push_back(path);
+        std::sort(sheets.begin(), sheets.end());
+        std::vector<std::vector<std::pair<std::string, CueTrack>>> claimed;
+        std::vector<unsigned> declared;
+        std::set<std::string> taken;
+        for (const auto& path : sheets) {
+            const auto& sheet = get(get(archive_, "cue_sheets"), path.c_str());
+            std::vector<std::pair<std::string, CueTrack>> tracks;
+            for (const auto& file : get(sheet, "files")) {
+                const auto member = std::string(text(get(file, "member")));
+                if (member.empty() || !taken.insert(member).second) continue;
+                for (const auto& entry : get(file, "tracks")) {
+                    if (!get(entry, "number").is_number_unsigned() || !get(entry, "start").is_number_unsigned()) continue;
+                    CueTrack track;
+                    track.number = get(entry, "number").get<unsigned>();
+                    track.start = get(entry, "start").get<std::uint64_t>();
+                    if (get(entry, "end").is_number_unsigned()) track.end = get(entry, "end").get<std::uint64_t>();
+                    track.title = text(get(entry, "title"));
+                    track.performer = text(get(entry, "performer"));
+                    track.songwriter = text(get(entry, "songwriter"));
+                    track.isrc = text(get(entry, "isrc"));
+                    track.album = text(get(sheet, "title"));
+                    track.album_performer = text(get(sheet, "performer"));
+                    track.genre = text(get(sheet, "genre"));
+                    track.date = text(get(sheet, "date"));
+                    tracks.emplace_back(member, std::move(track));
+                }
+            }
+            if (tracks.empty()) continue;
+            claimed.push_back(std::move(tracks));
+            const auto& number = get(sheet, "disc_number");
+            declared.push_back(number.is_number_unsigned() ? number.get<unsigned>() : 0);
+        }
+        const auto discs = static_cast<unsigned>(claimed.size());
+        for (std::size_t i = 0; i < claimed.size(); ++i) {
+            for (auto& [member, track] : claimed[i]) {
+                track.disc = declared[i] ? declared[i] : (discs > 1 ? static_cast<unsigned>(i + 1) : 0);
+                track.discs = discs > 1 ? discs : 0;
+                cue_tracks_[member].push_back(std::move(track));
+            }
+        }
     }
 
-    std::string descriptor(const Json& item, std::string_view url) const {
+    // Tracks a parsed CUE sheet assigns to this audio member (empty when none).
+    const std::vector<CueTrack>& cue_tracks(std::string_view member) const {
+        static const std::vector<CueTrack> none;
+        const auto found = cue_tracks_.find(std::string(member));
+        return found == cue_tracks_.end() ? none : found->second;
+    }
+
+    std::string descriptor(const Json& item, std::string_view url, const CueTrack* cue = nullptr) const {
         const auto member = text(get(item, "path"));
         const auto parts = path_parts(portable_slashes(std::string(member)));
         if (parts.empty() || std::any_of(member.begin(), member.end(), [](unsigned char ch) { return ch < 32; }))
@@ -382,10 +442,21 @@ public:
             add_text("MEMBER_LOCATOR", std::string(raw) + ":" + item.at("zip_header_offset").dump() + ":" +
                                         std::to_string(crc));
         }
+        if (cue) add_text("CUE_FRAMES", format_track_frames({cue->start, cue->end}));
         add_text("FILENAME", name);
         add("RELEASE_ID", release_.at("id"));
-        add("TITLE", preferred({"TITLE"}, either(get(track, "title"), Json(stem))));
-        add("ARTIST", preferred({"ARTIST"}, get(track, "artist")));
+        if (cue) {
+            // The sheet names the track; image tags describe the whole disc.
+            add_text("TITLE", !cue->title.empty() ? cue->title : "Track " + std::to_string(cue->number));
+            const auto& performer = !cue->performer.empty() ? cue->performer : cue->album_performer;
+            if (!performer.empty()) add_text("ARTIST", performer);
+            else add("ARTIST", preferred({"ARTIST"}));
+            optional("COMPOSER", cue->songwriter);
+            optional("ISRC", cue->isrc);
+        } else {
+            add("TITLE", preferred({"TITLE"}, either(get(track, "title"), Json(stem))));
+            add("ARTIST", preferred({"ARTIST"}, get(track, "artist")));
+        }
         add("ALBUM", preferred({"ALBUM"}, release_.at("album")));
         add("ALBUM ARTIST", preferred({"ALBUMARTIST", "ALBUM ARTIST"}, either(Json(album_artist_),
             either(get(release_, "album_artist"), get(release_, "artist")))));
@@ -403,10 +474,16 @@ public:
         optional("CATALOG SOURCE LOOKUP", lookup_catalog);
         optional("CATALOG SOURCE ALBUM", album_catalog);
         add("BANGUMI URL", get(lookup_, "url"));
-        add("TRACKNUMBER", preferred({"TRACKNUMBER"}, get(track, "number")));
-        add("DISCNUMBER", preferred({"DISCNUMBER"}));
-        add("TOTALTRACKS", preferred({"TOTALTRACKS", "TRACKTOTAL"}));
-        add("TOTALDISCS", preferred({"TOTALDISCS", "DISCTOTAL"}));
+        if (cue) {
+            add_text("TRACKNUMBER", std::to_string(cue->number));
+            if (cue->disc) add_text("DISCNUMBER", std::to_string(cue->disc));
+            if (cue->discs) add_text("TOTALDISCS", std::to_string(cue->discs));
+        } else {
+            add("TRACKNUMBER", preferred({"TRACKNUMBER"}, get(track, "number")));
+            add("DISCNUMBER", preferred({"DISCNUMBER"}));
+            add("TOTALTRACKS", preferred({"TOTALTRACKS", "TRACKTOTAL"}));
+            add("TOTALDISCS", preferred({"TOTALDISCS", "DISCTOTAL"}));
+        }
         add("DOUJINSTYLE DATE ADDED", get(release_, "listed_at"));
         add("SAMPLERATE", get(stream, "sample_rate_hz"));
         add("CHANNELS", get(stream, "channels"));
@@ -416,7 +493,17 @@ public:
         add("SOURCE_BYTES", bytes);
         add("ZIP_MEMBER_COMPRESSED_BYTES", packed);
         const auto& seconds = get(stream, "duration_seconds");
-        if (seconds.is_number() && seconds.get<double>() > 0) {
+        if (cue) {
+            // Track length from the sheet; the last track runs to the end of the decoded member.
+            const auto total = seconds.is_number() ? seconds.get<double>() : 0.0;
+            const auto end = cue->end ? static_cast<double>(*cue->end) / 75.0 : total;
+            const auto length = end - static_cast<double>(cue->start) / 75.0;
+            if (length > 0) add("DURATION_MS", static_cast<std::uint64_t>(std::nearbyint(length * 1000)));
+            auto average = get(stream, "file_average_bitrate_bps");
+            if (average.is_null() && bytes.is_number() && total > 0) average = bytes.get<double>() * 8 / total;
+            if (average.is_number() && truthy(average))
+                add("BITRATE_KBPS", static_cast<std::uint64_t>(std::nearbyint(average.get<double>() / 1000)));
+        } else if (seconds.is_number() && seconds.get<double>() > 0) {
             const auto duration = seconds.get<double>();
             const auto rounded = [&](const char* key, double value) {
                 const auto n = std::nearbyint(value);
@@ -440,6 +527,7 @@ private:
     Texts release_tags_, genres_, events_;
     std::string album_artist_;
     std::map<std::string, std::set<std::string>> folder_catalogs_;
+    std::map<std::string, std::vector<CueTrack>> cue_tracks_;
 };
 
 } // namespace doujin::projection
