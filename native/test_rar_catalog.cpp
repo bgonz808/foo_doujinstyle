@@ -107,6 +107,20 @@ int main() {
     assert(cat4->members[7].directory);
     assert(calls <= 2 * cat4->members.size() + 4);
 
+    assert(cat4->complete);
+
+    // Budget-limited reader: bytes past a window are unavailable (short read inside the
+    // declared size). The walk returns what it saw, marked incomplete, instead of failing.
+    const std::size_t window = rar4_marker.size() + 13 + 49 + 8 + 10;  // through the CUE header's start
+    const auto limited = [&rar4, window](std::uint64_t offset, std::size_t length) {
+        if (offset >= window) return std::string();
+        return rar4.substr(static_cast<std::size_t>(offset),
+                           std::min<std::size_t>(length, window - static_cast<std::size_t>(offset)));
+    };
+    const auto partial = walk(limited, rar4.size());
+    assert(partial && !partial->complete && partial->members.size() == 1);
+    assert(partial->members[0].name == "Album/Disc-1.flac");
+
     // RAR4 header encryption: nothing beyond the main header is readable.
     const std::string locked4 = rar4_marker + rar4_block(0x73, 0x0080 | 0x0008, std::string(6, '\0'));
     const auto hidden4 = walk(reader(locked4), locked4.size());
