@@ -17,7 +17,7 @@ int main() {
          "CREATE TABLE copies (id INTEGER PRIMARY KEY,share_url TEXT,host TEXT,offer TEXT,"
          "archive_checked INTEGER,archive_error TEXT,archive TEXT);"
          "CREATE TABLE release_copies (release_id INTEGER,copy_id INTEGER,current INTEGER);"
-         "INSERT INTO releases VALUES(1,NULL,NULL),(2,990000,NULL),(3,0,'timeout'),(4,999999,NULL),(5,999999,NULL);"
+         "INSERT INTO releases VALUES(1,NULL,NULL),(2,990000,NULL),(3,0,'timeout'),(4,999999,NULL),(5,999999,NULL),(6,999999,NULL);"
          "INSERT INTO copies VALUES"
          "(10,'https://www.mediafire.com/file/abc/Test/file','mediafire.com','{}',NULL,NULL,NULL),"
          "(11,'https://mega.nz/file/PublicID#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8','mega.nz','{}',NULL,NULL,NULL),"
@@ -28,9 +28,12 @@ int main() {
          // A RAR indexed before member inventories existed must be re-probed; 7z has no member support.
          "(16,'https://www.mediafire.com/file/mno/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"rar\"}'),"
          "(17,'https://www.mediafire.com/file/pqr/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"7z\"}'),"
-         "(18,'https://www.mediafire.com/file/stu/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"rar\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[]}');"
+         "(18,'https://www.mediafire.com/file/stu/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"rar\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[]}'),"
+         // Indexed before CUE support: a CUE member without an indexed sheet is re-probed once.
+         "(19,'https://www.mediafire.com/file/vwx/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"}]}'),"
+         "(20,'https://www.mediafire.com/file/yza/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"}],\"cue_sheets\":{\"a/disc.cue\":{\"status\":\"malformed\"}}}');"
          "INSERT INTO release_copies VALUES(1,10,1),(1,11,1),(1,12,1),(1,13,1),"
-         "(2,14,1),(2,15,1),(3,10,0),(4,10,0),(5,16,1),(5,17,1),(5,18,1);");
+         "(2,14,1),(2,15,1),(3,10,0),(4,10,0),(5,16,1),(5,17,1),(5,18,1),(6,19,1),(6,20,1);");
     using doujin::index_plan::select;
     auto plan = select(db.get(), nlohmann::json::array({1,2,3,4}), 1000000, true);
     assert((plan["offers"] == nlohmann::json::array({1,3}))); // 2/4 still fresh
@@ -42,6 +45,8 @@ int main() {
     assert(select(db.get(), nlohmann::json::array({4}), 1000000, true)["archives"].empty());
     const auto rar = select(db.get(), nlohmann::json::array({5}), 1000000, true)["archives"];
     assert(rar.size() == 1 && rar[0]["id"] == 16);
+    const auto cue = select(db.get(), nlohmann::json::array({6}), 1000000, true)["archives"];
+    assert(cue.size() == 1 && cue[0]["id"] == 19);
     for (const auto& bad : {nlohmann::json::array(), nlohmann::json::array({1,1}),
                             nlohmann::json::array({-1}), nlohmann::json::array({"1"})}) {
         try { (void)select(db.get(), bad, 1000000, true); assert(false); }
