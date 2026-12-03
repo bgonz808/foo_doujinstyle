@@ -10,6 +10,7 @@
 #include <bcrypt.h>
 #include "descriptor.hpp"
 #include "track_range.hpp"
+#include "range_retry.hpp"
 #include "http_user_agent.hpp"
 #include "mega_cng.hpp"
 #include "sha256.hpp"
@@ -31,6 +32,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -288,7 +290,11 @@ void report_http_body(const HttpResponse& response, std::size_t bytes, PlaybackC
     console::print(line.c_str());
 }
 
+// Set where a range failure is raised: true only for conditions range_retry deems transient.
+thread_local bool g_range_transient = false;
+
 [[noreturn]] void range_error(const char* operation, DWORD error = GetLastError()) {
+    g_range_transient = doujin::range_retry::retryable_winhttp(error);
     const auto message = std::string("DoujinStyle: WinHTTP ") + operation + " failed (" + std::to_string(error) + ")";
     console::print(message.c_str());
     throw exception_io_data(message.c_str());
@@ -810,7 +816,28 @@ private:
                 if (cached.first > at) end = std::min(end, cached.first - 1);
             }
         }
-        auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
+        // Healing: transient failures (timeouts, resets, 429/5xx, truncated bodies) get bounded,
+        // abortable retries; changed, forbidden or missing archives stay fatal.
+        std::pair<doujin::ContentRange, Bytes> fetched;
+        for (unsigned attempt = 1;; ++attempt) {
+            g_range_transient = false;
+            try {
+                fetched = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
+                break;
+            } catch (const exception_aborted&) {
+                throw;
+            } catch (const exception_io_data& error) {
+                if (!g_range_transient || attempt >= doujin::range_retry::max_attempts) throw;
+                console::print(("DoujinStyle: archive range retry " + std::to_string(attempt) + " of " +
+                                std::to_string(doujin::range_retry::max_attempts - 1) + " after: " + error.what()).c_str());
+                const auto until = std::chrono::steady_clock::now() + doujin::range_retry::delay(attempt);
+                while (std::chrono::steady_clock::now() < until) {
+                    abort.check();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+            }
+        }
+        auto& [range, bytes] = fetched;
         if (range.first != start || range.last != end)
             throw exception_io_data("Archive host returned a mismatched byte range");
         const auto offset = static_cast<std::size_t>(at - start);
@@ -839,6 +866,7 @@ private:
                             " via " + response.protocol).c_str());
             last_protocol_ = response.protocol;
         }
+        if (!valid_status) g_range_transient = doujin::range_retry::retryable_status(status);
         if (!valid_status && response.mega_range)
             throw exception_io_data(("MEGA archive range returned HTTP " + std::to_string(status)).c_str());
         if (!valid_status)
@@ -892,7 +920,10 @@ private:
                                 std::to_string(offset) + " bytes").c_str());
                 range_error("range read", error);
             }
-            if (!count) throw exception_io_data("Archive range body is shorter than Content-Range");
+            if (!count) {
+                g_range_transient = true;  // connection dropped mid-body
+                throw exception_io_data("Archive range body is shorter than Content-Range");
+            }
             if (offset == 0 && response.trace) first = Clock::now();
             offset += count;
             body_bytes_.fetch_add(count, std::memory_order_relaxed);
