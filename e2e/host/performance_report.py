@@ -6,7 +6,9 @@ No executable loading, network, publication, or source modification.
 import argparse
 import hashlib
 import json
+import math
 import re
+import statistics
 from pathlib import Path
 from e2e.host.seek_http_phases import analyze_phases
 from e2e.host.trace import load_events
@@ -138,6 +140,15 @@ def extract(root,receipt):
             "fixtures":fixtures,"archive_template_inventory":suite["archive_template_inventory"],
             "arms":results,"notes":"Server body writes, not decoder consumption/wire bytes. Null Output. Fresh process/profile, OS cache unverified. K=1 descriptive only."}
 
+def flatten(a):
+    result={k:a[k] for k in ("first_pcm_intent_ns","first_pcm_sdk_ns")}
+    for phase,values in {"total":a["total"],**a["phases"]}.items():
+        for k,v in values.items(): result[phase+"."+k]=v
+    for i,seek in enumerate(a["seeks"],1):
+        for k in ("sdk_to_matched_pcm_ns","intent_to_matched_pcm_ns"):result[f"seek_{i}.{k}"]=seek[k]
+    for k,v in a["normalized"].items():result["normalized."+k]=v
+    return result
+
 def compare(baseline,candidate):
     for key in ("schema_version","protocol","fixtures","archive_template_inventory"):
         require(baseline[key]==candidate[key],"Incomparable "+key)
@@ -145,14 +156,6 @@ def compare(baseline,candidate):
         require(baseline["identity"][key]==candidate["identity"][key],"Incomparable "+key)
     require(baseline["status"]==candidate["status"]=="passed" and
             set(baseline["arms"])==set(candidate["arms"]),"Incomparable scenarios")
-    def flatten(a):
-        result={k:a[k] for k in ("first_pcm_intent_ns","first_pcm_sdk_ns")}
-        for phase,values in {"total":a["total"],**a["phases"]}.items():
-            for k,v in values.items(): result[phase+"."+k]=v
-        for i,seek in enumerate(a["seeks"],1):
-            for k in ("sdk_to_matched_pcm_ns","intent_to_matched_pcm_ns"):result[f"seek_{i}.{k}"]=seek[k]
-        for k,v in a["normalized"].items():result["normalized."+k]=v
-        return result
     arms={}
     for name,a in baseline["arms"].items():
         old,new=flatten(a),flatten(candidate["arms"][name])
@@ -164,6 +167,61 @@ def compare(baseline,candidate):
             "baseline":{"identity":baseline["identity"],"build":baseline["build"]},
             "candidate":{"identity":candidate["identity"],"build":candidate["build"]},"arms":arms}
 
+def sign_test_p(exceeding,pairs):
+    # Exact one-sided binomial tail P(X >= exceeding | pairs, 1/2): a valid
+    # bound for H0 "median paired ratio <= tolerance", distribution-free.
+    return sum(math.comb(pairs,j) for j in range(exceeding,pairs+1))/2**pairs
+
+def paired_cell(pairs,max_ratio,min_abs_ns,alpha):
+    require(all(type(x) is int and x>0 for pair in pairs for x in pair),"Missing or invalid sample")
+    exceeding=sum(new>old*max_ratio and new-old>min_abs_ns for old,new in pairs)
+    ratios=sorted(new/old for old,new in pairs)
+    p=sign_test_p(exceeding,len(pairs))
+    return {"pairs":len(pairs),"exceeding_pairs":exceeding,"p_value":p,"significant":p<=alpha,
+            "median_ratio":statistics.median(ratios),"min_ratio":ratios[0],"max_ratio":ratios[-1]}
+
+def gate(baselines,candidates,policy):
+    """Same-host interleaved build A/B: baselines[i] and candidates[i] are adjacent runs."""
+    pairs=policy["pairs"]; alpha=policy["alpha"]; max_ratio=policy["max_ratio"]; min_abs=policy["min_abs_ns"]
+    require(type(pairs) is int and pairs>0 and 0<alpha<1 and max_ratio>1 and type(min_abs) is int and min_abs>=0,
+            "Invalid policy")
+    require(bool(baselines) and bool(candidates),"No samples")
+    for group in (baselines,candidates):
+        require(all(r["build"]["package_sha256"]==group[0]["build"]["package_sha256"] and
+                    r["identity"]==group[0]["identity"] for r in group),"Mixed build within group")
+    require(baselines[0]["build"]["package_sha256"]!=candidates[0]["build"]["package_sha256"],"Baseline equals candidate")
+    for b in baselines:
+        for c in candidates: compare(b,c)
+    runs=[a["run_id"] for r in baselines+candidates for a in r["arms"].values()]
+    require(len(runs)==len(set(runs)),"Repeated run ID")
+    tests=[(arm,metric) for arm in policy["arms"] for metric in policy["metrics"]]
+    require(bool(tests),"Empty metric family")
+    adjusted=alpha/len(tests)
+    out={"schema_version":1,"protocol":baselines[0]["protocol"],"method":"paired-exact-sign-test-bonferroni",
+         "policy":policy,"planned_pairs":pairs,"baseline_samples":len(baselines),"candidate_samples":len(candidates),
+         "adjusted_alpha":adjusted,"detectable":0.5**pairs<=adjusted,
+         "baseline":{"identity":baselines[0]["identity"],"build":baselines[0]["build"]},
+         "candidate":{"identity":candidates[0]["identity"],"build":candidates[0]["build"]},
+         "cells":[],"positive_controls":[]}
+    # Failed or missing runs keep the planned denominator; never shrink K.
+    if len(baselines)!=pairs or len(candidates)!=pairs:
+        out["status"]="incomplete"; return out
+    for arm,metric in tests:
+        cell=paired_cell([(flatten(b["arms"][arm])[metric],flatten(c["arms"][arm])[metric])
+                          for b,c in zip(baselines,candidates)],max_ratio,min_abs,adjusted)
+        out["cells"].append({"arm":arm,"metric":metric,**cell,"regression":out["detectable"] and cell["significant"]})
+    # Sensitivity: an injected same-build slowdown must be detectable at the
+    # gate's operating point, or a "pass" carries no information.
+    for base,slow in policy.get("positive_controls",[]):
+        cell=paired_cell([(r["arms"][base]["first_pcm_sdk_ns"],r["arms"][slow]["first_pcm_sdk_ns"]) for r in candidates],
+                         max_ratio,min_abs,adjusted)
+        out["positive_controls"].append({"control":base,"injected":slow,"metric":"first_pcm_sdk_ns",**cell,
+                                         "detected":cell["significant"]})
+    if not out["detectable"]: out["status"]="inconclusive"
+    elif not all(c["detected"] for c in out["positive_controls"]): out["status"]="insensitive"
+    else: out["status"]="regression" if any(c["regression"] for c in out["cells"]) else "pass"
+    return out
+
 def main():
     p=argparse.ArgumentParser()
     sub=p.add_subparsers(dest="mode",required=True)
@@ -171,8 +229,15 @@ def main():
     for key in ("root","receipt","output"):e.add_argument("--"+key,type=Path,required=True)
     c=sub.add_parser("compare")
     for key in ("baseline","candidate","output"):c.add_argument("--"+key,type=Path,required=True)
+    g=sub.add_parser("gate")
+    g.add_argument("--baseline",type=Path,nargs="+",required=True)
+    g.add_argument("--candidate",type=Path,nargs="+",required=True)
+    for key in ("policy","output"):g.add_argument("--"+key,type=Path,required=True)
     a=p.parse_args()
-    result=extract(a.root,read(a.receipt)) if a.mode=="extract" else compare(read(a.baseline),read(a.candidate))
+    if a.mode=="extract": result=extract(a.root,read(a.receipt))
+    elif a.mode=="compare": result=compare(read(a.baseline),read(a.candidate))
+    else: result=gate([read(x) for x in a.baseline],[read(x) for x in a.candidate],read(a.policy))
     with a.output.open("x",encoding="utf-8") as out:json.dump(result,out,indent=2,sort_keys=True);out.write("\n")
+    if a.mode=="gate" and result["status"]!="pass": raise SystemExit(1)
 
 if __name__=="__main__":main()
