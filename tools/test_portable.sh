@@ -65,6 +65,8 @@ build-linux/publish_references --version
 build-linux/test_facet_sort
 timed site_offers_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_site_offers.cpp build-linux/descriptor.o -o build-linux/test_site_offers
 timed site_offers_run build-linux/test_site_offers
+timed content_kind_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_content_kind.cpp -o build-linux/test_content_kind
+timed content_kind_run build-linux/test_content_kind
 # Historical negative control: compile the same test against the exact merged
 # r355 header, without changing the checkout. CI must observe the known failure.
 wire_baseline=aaab4e435a5b3ac007f28b845dbe9ba9437e650e

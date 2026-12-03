@@ -1,0 +1,149 @@
+#pragma once
+// Content-first kind detection plus the small registries that route on it.
+// Magic decides; weak magic (MPEG frame sync) needs no extension; the file
+// extension only fills in when the bytes are inconclusive, and a disagreement
+// is reported rather than silently trusted. Archive host-reader types and
+// decoder startup policies are table data here, not call-site literals.
+#include "mp3_prefix.hpp"
+#include <cstdint>
+#include <string_view>
+
+namespace doujin::content {
+
+enum class Kind : std::uint8_t {
+    unknown, flac, wave, ogg, mp4, mp3, aac_adts, aiff, ape, wavpack, tta,
+    zip, rar4, rar5, seven_zip, gzip, jpeg, png,
+};
+enum class Evidence : std::uint8_t { none, extension, weak_magic, magic };
+
+struct Sniffed {
+    Kind kind = Kind::unknown;
+    Evidence evidence = Evidence::none;
+    Kind extension_kind = Kind::unknown;
+    bool extension_conflict() const {
+        return evidence >= Evidence::weak_magic && extension_kind != Kind::unknown && extension_kind != kind;
+    }
+};
+
+struct Signature { Kind kind; std::size_t offset; std::string_view bytes; std::size_t also_at; std::string_view also; };
+inline constexpr Signature signatures[] = {
+    {Kind::flac, 0, "fLaC", 0, {}},
+    {Kind::wave, 0, "RIFF", 8, "WAVE"},
+    {Kind::wave, 0, "RF64", 8, "WAVE"},
+    {Kind::ogg, 0, "OggS", 0, {}},
+    {Kind::mp4, 4, "ftyp", 0, {}},
+    {Kind::aiff, 0, "FORM", 8, "AIFF"},
+    {Kind::aiff, 0, "FORM", 8, "AIFC"},
+    {Kind::ape, 0, "MAC ", 0, {}},
+    {Kind::wavpack, 0, "wvpk", 0, {}},
+    {Kind::tta, 0, "TTA1", 0, {}},
+    {Kind::zip, 0, "PK\x03\x04", 0, {}},
+    {Kind::rar5, 0, std::string_view("Rar!\x1a\x07\x01\x00", 8), 0, {}},
+    {Kind::rar4, 0, std::string_view("Rar!\x1a\x07\x00", 7), 0, {}},
+    {Kind::seven_zip, 0, "7z\xbc\xaf\x27\x1c", 0, {}},
+    {Kind::gzip, 0, "\x1f\x8b", 0, {}},
+    {Kind::jpeg, 0, "\xff\xd8\xff", 0, {}},
+    {Kind::png, 0, "\x89PNG\r\n\x1a\n", 0, {}},
+};
+
+struct Extension { std::string_view suffix; Kind kind; };
+inline constexpr Extension extensions[] = {
+    {".flac", Kind::flac}, {".wav", Kind::wave}, {".ogg", Kind::ogg}, {".oga", Kind::ogg}, {".opus", Kind::ogg},
+    {".m4a", Kind::mp4}, {".mp4", Kind::mp4}, {".aac", Kind::aac_adts}, {".mp3", Kind::mp3},
+    {".aif", Kind::aiff}, {".aiff", Kind::aiff}, {".ape", Kind::ape}, {".wv", Kind::wavpack}, {".tta", Kind::tta},
+    {".zip", Kind::zip}, {".rar", Kind::rar5}, {".7z", Kind::seven_zip}, {".gz", Kind::gzip},
+    {".jpg", Kind::jpeg}, {".jpeg", Kind::jpeg}, {".png", Kind::png},
+};
+
+// Host archive reader type (archive_impl::g_make_unpack_path) and outer path suffix per container.
+struct ArchiveFormat { Kind kind; std::string_view unpack_type; std::string_view outer_suffix; };
+inline constexpr ArchiveFormat archive_formats[] = {
+    {Kind::zip, "zip", ".zip"}, {Kind::rar4, "rar", ".rar"}, {Kind::rar5, "rar", ".rar"}, {Kind::seven_zip, "7z", ".7z"},
+};
+
+// Decoder startup policy by content kind; the I/O budget itself is generic (DecoderIoBudget).
+struct StartupPolicy { Kind kind; bool bounded_decoder_startup; };
+inline constexpr StartupPolicy startup_policies[] = {{Kind::mp3, true}};
+
+inline std::string_view name(Kind kind) {
+    constexpr std::string_view names[] = {"unknown", "flac", "wave", "ogg", "mp4", "mp3", "aac_adts", "aiff", "ape",
+        "wavpack", "tta", "zip", "rar4", "rar5", "7z", "gzip", "jpeg", "png"};
+    return names[static_cast<std::size_t>(kind)];
+}
+
+inline const ArchiveFormat* archive_format(Kind kind) {
+    for (const auto& format : archive_formats) if (format.kind == kind) return &format;
+    return nullptr;
+}
+
+inline bool bounded_decoder_startup(Kind kind) {
+    for (const auto& policy : startup_policies) if (policy.kind == kind) return policy.bounded_decoder_startup;
+    return false;
+}
+
+inline Kind kind_from_extension(std::string_view filename) {
+    const auto base = filename.substr(filename.find_last_of("/\\") == filename.npos ? 0 : filename.find_last_of("/\\") + 1);
+    const auto dot = base.rfind('.');
+    if (dot == base.npos) return Kind::unknown;
+    const auto suffix = base.substr(dot);
+    for (const auto& entry : extensions) {
+        if (entry.suffix.size() != suffix.size()) continue;
+        bool same = true;
+        for (std::size_t i = 0; same && i < suffix.size(); ++i) {
+            const auto c = suffix[i];
+            same = (c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c) == entry.suffix[i];
+        }
+        if (same) return entry.kind;
+    }
+    return Kind::unknown;
+}
+
+inline std::size_t id3v2_end(std::string_view data) {
+    if (data.size() < 10 || !data.starts_with("ID3") || data[3] < 2 || data[3] > 4) return 0;
+    std::size_t size = 0;
+    for (int i = 6; i < 10; ++i) {
+        const auto byte = static_cast<unsigned char>(data[i]);
+        if (byte & 0x80) return 0;
+        size = (size << 7) | byte;
+    }
+    return 10 + size + ((data[3] == 4 && (data[5] & 0x10)) ? 10 : 0);
+}
+
+inline Sniffed sniff(std::string_view prefix, std::string_view filename) {
+    Sniffed out;
+    out.extension_kind = kind_from_extension(filename);
+    for (const auto& sig : signatures) {
+        if (prefix.size() < sig.offset + sig.bytes.size() || prefix.substr(sig.offset, sig.bytes.size()) != sig.bytes) continue;
+        if (!sig.also.empty() && (prefix.size() < sig.also_at + sig.also.size() ||
+                                  prefix.substr(sig.also_at, sig.also.size()) != sig.also)) continue;
+        out.kind = sig.kind;
+        out.evidence = Evidence::magic;
+        return out;
+    }
+    // MPEG audio: two consecutive valid Layer III frames (after any ID3v2 tag) is magic;
+    // a tag whose frames lie beyond the probe, or a single frame, is weak magic.
+    const auto tag_end = id3v2_end(prefix);
+    if (tag_end && tag_end >= prefix.size()) {
+        out.kind = Kind::mp3;
+        out.evidence = Evidence::weak_magic;
+        return out;
+    }
+    if (const auto first = mpeg_layer3_frame(prefix.substr(tag_end))) {
+        out.kind = Kind::mp3;
+        const auto next = tag_end + first->bytes;
+        out.evidence = next < prefix.size() && mpeg_layer3_frame(prefix.substr(next)) ? Evidence::magic : Evidence::weak_magic;
+        return out;
+    }
+    if (tag_end) {
+        out.kind = Kind::mp3;
+        out.evidence = Evidence::weak_magic;
+        return out;
+    }
+    if (out.extension_kind != Kind::unknown) {
+        out.kind = out.extension_kind;
+        out.evidence = Evidence::extension;
+    }
+    return out;
+}
+
+}  // namespace doujin::content
