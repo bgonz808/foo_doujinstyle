@@ -159,3 +159,8 @@ print('Legacy parity fixture only:', legacy['python_lines'], 'lines (not shipped
 assert x['fallback_python_lines'] == 0
 print('Runtime Python:', x['python_lines'], 'lines; fallbacks:', x['fallback_python_lines'])
 __INVENTORY_PY__
+# Time-boxed libFuzzer smoke of the archive/CUE/FLAC/descriptor/UnRAR parsers (CI runners only;
+# the pinned fuzz runtime is privately unpacked, see tools/fuzz_portable.sh).
+if [[ -n "${RUNNER_TEMP:-}" ]]; then
+  timed fuzz_smoke env CXX="$CXX" PYTHON="$PYTHON" tools/fuzz_portable.sh
+fi
