@@ -58,12 +58,13 @@ inline constexpr Extension extensions[] = {
 // Host archive reader type (archive_impl::g_make_unpack_path), outer path suffix, catalog
 // "format" vocabulary, and whether stored members can be published as playable references.
 struct ArchiveFormat {
-    Kind kind; std::string_view unpack_type; std::string_view outer_suffix;
-    std::string_view catalog_format; bool publishable;
+    std::string_view unpack_type, outer_suffix, catalog_format;
+    Kind kind;
+    bool publishable;
 };
 inline constexpr ArchiveFormat archive_formats[] = {
-    {Kind::zip, "zip", ".zip", "zip", true}, {Kind::rar4, "rar", ".rar", "rar", true},
-    {Kind::rar5, "rar", ".rar", "rar", true}, {Kind::seven_zip, "7z", ".7z", "7z", false},
+    {"zip", ".zip", "zip", Kind::zip, true}, {"rar", ".rar", "rar", Kind::rar4, true},
+    {"rar", ".rar", "rar", Kind::rar5, true}, {"7z", ".7z", "7z", Kind::seven_zip, false},
 };
 
 // JSON array of catalog formats whose members publication may reference, e.g. ["zip","rar"].

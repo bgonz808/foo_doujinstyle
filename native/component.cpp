@@ -1437,7 +1437,7 @@ public:
             if (!source.empty()) doujin::validate_url(source);
             if (inner && member.empty()) throw std::runtime_error("missing remote audio member name");
             return std::tuple{std::move(value), std::move(source), std::move(member), std::move(zip_locator),
-                              std::move(member_data)};
+                              member_data};
         });
         auto resource = as_io([&] { return shared_range_object(url, referrer, abort); });
         if (member.empty()) {
