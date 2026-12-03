@@ -9,6 +9,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include "descriptor.hpp"
+#include "track_range.hpp"
 #include "http_user_agent.hpp"
 #include "mega_cng.hpp"
 #include "sha256.hpp"
@@ -2242,11 +2243,9 @@ public:
         }
         if (archive_resource_) archive_resource_->report("decoder ready");
         decoder_ = decoder;
-        range_offset_ = 0;
-        range_since_seek_ = 0;
-        range_ended_ = false;
+        range_ = doujin::track_range::Window(descriptor_.track_frames);
         if (descriptor_.track_frames && descriptor_.track_frames->start)
-            playback_stage("CUE track start", [&] { decoder_->seek(range_start(), abort); });
+            playback_stage("CUE track start", [&] { decoder_->seek(range_.start_seconds(), abort); });
         if (trace_bitrate_) {
             try {
                 t_int32 rate = 0;
@@ -2259,7 +2258,7 @@ public:
     }
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
-        if (range_ended_) return false;
+        if (range_.ended()) return false;
         auto run = [&] {
             const auto result = playback_stage("audio decode", [&] { return decoder_->run(chunk, abort); });
             if (first_audio_ && budgeted_source_.is_valid() && budgeted_source_->rejected())
@@ -2275,21 +2274,12 @@ public:
             result = run();
         }
         if (result) sampled_legacy_info_ = false;
-        if (result && descriptor_.track_frames && descriptor_.track_frames->end && chunk.get_sample_rate()) {
-            const auto rate = static_cast<double>(chunk.get_sample_rate());
-            const auto length = static_cast<double>(*descriptor_.track_frames->end - descriptor_.track_frames->start) / 75.0;
-            const auto limit = static_cast<std::uint64_t>(std::llround(length * rate));
-            const auto position = static_cast<std::uint64_t>(std::llround(range_offset_ * rate)) + range_since_seek_;
-            const auto count = static_cast<std::uint64_t>(chunk.get_sample_count());
-            if (position >= limit) {
-                range_ended_ = true;
-                return false;
-            }
-            if (count > limit - position) {
-                chunk.set_sample_count(static_cast<t_size>(limit - position));
-                range_ended_ = true;
-            }
-            range_since_seek_ += chunk.get_sample_count();
+        if (result) {
+            // CUE track window: truncate the chunk that crosses the track end, then end the stream.
+            const auto count = chunk.get_sample_count();
+            const auto kept = range_.keep(count, chunk.get_sample_rate());
+            if (kept == 0 && range_.ended()) return false;
+            if (kept < count) chunk.set_sample_count(static_cast<t_size>(kept));
         }
         if (seek_trace_) {
             if (result && chunk.get_sample_count() != 0) {
@@ -2353,10 +2343,8 @@ public:
         const auto bytes = archive_resource_ ? archive_resource_->body_bytes() : 0;
         const auto ranges = archive_resource_ ? archive_resource_->range_count() : 0;
         const auto restores = playback_member_ ? playback_member_->restores() : DeflatedMember::Restores{};
-        playback_stage("audio seek", [&] { decoder_->seek(range_start() + seconds, abort); });
-        range_offset_ = seconds;
-        range_since_seek_ = 0;
-        range_ended_ = false;
+        playback_stage("audio seek", [&] { decoder_->seek(range_.seek_target(seconds), abort); });
+        range_.on_seek(seconds);
         sampled_legacy_info_ = false;
         legacy_live_info_.copy(legacy_live_baseline_);
         if (playback_ && archive_resource_) seek_trace_ = SeekTrace{started, seconds, bytes, ranges, restores};
@@ -2557,13 +2545,7 @@ private:
     std::string budgeted_path_;
     unsigned budgeted_flags_ = 0;
     bool first_audio_ = true, metadata_pending_ = false, playback_ = false;
-    // CUE track range state: seconds from the track start at the last seek, samples since then.
-    double range_offset_ = 0;
-    std::uint64_t range_since_seek_ = 0;
-    bool range_ended_ = false;
-    double range_start() const {
-        return descriptor_.track_frames ? static_cast<double>(descriptor_.track_frames->start) / 75.0 : 0.0;
-    }
+    doujin::track_range::Window range_{std::nullopt};  // CUE track window (whole member when absent)
     bool trace_bitrate_ = false, reported_native_live_ = false;
     bool sampled_legacy_info_ = false, have_legacy_live_baseline_ = false;
     file_info_impl legacy_live_baseline_, legacy_live_info_;
