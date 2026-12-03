@@ -103,4 +103,52 @@ int main() {
     auto unsorted = points;
     std::swap(unsorted.front(), unsorted.back());
     assert(!seektable_overlay(*metadata->padding, unsorted));
+
+    // Known points (e.g. other CUE track starts) bound the search: fewer reads than from scratch.
+    unsigned cold = 0, warm = 0;
+    for (const std::uint64_t target : {1500000ull, 2500000ull, 600000ull}) {
+        reads = 0;
+        const auto scratch = locate(target, *metadata, image.bytes.size(), read, 16384, 24);
+        cold += reads;
+        reads = 0;
+        const auto bounded = locate(target, *metadata, image.bytes.size(), read, 16384, 24, points);
+        warm += reads;
+        assert(scratch && bounded && *scratch == *bounded);
+    }
+    assert(warm <= cold);  // never worse; the gain on real VBR images is measured on the specimen
+    // A target inside an already-known frame needs no read at all.
+    reads = 0;
+    assert(locate(points[1].sample + 1, *metadata, image.bytes.size(), read, 16384, 24, points) == points[1]);
+    assert(reads == 0);
+
+    // Merging learned points: sorted, de-duplicated, capped to what the PADDING block can hold.
+    const std::vector<SeekPoint> learned{SeekPoint{123 * 4096, image.frame_offsets[123] - metadata->audio_offset, 4096},
+                                         points[2]};
+    const auto merged = merge_points(points, learned, 1000);
+    assert(merged.size() == points.size() + 1 && std::is_sorted(merged.begin(), merged.end(),
+           [](const auto& a, const auto& b) { return a.sample < b.sample; }));
+    assert(merge_points(merged, {}, 3).size() == 3);
+    assert(seektable_capacity(*metadata->padding) == (8192 - 4) / 18);
+
+    // Saved map: binary round trip bound to the stream it describes; anything else is rejected.
+    const auto saved = encode_seek_map(*metadata, merged);
+    const auto loaded = decode_seek_map(saved, *metadata);
+    assert(loaded && *loaded == merged);
+    auto other = *metadata;
+    other.total_samples += 1;
+    assert(!decode_seek_map(saved, other));  // a different stream
+    auto corrupt = saved;
+    corrupt.back() ^= 0x40;
+    assert(!decode_seek_map(corrupt, *metadata) || *decode_seek_map(corrupt, *metadata) != merged);
+    assert(!decode_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1), *metadata));
+    assert(!decode_seek_map({}, *metadata));
+
+    // Overlay patch over arbitrary read windows (only the intersecting bytes change).
+    std::vector<std::uint8_t> window(image.bytes.begin() + 40, image.bytes.begin() + 40 + 100);
+    apply_overlay(40, window, 42, *overlay);
+    assert(window[0] == image.bytes[40] && window[1] == image.bytes[41]);
+    assert(std::equal(window.begin() + 2, window.end(), overlay->begin()));
+    std::vector<std::uint8_t> untouched(image.bytes.begin() + 20000, image.bytes.begin() + 20100);
+    apply_overlay(20000, untouched, 42, *overlay);
+    assert(std::equal(untouched.begin(), untouched.end(), image.bytes.begin() + 20000));
 }
