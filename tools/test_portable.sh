@@ -98,6 +98,8 @@ timed track_range_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I nat
 timed track_range_run build-linux/test_track_range
 timed range_retry_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_range_retry.cpp -o build-linux/test_range_retry
 timed range_retry_run build-linux/test_range_retry
+timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
+timed flac_frames_run build-linux/test_flac_frames
 # Archive-inspection parity harness (ZIP + head probe); previously never compiled, so always skipped.
 timed archive_inspection_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/test_archive_inspection
 export DOUJINSTYLE_TEST_ARCHIVE_INSPECTION="$PWD/build-linux/test_archive_inspection"
