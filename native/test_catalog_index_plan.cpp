@@ -30,10 +30,12 @@ int main() {
          "(17,'https://www.mediafire.com/file/pqr/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"7z\"}'),"
          "(18,'https://www.mediafire.com/file/stu/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"rar\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[]}'),"
          // Indexed before CUE support: a CUE member without an indexed sheet is re-probed once.
-         "(19,'https://www.mediafire.com/file/vwx/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"}]}'),"
+         "(19,'https://www.mediafire.com/file/vwx/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"},{\"path\":\"a/Disc.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\"}]}'),"
+         // Track-per-file layout (sheet stem matches no audio member): nothing to split, no re-probe.
+         "(21,'https://www.mediafire.com/file/bcd/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"00 album.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"},{\"path\":\"Disc A/01.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\"}]}'),"
          "(20,'https://www.mediafire.com/file/yza/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"}],\"cue_sheets\":{\"a/disc.cue\":{\"status\":\"malformed\"}}}');"
          "INSERT INTO release_copies VALUES(1,10,1),(1,11,1),(1,12,1),(1,13,1),"
-         "(2,14,1),(2,15,1),(3,10,0),(4,10,0),(5,16,1),(5,17,1),(5,18,1),(6,19,1),(6,20,1);");
+         "(2,14,1),(2,15,1),(3,10,0),(4,10,0),(5,16,1),(5,17,1),(5,18,1),(6,19,1),(6,20,1),(6,21,1);");
     using doujin::index_plan::select;
     auto plan = select(db.get(), nlohmann::json::array({1,2,3,4}), 1000000, true);
     assert((plan["offers"] == nlohmann::json::array({1,3}))); // 2/4 still fresh
