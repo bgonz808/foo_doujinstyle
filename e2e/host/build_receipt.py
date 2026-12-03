@@ -16,7 +16,7 @@ from e2e.host.runner import checked_digest,sha256,QualificationError
 from e2e.host.native_export import verify_exporter
 
 MEMBER="x64/foo_doujinstyle.dll"
-LICENSES=("LICENSE.nlohmann-json","LICENSE.utf8proc")
+LICENSES=("LICENSE.nlohmann-json","LICENSE.utf8proc","LICENSE.unrar")
 EXPECTED=sorted((*LICENSES,MEMBER))
 def package_dll(package):
     if not package.name.endswith("-e2e-trace.fb2k-component"):

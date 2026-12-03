@@ -25,7 +25,8 @@ from tools.binskim_diagnostics import inspect_reports
 MEMBERS = {"Win32": "foo_doujinstyle.dll", "x64": "x64/foo_doujinstyle.dll",
            "ARM64EC": "arm64ec/foo_doujinstyle.dll"}
 LICENSES = {"LICENSE.nlohmann-json": "native/third_party/LICENSE.nlohmann-json",
-            "LICENSE.utf8proc": "native/third_party/utf8proc/LICENSE.md"}
+            "LICENSE.utf8proc": "native/third_party/utf8proc/LICENSE.md",
+            "LICENSE.unrar": "native/third_party/unrar/license.txt"}
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 ANALYZER_HASHES = {"clang-cl.exe": "0d1fb4523a41c8ec722cdb72909a0a8fff1343700125b3f11d5cf83063a4d7e3",
                    "clang-tidy.exe": "5d6310f76e6f7055a3bafe9bac2d36b4d7cfc58a8c5cad913cc0ec30090b9529"}

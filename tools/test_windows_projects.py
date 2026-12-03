@@ -73,6 +73,9 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         bridge = [n for n in worker.findall(".//" + NS + "ClCompile") if n.get("Include") == "rar_unpack.cpp"]
         self.assertEqual(len(bridge), 1)
         self.assertIn("/external:W0", bridge[0].find(NS + "AdditionalOptions").text)
+        # The packaged license notice is the pinned archive's own license.txt, byte for byte.
+        notice = dict(unrar_source.members())["license.txt"]
+        self.assertEqual((ROOT / "third_party/unrar/license.txt").read_bytes(), notice)
         component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
         self.assertFalse(any(n.get("Include") == "unrar_shared.vcxproj"
                              for n in component.findall(".//" + NS + "ProjectReference")))

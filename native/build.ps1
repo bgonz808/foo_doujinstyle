@@ -143,9 +143,9 @@ try {
     $entries = New-Object 'System.Collections.Generic.List[string]'
     $entries.Add("LICENSE.nlohmann-json=" + (Join-Path $staging 'LICENSE.nlohmann-json'))
     $entries.Add("LICENSE.utf8proc=" + (Join-Path $staging 'LICENSE.utf8proc'))
-    # UnRAR's license requires its text alongside distributed binaries (decompression subset only).
-    & py -3 (Join-Path $PSScriptRoot 'unrar_source.py') --license (Join-Path $staging 'LICENSE.unrar')
-    if ($LASTEXITCODE) { throw 'UnRAR license notice extraction failed.' }
+    # UnRAR's license requires its text alongside distributed binaries (decompression subset only);
+    # the committed copy is pinned byte-for-byte to the source archive by tools/test_windows_projects.py.
+    Copy-Item (Join-Path $PSScriptRoot 'third_party\unrar\license.txt') (Join-Path $staging 'LICENSE.unrar')
     $entries.Add("LICENSE.unrar=" + (Join-Path $staging 'LICENSE.unrar'))
     foreach ($arch in $Platform) {
         $archArgs = @($buildArgs)

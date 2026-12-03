@@ -14,8 +14,9 @@
   the declaration headers and decompression translation units; the I/O bridge
   (`native/rar_unpack.cpp`) is first-party. Linked into the worker only, for bounded
   in-memory decoding of small members (CUE sheets, covers). License: UnRAR license (freeware;
-  may not be used to re-create the RAR compression algorithm); its text ships in the component
-  package as `LICENSE.unrar`. **Not yet in the generated SPDX source inventory**
+  may not be used to re-create the RAR compression algorithm); its text
+  (`native/third_party/unrar/license.txt`, pinned to the archive's `license.txt`) ships in the
+  component package as `LICENSE.unrar`. **Not yet in the generated SPDX source inventory**
   (`tools/source_sbom.py`): the host-trace-contract workflow pins exactly four packages, and
   changing a workflow needs owner authorization. PROPOSAL: add `unrar-source` 7.3.2 and pin five.
 - nlohmann/json: `native/third_party/json.hpp`, MIT; see
