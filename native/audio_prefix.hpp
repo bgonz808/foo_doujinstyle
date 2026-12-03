@@ -1,5 +1,6 @@
 #pragma once
 
+#include "content_kind.hpp"
 #include "mp3_prefix.hpp"
 #include "wave_prefix.hpp"
 #include <algorithm>
@@ -274,12 +275,20 @@ inline Json mp3(std::string_view data, std::uint64_t file_size) {
 
 inline nlohmann::json catalog_audio_prefix(std::string_view data, std::string_view suffix, std::uint64_t file_size) {
     using audio_probe::Json;
+    using content::Kind;
+    // Content decides; the suffix only breaks ties when the probe bytes are inconclusive.
+    const auto sniffed = content::sniff(data, suffix);
     Json result;
-    if (data.starts_with("fLaC")) result = audio_probe::flac(data);
-    else if (data.starts_with("RIFF")) result = wave_prefix(data, file_size);
-    else if (data.starts_with("OggS")) result = audio_probe::ogg(data);
-    else if (suffix == ".mp3") result = audio_probe::mp3(data, file_size);
-    if (result.is_null()) return {{"prefix_status", "no supported audio header in probe"}};
+    if (sniffed.kind == Kind::flac) result = audio_probe::flac(data);
+    else if (sniffed.kind == Kind::wave && data.starts_with("RIFF")) result = wave_prefix(data, file_size);
+    else if (sniffed.kind == Kind::ogg) result = audio_probe::ogg(data);
+    else if (sniffed.kind == Kind::mp3) result = audio_probe::mp3(data, file_size);
+    const bool supported = !result.is_null();
+    if (!supported) result = {{"prefix_status", "no supported audio header in probe"}};
+    if (sniffed.extension_conflict())
+        result["extension_mismatch"] = {{"content", content::name(sniffed.kind)},
+                                        {"extension", content::name(sniffed.extension_kind)}};
+    if (!supported) return result;
     if (auto metadata = result.find("metadata"); metadata != result.end()) {
         const auto duration = metadata->find("duration_seconds");
         if (duration != metadata->end() && duration->is_number() && duration->get<double>() > 0) {

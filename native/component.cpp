@@ -18,6 +18,7 @@
 #include "archive_playback_stats.hpp"
 #include "zip_member_cache.hpp"
 #include "decoder_io_budget.hpp"
+#include "content_kind.hpp"
 #include "site_art.hpp"
 #include "host_zlib.hpp"
 #include "trace_time.hpp"
@@ -92,6 +93,9 @@ constexpr std::string_view member_prefix = "doujinmember://";
 constexpr std::size_t block_size = 256 * 1024;
 constexpr std::size_t stream_block_size = doujin::archive_range_window;
 constexpr std::size_t zip_tail_bytes = 22 + 65535;
+// Indexed outer archives and synthesized single-member envelopes are ZIP containers today.
+// Other adapters select their own registry entry instead of adding call-site literals.
+const doujin::content::ArchiveFormat& zip_container = *doujin::content::archive_format(doujin::content::Kind::zip);
 constexpr auto mediafire_link_lifetime = std::chrono::minutes(5);
 constexpr GUID track_input_id = {0x0266a6db, 0x0172, 0x4c94, {0xb5,0x81,0x67,0x71,0x5c,0x29,0x14,0x31}};
 using Bytes = std::vector<unsigned char>;
@@ -1406,10 +1410,10 @@ public:
                     throw std::runtime_error("invalid remote audio member address");
                 locator = locator.substr(0, slash);
             } else {
-                if (!locator.starts_with(archive_prefix) || !locator.ends_with(".zip"))
-                    throw std::runtime_error("invalid remote ZIP address");
+                if (!locator.starts_with(archive_prefix) || !locator.ends_with(zip_container.outer_suffix))
+                    throw std::runtime_error("invalid remote archive address");
                 locator.remove_prefix(archive_prefix.size());
-                locator.remove_suffix(4);
+                locator.remove_suffix(zip_container.outer_suffix.size());
             }
             const auto member_separator = locator.find('~');
             const auto member_address = member_separator == locator.npos ? std::string_view{} :
@@ -1645,9 +1649,10 @@ file::ptr archive_art_cursor(const std::shared_ptr<RangeObject>& resource, const
     if (member.method == 0 || host_deflate_api()) return open_member_cursor(resource, member, abort);
     auto locator = doujin::encode_hex(track.url);
     if (!track.referrer.empty()) locator += "." + doujin::encode_hex(track.referrer);
-    const auto outer = std::string(archive_prefix) + locator + "~" + doujin::encode_hex(name) + ".zip";
+    const auto outer = std::string(archive_prefix) + locator + "~" + doujin::encode_hex(name) +
+        std::string(zip_container.outer_suffix);
     pfc::string8 path;
-    archive_impl::g_make_unpack_path(path, outer.c_str(), name.c_str(), "zip");
+    archive_impl::g_make_unpack_path(path, outer.c_str(), name.c_str(), std::string(zip_container.unpack_type).c_str());
     file::ptr source;
     filesystem::g_open_read(source, path.c_str(), abort);
     return source;
@@ -2151,9 +2156,10 @@ public:
                     path = std::string(member_prefix) + locator + "/" + descriptor_.filename;
                     if (entry->method == 8 && playback_)
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
-                    // Legacy MP3 startup policy only; generic budget machinery does not opt other decoders in.
+                    // Bounded decoder startup is chosen by sniffed member content (policy registry),
+                    // not by filename; the extension is only a tie-breaker for inconclusive bytes.
                     if (metadata_pending_ && entry->method == 8 && entry->size > doujin::DecoderIoBudget::compressed_limit &&
-                        lower_ascii(descriptor_.filename).ends_with(".mp3")) {
+                        doujin::content::bounded_decoder_startup(sniff_member(abort).kind)) {
                         budgeted_member_ = *entry;
                         budgeted_path_ = path;
                         budgeted_flags_ = flags;
@@ -2166,9 +2172,10 @@ public:
                         source = open_member_cursor(resource, *entry, abort);
                     }
                 } else {
-                    const auto outer = std::string(archive_prefix) + locator + ".zip";
+                    const auto outer = std::string(archive_prefix) + locator + std::string(zip_container.outer_suffix);
                     pfc::string8 member_path;
-                    archive_impl::g_make_unpack_path(member_path, outer.c_str(), descriptor_.member.c_str(), "zip");
+                    archive_impl::g_make_unpack_path(member_path, outer.c_str(), descriptor_.member.c_str(),
+                                                     std::string(zip_container.unpack_type).c_str());
                     path = member_path.c_str();
                     filesystem::g_open_read(source, path.c_str(), abort);
                 }
@@ -2371,6 +2378,20 @@ public:
     static const char* g_get_name() { return "DoujinStyle track reference"; }
 
 private:
+    // Content kind of the selected member from its first bytes (the decoder reads them next anyway).
+    doujin::content::Sniffed sniff_member(abort_callback& abort) {
+        std::string prefix;
+        if (playback_member_) {
+            prefix.resize(static_cast<std::size_t>(std::min<std::uint64_t>(playback_member_->size(), 4096)));
+            prefix.resize(playback_member_->read_at(0, prefix.data(), prefix.size(), abort));
+        }
+        const auto sniffed = doujin::content::sniff(prefix, descriptor_.filename);
+        if (sniffed.extension_conflict())
+            console::print(("DoujinStyle: member content is " + std::string(doujin::content::name(sniffed.kind)) +
+                            " but its name suggests " + std::string(doujin::content::name(sniffed.extension_kind))).c_str());
+        return sniffed;
+    }
+
     void open_decoder_with_policy(bool seekable, abort_callback& abort) {
         decoder_.reset();
         budgeted_source_ = fb2k::service_new<BudgetedMemberFile>(playback_member_, seekable);
