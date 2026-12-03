@@ -59,7 +59,6 @@
     <ClCompile Include="$(DoujinUnrarSource)\getbits.cpp" />
     <ClCompile Include="$(DoujinUnrarSource)\crc.cpp" />
     <ClCompile Include="$(DoujinUnrarSource)\threadpool.cpp" />
-    <ClCompile Include="$(DoujinUnrarSource)\largepage.cpp" />
     <ClCompile Include="$(DoujinUnrarSource)\global.cpp" />
     <ClCompile Include="$(DoujinUnrarSource)\hash.cpp" />
     <ClCompile Include="$(DoujinUnrarSource)\blake2s.cpp" />

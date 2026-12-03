@@ -18,16 +18,17 @@ SIZE = 281897
 # Decompression translation units (unpack.cpp #includes coder, suballoc, model, unpack15/20/30/50,
 # unpack50frag, unpack50mt and unpackinline). The thread pool and large-page allocator are
 # required by the Unpack class layout under RAR_SMP; only one decoding thread is ever used.
+# largepage.cpp is not extracted: the bridge keeps large pages disabled (upstream default).
 SOURCES = (
     "unpack.cpp", "coder.cpp", "suballoc.cpp", "model.cpp", "unpackinline.cpp", "unpack15.cpp",
     "unpack20.cpp", "unpack30.cpp", "unpack50.cpp", "unpack50frag.cpp", "unpack50mt.cpp",
-    "rarvm.cpp", "getbits.cpp", "crc.cpp", "threadpool.cpp", "threadmisc.cpp", "largepage.cpp",
+    "rarvm.cpp", "getbits.cpp", "crc.cpp", "threadpool.cpp", "threadmisc.cpp",
     "global.cpp", "hash.cpp", "blake2s.cpp", "blake2s_sse.cpp", "blake2sp.cpp",
 )
 # Translation units compiled into the static library (the rest are #included by these).
 # ComprDataIO embeds DataHash members, hence hash/blake2s; the bridge never hashes.
-COMPILE = ("unpack.cpp", "rarvm.cpp", "getbits.cpp", "crc.cpp", "threadpool.cpp", "largepage.cpp",
-           "global.cpp", "hash.cpp", "blake2s.cpp")
+COMPILE = ("unpack.cpp", "rarvm.cpp", "getbits.cpp", "crc.cpp", "threadpool.cpp", "global.cpp", "hash.cpp",
+           "blake2s.cpp")
 NOTICES = ("license.txt", "acknow.txt", "readme.txt")
 
 

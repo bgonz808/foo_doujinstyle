@@ -109,6 +109,18 @@ void ConvertHashToMAC(HashValue*, byte*) { throw RARX_FATAL; }
 // Conservative: no SSE dispatch in hashing helpers until crc.cpp's own initializer runs.
 SSE_VERSION _SSE_Version = SSE_NONE;
 
+// Instead of largepage.cpp (privilege prompts, console, shutdown helpers on Windows): large
+// pages are never enabled, which is upstream's own behavior while UseLargePages is false —
+// new_large yields nothing and delete_large declines, so Unpack uses new[]/delete[].
+LargePageAlloc::LargePageAlloc() {
+    UseLargePages = false;
+#ifdef _WIN_ALL
+    PageSize = 0;
+#endif
+}
+void* LargePageAlloc::new_large(size_t) { return nullptr; }
+bool LargePageAlloc::delete_large(void*) { return false; }
+
 std::optional<std::string> doujin::rar::unpack(std::string_view packed, unsigned method, std::uint64_t size) {
     if (method == 0 || size > unpack_limit) return std::nullopt;
     std::string output;
