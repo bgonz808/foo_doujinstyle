@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
     };
     doujin::CatalogZipRange reader(fetch, z, 2 * 1024 * 1024, 64);
     if (!reader.open(65557)) {
-        std::cout << nlohmann::json{{"format", doujin::archive_inspection::format(reader.signature())}}.dump() << '\n';
+        std::cout << doujin::archive_inspection::head_probe(reader, argv[1]).dump() << '\n';
     } else {
         const auto result = doujin::archive_inspection::inspect(reader, {true, true, 12, 96 * 1024});
         std::cout << result.dump() << '\n';

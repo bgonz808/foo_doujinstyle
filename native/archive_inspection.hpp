@@ -4,6 +4,8 @@
 // One validated ZIP reader owns ranges, member classification, header probes, and
 // cover selection. No provider-specific ZIP traversal and no Python callbacks.
 #include "catalog_zip_range.hpp"
+#include "content_kind.hpp"
+#include "rar_catalog.hpp"
 #include "zip_inventory.hpp"
 #include "zip_name_resolution.hpp"
 #include "audio_prefix.hpp"
@@ -29,12 +31,92 @@ struct Options {
     std::size_t cover_limit = 96 * 1024;
 };
 
+// Legacy catalog vocabulary for non-ZIP heads, derived from the content registry.
 inline std::string format(std::string_view magic) {
-    if (magic.starts_with("Rar!\x1a\x07")) return "rar";
-    if (magic.starts_with("7z\xbc\xaf\x27\x1c")) return "7z";
-    if (magic.starts_with("\x1f\x8b")) return "gzip";
-    if (magic.starts_with("PK\x03\x04")) return "zip_invalid_or_incomplete";
-    return "unknown";
+    switch (content::sniff(magic, {}).kind) {
+    case content::Kind::rar4:
+    case content::Kind::rar5: return "rar";
+    case content::Kind::seven_zip: return "7z";
+    case content::Kind::gzip: return "gzip";
+    case content::Kind::zip: return "zip_invalid_or_incomplete";
+    default: return "unknown";
+    }
+}
+
+inline constexpr std::size_t head_probe_bytes = 64 * 1024;
+
+inline std::string_view evidence_name(content::Evidence evidence) {
+    switch (evidence) {
+    case content::Evidence::magic: return "magic";
+    case content::Evidence::weak_magic: return "weak_magic";
+    case content::Evidence::extension: return "extension";
+    default: return "none";
+    }
+}
+
+inline Json rar_summary(const rar::Catalog& catalog) {
+    Json out{{"version", catalog.version == rar::Version::rar5 ? "rar5" : "rar4"}, {"complete", catalog.complete},
+             {"solid_archive", catalog.solid_archive}, {"encrypted_headers", catalog.encrypted_headers},
+             {"volume", catalog.volume}};
+    std::size_t members = 0, directories = 0, stored = 0, compressed = 0, solid = 0, encrypted = 0, split = 0,
+                audio = 0, stored_audio = 0, metadata = 0;
+    Json inventory = Json::array();
+    for (const auto& m : catalog.members) {
+        if (m.directory) { ++directories; continue; }
+        ++members;
+        stored += m.stored;
+        compressed += !m.stored;
+        solid += m.solid;
+        encrypted += m.encrypted;
+        split += m.split;
+        const auto kind = zip_inventory::kind(zip_inventory::suffix(m.name), false);
+        if (kind == "audio_candidate") { ++audio; stored_audio += m.stored; }
+        if (kind == "metadata") ++metadata;
+        if (inventory.size() < 4096)
+            inventory.push_back({{"path", m.name}, {"name_encoding", m.name_encoding}, {"kind", kind},
+                {"method", m.method}, {"unpack_version", m.unpack_version}, {"stored", m.stored},
+                {"encrypted", m.encrypted}, {"solid", m.solid}, {"split", m.split}, {"packed", m.packed},
+                {"size", m.size}, {"crc32", m.has_crc ? Json(m.crc32) : Json()}, {"data_offset", m.data_offset},
+                {"header_offset", m.header_offset}, {"header_size", m.header_size}});
+    }
+    out["members"] = members;
+    out["directories"] = directories;
+    out["stored"] = stored;
+    out["compressed"] = compressed;
+    out["solid_members"] = solid;
+    out["encrypted_members"] = encrypted;
+    out["split_members"] = split;
+    out["audio_candidates"] = audio;
+    out["stored_audio_candidates"] = stored_audio;
+    out["metadata_members"] = metadata;
+    out["inventory"] = std::move(inventory);
+    return out;
+}
+
+// Archives without a ZIP directory: classify by head bytes (magic, never the name alone) and,
+// for RAR, walk headers within the reader's remaining range budget. Partial walks are marked.
+inline Json head_probe(CatalogZipRange& reader, std::string_view filename) {
+    const auto head = reader.available(0, head_probe_bytes);
+    const auto sniffed = content::sniff(head, filename);
+    Json container{{"kind", std::string(content::name(sniffed.kind))},
+                   {"evidence", std::string(evidence_name(sniffed.evidence))}};
+    if (sniffed.extension_kind != content::Kind::unknown) {
+        container["extension"] = std::string(content::name(sniffed.extension_kind));
+        container["extension_mismatch"] = sniffed.extension_conflict();
+    }
+    Json result{{"format", format(head)}, {"container", std::move(container)}};
+    if (sniffed.kind == content::Kind::rar4 || sniffed.kind == content::Kind::rar5) {
+        try {
+            const auto catalog = rar::walk(
+                [&reader](std::uint64_t at, std::size_t n) { return reader.available(at, n); }, reader.size, 4096);
+            if (catalog) result["rar"] = rar_summary(*catalog);
+        } catch (const CatalogRangeChanged&) {
+            throw;
+        } catch (const std::runtime_error& error) {
+            result["rar_error"] = error.what();
+        }
+    }
+    return result;
 }
 
 inline Json records(const std::vector<ZipCatalogMember>& members) {
