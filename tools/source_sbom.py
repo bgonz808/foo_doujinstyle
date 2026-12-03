@@ -20,7 +20,6 @@ COMPONENTS = (
     ("zlib-headers", "1.3.1", "native/zlib/zlib.h",
      (r'#define ZLIB_VERSION "1.3.1"',)),
     ("sqlite-amalgamation", "3.54.1", "native/sqlite-amalgamation-3540100.zip", ()),
-    ("unrar-source", "7.3.2", "native/unrarsrc-7.3.2.tar.gz", ()),
 )
 
 def sha(path: Path) -> str:

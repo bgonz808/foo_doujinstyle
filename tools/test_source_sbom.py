@@ -17,7 +17,7 @@ class SourceSbomTests(unittest.TestCase):
         from tools.source_sbom import sha
         a=generate(self.root,"a"*40,12345)
         self.assertEqual(a,generate(self.root,"a"*40,12345))
-        self.assertEqual(len(a["packages"]),5)
+        self.assertEqual(len(a["packages"]),4)
         self.assertIn("PARTIAL",a["documentComment"])
         self.assertTrue(all(f["checksums"][0]["checksumValue"]==sha(self.root/f["fileName"][2:]) for f in a["files"]))
         self.assertNotIn(str(self.root),json.dumps(a))
