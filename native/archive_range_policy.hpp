@@ -9,6 +9,29 @@ inline constexpr std::uint64_t deflate_sequential_window = 256 * 1024;
 inline constexpr std::uint64_t archive_range_window = 1024 * 1024;
 inline constexpr std::uint64_t coalesced_range_window = 2 * archive_range_window;
 
+// Stored members (RAR/ZIP STORE): request exactly the decoder's demand at startup and right
+// after a seek (latency first). Once reads stay sequential, ask for about as much as was read
+// so far (256 KiB minimum), capped at the coalesced window: fewer round trips while playback
+// flows, and a skip or seek wastes at most one window (memory stays in the span cache bound).
+inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
+    if (sequential_bytes < 128 * 1024) return 0;
+    return std::clamp<std::uint64_t>(sequential_bytes, 256 * 1024, coalesced_range_window);
+}
+
+// Contiguity tracker for one cursor: any non-contiguous read (seek, bisection probe) restarts it.
+class StoredReadTracker {
+public:
+    std::uint64_t read_ahead(std::uint64_t at) const { return stored_read_ahead(at == end_ ? sequential_ : 0); }
+    void consumed(std::uint64_t at, std::uint64_t bytes) {
+        sequential_ = (at == end_ ? sequential_ : 0) + bytes;
+        end_ = at + bytes;
+    }
+
+private:
+    std::uint64_t end_ = ~std::uint64_t{0};
+    std::uint64_t sequential_ = 0;
+};
+
 inline std::uint64_t deflate_input_window(std::uint64_t demand, bool playback, bool sequential) {
     const auto minimum = playback && sequential ? deflate_sequential_window : deflate_startup_window;
     const auto maximum = playback ? coalesced_range_window : archive_range_window;

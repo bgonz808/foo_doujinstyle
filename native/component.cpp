@@ -1061,9 +1061,12 @@ public:
                 std::memcpy(output + written, envelope_.header.data() + position_, count);
             } else if (position_ < trailer_at) {
                 count = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, trailer_at - position_));
-                if (resource_->read_at(start_ + position_ - header, output + written, count, abort,
-                                       0, start_ + length_) != count)
+                // Exact demand at startup and after seeks; growing windows while reads stay sequential.
+                const auto at = start_ + position_ - header;
+                if (resource_->read_at(at, output + written, count, abort,
+                                       static_cast<std::size_t>(tracker_.read_ahead(at)), start_ + length_) != count)
                     throw exception_io_data("Short read from remote ZIP member");
+                tracker_.consumed(at, count);
             } else {
                 count = remaining;
                 std::memcpy(output + written, envelope_.trailer.data() + position_ - trailer_at, count);
@@ -1090,6 +1093,7 @@ private:
     std::uint64_t start_, length_;
     doujin::SingleMemberZip envelope_;
     t_filesize position_ = 0;
+    doujin::StoredReadTracker tracker_;
 };
 
 std::optional<doujin::ZipMember> locate_member(RangeObject& resource, std::string_view member, abort_callback& abort,
