@@ -1014,15 +1014,11 @@ private:
             throw std::runtime_error("Invalid native ZIP inspection budget");
         auto reader = std::make_unique<doujin::CatalogZipRange>(std::move(fetch), zlib_.api, budget, requests);
         if (!reader->open(suffix)) {
-            const auto magic = reader->signature();
-            std::string format = "unknown";
-            if (magic.starts_with("Rar!\x1a\x07")) format = "rar";
-            else if (magic.starts_with("7z\xbc\xaf\x27\x1c")) format = "7z";
-            else if (magic.starts_with("\x1f\x8b")) format = "gzip";
-            else if (magic.starts_with("PK\x03\x04")) format = "zip_invalid_or_incomplete";
-            auto result = archive_counts(*reader);
-            result["format"] = format;
+            // No ZIP directory: classify by head bytes and walk RAR headers within this budget.
             if (filename.empty()) filename = doujin::archive_inspection::filename_from_disposition(reader->disposition);
+            const auto probe = doujin::archive_inspection::head_probe(*reader, filename);
+            auto result = archive_counts(*reader);
+            for (auto it = probe.begin(); it != probe.end(); ++it) result[it.key()] = Json(it.value());
             if (!filename.empty()) result["filename"] = std::move(filename);
             return result;
         }

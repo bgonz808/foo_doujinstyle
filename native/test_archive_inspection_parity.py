@@ -7,6 +7,7 @@ import random
 import subprocess
 import tempfile
 import unittest
+import zlib
 from zipfile import ZipFile, ZIP_STORED, ZIP_DEFLATED
 
 from native.zip_inventory_reference import project
@@ -73,6 +74,55 @@ class ArchiveInspectionNativeParity(unittest.TestCase):
         self.assertIn(self.native(original[:-10])['format'], ('zip_invalid_or_incomplete', 'unknown'))
         self.assertIn(self.native(original.replace(b'PK\x01\x02', b'PK\xff\xff'))['format'],
                       ('zip_invalid_or_incomplete', 'unknown'))
+
+
+def rar4_block(kind, flags, body=b''):
+    tail = bytes([kind]) + flags.to_bytes(2, 'little') + (7 + len(body)).to_bytes(2, 'little') + body
+    return (zlib.crc32(tail) & 0xffff).to_bytes(2, 'little') + tail
+
+
+def rar4_file(name, flags, method, data, unpacked):
+    body = (len(data).to_bytes(4, 'little') + unpacked.to_bytes(4, 'little') + b'\x02' +
+            zlib.crc32(data).to_bytes(4, 'little') + bytes(4) + b'\x1d' + bytes([method]) +
+            len(name).to_bytes(2, 'little') + (0x20).to_bytes(4, 'little') + name)
+    return rar4_block(0x74, flags | 0x8000, body) + data
+
+
+RAR4 = b'Rar!\x1a\x07\x00'
+
+
+class ArchiveHeadProbe(unittest.TestCase):
+    """Non-ZIP archives are classified by head bytes (magic), never by the file name."""
+    setUpClass = classmethod(ArchiveInspectionNativeParity.setUpClass.__func__)
+    native = ArchiveInspectionNativeParity.native
+
+    def test_rar4_inventory_by_magic_despite_zip_name(self):
+        raw = (RAR4 + rar4_block(0x73, 0, bytes(6)) +
+               rar4_file(b'Album\\01.flac', 0, 0x30, b'fLaC' + bytes(60), 64) +
+               rar4_file(b'Album\\disc.cue', 0, 0x33, b'packed', 1939) +
+               rar4_file(b'secret.flac', 0x0004, 0x30, b'X', 1) + rar4_block(0x7b, 0x4000))
+        result = self.native(raw)  # written as archive.zip by the harness
+        self.assertEqual(result['format'], 'rar')
+        self.assertEqual(result['container'], {'kind': 'rar4', 'evidence': 'magic',
+                                               'extension': 'zip', 'extension_mismatch': True})
+        rar = result['rar']
+        self.assertEqual((rar['version'], rar['complete'], rar['encrypted_headers'], rar['solid_archive']),
+                         ('rar4', True, False, False))
+        self.assertEqual((rar['members'], rar['stored'], rar['compressed'], rar['encrypted_members']), (3, 2, 1, 1))
+        self.assertEqual((rar['audio_candidates'], rar['stored_audio_candidates']), (2, 2))
+        first = rar['inventory'][0]
+        self.assertEqual((first['path'], first['kind'], first['stored']), ('Album/01.flac', 'audio_candidate', True))
+        self.assertEqual(raw[first['data_offset']:first['data_offset'] + 4], b'fLaC')
+
+    def test_rar4_header_encryption_is_reported_not_guessed(self):
+        result = self.native(RAR4 + rar4_block(0x73, 0x0080, bytes(6)))
+        self.assertTrue(result['rar']['encrypted_headers'])
+        self.assertEqual(result['rar']['members'], 0)
+
+    def test_7z_signature_by_magic(self):
+        result = self.native(b'7z\xbc\xaf\x27\x1c' + bytes(64))
+        self.assertEqual((result['format'], result['container']['kind']), ('7z', '7z'))
+        self.assertNotIn('rar', result)
 
 
 if __name__ == '__main__': unittest.main()

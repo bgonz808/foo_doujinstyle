@@ -20,6 +20,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// Distinct from corruption or a changed archive: the caller's byte/request allowance ended.
+class CatalogBudgetExhausted : public std::runtime_error {
+public:
+    CatalogBudgetExhausted() : std::runtime_error("Archive inspection byte/request budget exhausted") {}
+};
+
 class CatalogZipRange {
     using Spans = std::map<std::uint64_t, std::shared_ptr<const std::string>>;
 public:
@@ -51,6 +57,17 @@ public:
     std::string signature(std::size_t limit = 8) {
         if (!size) throw std::runtime_error("Archive header unavailable");
         return read(0, static_cast<std::size_t>(std::min<std::uint64_t>(size, limit)));
+    }
+
+    // Bytes at [at, at + n) clamped to the archive. Returns a short (possibly empty) result
+    // when the byte/request budget is exhausted; range changes and invalid replies still throw.
+    std::string available(std::uint64_t at, std::size_t n) {
+        if (at >= size) return {};
+        try {
+            return read(at, static_cast<std::size_t>(std::min<std::uint64_t>(n, size - at)));
+        } catch (const CatalogBudgetExhausted&) {
+            return {};
+        }
     }
 
     void begin_probe(std::size_t bytes, unsigned limit) {
@@ -113,7 +130,7 @@ public:
 private:
     const std::string& fetch(std::optional<std::uint64_t> offset, std::size_t length) {
         if (!length || length > budget_ - fetched || requests >= max_requests_)
-            throw std::runtime_error("Archive inspection byte/request budget exhausted");
+            throw CatalogBudgetExhausted();
         ++requests;
         auto reply = fetch_(offset, length, etag.empty() ? modified : etag);
         fetched += reply.body.size();
