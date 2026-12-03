@@ -72,6 +72,10 @@ timed rar_catalog_run build-linux/test_rar_catalog
 # Archive-inspection parity harness (ZIP + head probe); previously never compiled, so always skipped.
 timed archive_inspection_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_archive_inspection
 export DOUJINSTYLE_TEST_ARCHIVE_INSPECTION="$PWD/build-linux/test_archive_inspection"
+# Published-reference input fixture (descriptor tests + member resolution); previously never built, so skipped.
+timed input_fixture_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_descriptor.cpp build-linux/descriptor.o -o build-linux/input_fixture
+timed input_fixture_run build-linux/input_fixture
+export DOUJINSTYLE_TEST_INPUT_FIXTURE="$PWD/build-linux/input_fixture"
 # Historical negative control: compile the same test against the exact merged
 # r355 header, without changing the checkout. CI must observe the known failure.
 wire_baseline=aaab4e435a5b3ac007f28b845dbe9ba9437e650e

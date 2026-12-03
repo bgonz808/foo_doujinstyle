@@ -458,6 +458,35 @@ class NativePublisherTests(unittest.TestCase):
                 subprocess.run([str(Path(INPUT_FIXTURE).resolve()), str(track.relative_to(self.root)), "archive.zip"],
                                cwd=self.root, check=True, capture_output=True, timeout=10)
 
+    @unittest.skipUnless(INPUT_FIXTURE and os.getenv("DOUJINSTYLE_TEST_ARCHIVE_INSPECTION"),
+                         "Set DOUJINSTYLE_TEST_INPUT_FIXTURE and DOUJINSTYLE_TEST_ARCHIVE_INSPECTION")
+    def test_published_stored_rar_members_open_through_native_input_code(self):
+        # End to end: native head probe -> catalog -> native publication -> native member resolution.
+        from native.test_archive_inspection_parity import RAR4, rar4_block, rar4_file
+        audio = b"RIFF" + bytes(4) + b"WAVEfmt " + b"fixture rar audio" * 40
+        archive = (RAR4 + rar4_block(0x73, 0, bytes(6)) +
+                   rar4_file(b"Album\\01 track.wav", 0, 0x30, audio, len(audio)) +
+                   rar4_file(b"Album\\disc.cue", 0, 0x33, b"packed", 1939) +
+                   rar4_block(0x7b, 0x4000))
+        path = self.root / "archive.rar"
+        path.write_bytes(archive)
+        report = json.loads(subprocess.run([os.environ["DOUJINSTYLE_TEST_ARCHIVE_INSPECTION"], str(path)],
+                                           check=True, capture_output=True, timeout=10).stdout)
+        self.assertEqual(report["format"], "rar")
+        release = {"id": 31, "album": "Fixture", "url": ds_url(p="page", type=1, id=31)}
+        output = self.root / "rar"
+        with closing(CatalogCache(self.database, publisher=ReferencePublisher(PUBLISHER))) as cache:
+            copy = cache.add_copy(release, {}, "https://example.test/archive.rar")
+            cache.put_archive(copy, report, None)
+            # Only the stored audio member is publishable; the RAR-compressed CUE is not (yet).
+            self.assertEqual(export(cache, output, [31])["written"], 1)
+        track, = output.glob("*.djt")
+        text = track.read_text(encoding="utf-8")
+        self.assertIn("ARCHIVE_CONTAINER=rar\n", text)
+        self.assertIn("MEMBER_DATA=", text)
+        subprocess.run([str(Path(INPUT_FIXTURE).resolve()), str(track.relative_to(self.root)), "archive.rar"],
+                       cwd=self.root, check=True, capture_output=True, timeout=10)
+
     def test_packaged_idle_worker_requires_native_writer_and_refreshes_status(self):
         # Native idle entrypoint MUST work without Python; the old zipapp mode
         # is intentionally rejected instead of silently restoring an adapter.
