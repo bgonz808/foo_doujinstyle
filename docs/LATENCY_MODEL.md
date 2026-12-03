@@ -169,7 +169,22 @@ execution; output PCM correctness from first decoder PCM; median from minimum.
 Report sample count, descriptive median and distribution; compute p95 only
 with sufficient samples (the fixture reporter deliberately suppresses p95
 below n=20). Never apply an absolute PR latency SLA using uncalibrated,
-uncontrolled hosted CI observations. Future host source line/branch coverage
+uncontrolled hosted CI observations.
+
+**Relative build regression gate (r362, offline only).** `performance_report gate`
+compares K interleaved same-host baseline/candidate extracts (baseline[i] and
+candidate[i] adjacent runs) per arm × metric. The test is an exact one-sided
+sign test on paired runs exceeding both `max_ratio` and `min_abs_ns`, with
+Bonferroni across the family. It reports `incomplete` when fewer than the
+planned K samples exist, so failed runs are not dropped. It reports
+`inconclusive` when 0.5^K exceeds the adjusted alpha, because no outcome could
+reject at that K. It reports `insensitive` when the injected-delay arms
+(`*-delay20`) are not detected at the same operating point. Policy values are
+supplied per call and are not release thresholds. The workflow does not run
+the gate yet: wiring a second, baseline package into the hosted job and
+choosing K/alpha/tolerance require owner approval. Cross-run or cross-VM
+comparisons are invalid for this gate; hosted local first PCM varied ~3.7×
+within one run. Future host source line/branch coverage
 must measure both DLL and native worker with denominators, and not borrow
 portable executable coverage.
 
