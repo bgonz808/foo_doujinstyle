@@ -92,6 +92,8 @@ timed cue_sheet_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I nativ
 timed cue_sheet_run build-linux/test_cue_sheet
 timed thread_name_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_thread_name.cpp -o build-linux/test_thread_name
 timed thread_name_run build-linux/test_thread_name
+timed job_accounting_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_job_accounting.cpp -o build-linux/test_job_accounting
+timed job_accounting_run build-linux/test_job_accounting
 # Archive-inspection parity harness (ZIP + head probe); previously never compiled, so always skipped.
 timed archive_inspection_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/test_archive_inspection
 export DOUJINSTYLE_TEST_ARCHIVE_INSPECTION="$PWD/build-linux/test_archive_inspection"
