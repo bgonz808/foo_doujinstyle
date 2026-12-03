@@ -86,6 +86,10 @@
     <ClCompile Include="publish_references.cpp" />
     <ClCompile Include="worker_build_identity.cpp" />
     <ClCompile Include="descriptor.cpp" />
+    <!-- First-party UnRAR bridge: upstream headers are external (warnings suppressed); own code stays /WX. -->
+    <ClCompile Include="rar_unpack.cpp">
+      <AdditionalOptions>/external:I &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot; /external:W0 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="third_party\utf8proc\utf8proc.c">
       <WarningLevel>Level3</WarningLevel>
       <TreatWarningAsError>false</TreatWarningAsError>
@@ -94,6 +98,11 @@
   <ItemGroup>
     <ProjectReference Include="sqlite_shared.vcxproj" Condition="'$(DoujinVerifiedSqlitePilot)' != 'true'">
       <Project>{F2C8C46A-35FC-4BD6-AF32-E265929DFA72}</Project>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+      <UseLibraryDependencyInputs>false</UseLibraryDependencyInputs>
+    </ProjectReference>
+    <ProjectReference Include="unrar_shared.vcxproj">
+      <Project>{0827DF98-5C81-4C2A-95CE-248E6999C512}</Project>
       <LinkLibraryDependencies>true</LinkLibraryDependencies>
       <UseLibraryDependencyInputs>false</UseLibraryDependencyInputs>
     </ProjectReference>
@@ -106,6 +115,10 @@
   </Target>
   <Target Name="ValidateCompilerJobs" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(DoujinCompilerJobs)' != '1' and '$(DoujinCompilerJobs)' != '2' and '$(DoujinCompilerJobs)' != '4'" Text="DoujinCompilerJobs must be 1, 2 or 4." />
+  </Target>
+  <!-- Idempotent: the bridge needs the pinned upstream headers even when the library is up to date. -->
+  <Target Name="PrepareWorkerUnrar" BeforeTargets="ClCompile">
+    <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\unrar_source.py&quot; &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot;" />
   </Target>
   <Target Name="GenerateBuildIdentity" BeforeTargets="ClCompile">
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\..\tools\build_identity.py&quot; --header &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\doujinstyle_build_version.hpp&quot;" />

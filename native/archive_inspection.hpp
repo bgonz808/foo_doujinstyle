@@ -6,6 +6,7 @@
 #include "catalog_zip_range.hpp"
 #include "content_kind.hpp"
 #include "rar_catalog.hpp"
+#include "rar_unpack.hpp"
 #include "cue_sheet.hpp"
 #include "zip_inventory.hpp"
 #include "zip_name_resolution.hpp"
@@ -200,6 +201,25 @@ inline std::string rar_stored_prefix(CatalogZipRange& reader, const rar::Member&
     return data;
 }
 
+// A small member whose whole content can be materialized: stored, or compressed in a
+// non-solid, unencrypted, single-volume archive with a supported algorithm.
+inline bool rar_small_readable(const rar::Catalog& catalog, const rar::Member& m, std::uint64_t limit) {
+    if (m.directory || m.encrypted || m.split || !m.has_crc || m.size > limit) return false;
+    if (m.stored) return true;
+    return !m.solid && !catalog.solid_archive && m.packed <= rar::unpack_limit &&
+           rar::unpack_method(catalog.version == rar::Version::rar5, m.unpack_version) != 0;
+}
+
+// Whole member bytes (stored slice or bounded in-memory decode), CRC-verified.
+inline std::string rar_small_member(CatalogZipRange& reader, const rar::Catalog& catalog, const rar::Member& m) {
+    if (m.stored) return rar_stored_prefix(reader, m, static_cast<std::size_t>(m.size));
+    const auto packed = reader.available(m.data_offset, static_cast<std::size_t>(m.packed));
+    if (packed.size() != m.packed) throw std::runtime_error("RAR member bytes unavailable within the probe budget");
+    auto data = rar::unpack(packed, rar::unpack_method(catalog.version == rar::Version::rar5, m.unpack_version), m.size);
+    if (!data || rar::crc32(*data) != m.crc32) throw std::runtime_error("RAR member decode or CRC mismatch");
+    return std::move(*data);
+}
+
 // Archives without a ZIP directory: classify by head bytes (magic, never the name alone) and,
 // for RAR, walk headers and report in the same shape as inspect(): shared inventory, header
 // probes of stored audio (options.headers) and a stored front cover (options.cover).
@@ -255,10 +275,13 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Optio
                     for (const auto& m : catalog->members) {
                         if (m.directory || !cue_member(m.name) || m.encrypted) continue;
                         if (m.size > cue::max_text_bytes) { result["cue_sheets"][m.name] = {{"status", "oversized"}}; continue; }
-                        if (!usable(m)) { result["cue_sheets"][m.name] = {{"status", "compressed"}}; continue; }
+                        if (!rar_small_readable(*catalog, m, cue::max_text_bytes)) {
+                            result["cue_sheets"][m.name] = {{"status", m.stored ? "unreadable" : "unsupported compression"}};
+                            continue;
+                        }
                         reader.begin_probe(cue::max_text_bytes + 8192, options.member_requests);
                         try {
-                            result["cue_sheets"][m.name] = cue_json(m.name, rar_stored_prefix(reader, m, cue::max_text_bytes), paths);
+                            result["cue_sheets"][m.name] = cue_json(m.name, rar_small_member(reader, *catalog, m), paths);
                         } catch (const CatalogRangeChanged&) {
                             throw;
                         } catch (const std::runtime_error& error) {
@@ -270,14 +293,14 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Optio
                     std::vector<CoverCandidate> eligible;
                     for (std::size_t i = 0; i < catalog->members.size(); ++i) {
                         const auto& m = catalog->members[i];
-                        if (usable(m) && m.size <= options.cover_limit)
+                        if (rar_small_readable(*catalog, m, options.cover_limit))
                             eligible.push_back({0, static_cast<std::size_t>(m.size), i, m.name});
                     }
                     if (const auto target = front_cover(eligible)) {
                         reader.begin_probe(128 * 1024, options.member_requests);
                         try {
                             (void)cover_payload(result, target->name,
-                                rar_stored_prefix(reader, catalog->members[target->index], options.cover_limit + 1),
+                                rar_small_member(reader, *catalog, catalog->members[target->index]),
                                 options.cover_limit);
                         } catch (const CatalogRangeChanged&) {
                             throw;

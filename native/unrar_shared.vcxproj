@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|Win32"><Configuration>Release</Configuration><Platform>Win32</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|ARM64EC"><Configuration>Release</Configuration><Platform>ARM64EC</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{0827DF98-5C81-4C2A-95CE-248E6999C512}</ProjectGuid>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <!-- Same mitigation baseline as the SQLite library; MSBuild selects Spectre CRT directories from it. -->
+  <PropertyGroup>
+    <SpectreMitigation Condition="'$(PlatformToolset)' != 'ClangCL'">Spectre</SpectreMitigation>
+  </PropertyGroup>
+  <PropertyGroup>
+    <TargetName>doujinstyle_unrar</TargetName>
+    <OutDir>$(MSBuildProjectDirectory)\build\shared-lib\$(Platform)\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\build\shared-obj\unrar\$(Platform)\</IntDir>
+    <DoujinUnrarSource>$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar</DoujinUnrarSource>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <!-- Unmodified upstream units (unrar_source.py): their warnings are upstream's. -->
+      <WarningLevel>Level3</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <DebugInformationFormat Condition="'$(PlatformToolset)' != 'ClangCL'">OldStyle</DebugInformationFormat>
+      <SDLCheck>true</SDLCheck>
+      <BufferSecurityCheck>true</BufferSecurityCheck>
+      <SpectreMitigation Condition="'$(PlatformToolset)' != 'ClangCL'">Spectre</SpectreMitigation>
+      <ControlFlowGuard>Guard</ControlFlowGuard>
+      <AdditionalIncludeDirectories>$(DoujinUnrarSource);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>NDEBUG;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/ZH:SHA_256 /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(PlatformToolset)' != 'ClangCL'">/Qspectre /Brepro %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(PlatformToolset)' == 'ClangCL'">-mspeculative-load-hardening %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Lib>
+      <AdditionalOptions Condition="'$(PlatformToolset)' != 'ClangCL'">/Brepro %(AdditionalOptions)</AdditionalOptions>
+    </Lib>
+  </ItemDefinitionGroup>
+  <!-- unrar_source.py COMPILE: decompression units only, extracted byte-identical before ClCompile. -->
+  <ItemGroup>
+    <ClCompile Include="$(DoujinUnrarSource)\unpack.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\rarvm.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\getbits.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\crc.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\threadpool.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\largepage.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\global.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\hash.cpp" />
+    <ClCompile Include="$(DoujinUnrarSource)\blake2s.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="PrepareSharedUnrar" BeforeTargets="PrepareForBuild">
+    <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\unrar_source.py&quot; &quot;$(DoujinUnrarSource)&quot;" />
+  </Target>
+</Project>

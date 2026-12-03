@@ -1,0 +1,130 @@
+// First-party I/O bridge for the vendored, unmodified UnRAR 7.3.2 decompression subset
+// (see unrar_source.py). UnRAR's Unpack reads packed bytes and writes decoded bytes only
+// through ComprDataIO::UnpRead/UnpWrite; this file defines those members (instead of the
+// file/archive-bound rdwrfn.cpp) against bounded in-memory buffers, plus the ErrorHandler
+// members the subset references (instead of the console/process-exit errhnd.cpp).
+#include "rar.hpp"
+#include "rar_unpack.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <new>
+
+namespace {
+struct Context {
+    std::string_view input;
+    std::size_t consumed = 0;
+    std::string* output = nullptr;
+    std::uint64_t size = 0;
+    bool overflow = false;
+};
+thread_local Context* active = nullptr;
+
+struct Activation {
+    explicit Activation(Context& context) { active = &context; }
+    ~Activation() { active = nullptr; }
+    Activation(const Activation&) = delete;
+    Activation& operator=(const Activation&) = delete;
+};
+}  // namespace
+
+ComprDataIO::ComprDataIO() {
+    UnpackFromMemory = false;
+    UnpackFromMemorySize = 0;
+    UnpackFromMemoryAddr = nullptr;
+    UnpackToMemory = false;
+    UnpackToMemorySize = 0;
+    UnpackToMemoryAddr = nullptr;
+    UnpWrSize = 0;
+    UnpWrAddr = nullptr;
+    UnpPackedSize = UnpPackedLeft = 0;
+    ShowProgress = false;
+    TestMode = false;
+    SkipUnpCRC = true;
+    NoFileHeader = false;
+    SrcFile = DestFile = nullptr;
+    Command = nullptr;
+    SubHead = nullptr;
+    SubHeadPos = nullptr;
+#ifndef RAR_NOCRYPT
+    Crypt = Decrypt = nullptr;
+#endif
+    LastPercent = -1;
+    CurrentCommand = 0;
+    PackVolume = UnpVolume = NextVolumeMissing = false;
+    CurPackRead = CurPackWrite = CurUnpRead = CurUnpWrite = 0;
+    ProcessedArcSize = LastArcSize = TotalArcSize = 0;
+    Encryption = Decryption = false;
+}
+
+ComprDataIO::~ComprDataIO() = default;
+
+int ComprDataIO::UnpRead(byte* Addr, size_t Count) {
+    if (active == nullptr) return -1;
+    const auto left = active->input.size() - active->consumed;
+    const auto count = std::min(left, Count);
+    if (count != 0) std::memcpy(Addr, active->input.data() + active->consumed, count);
+    active->consumed += count;
+    return static_cast<int>(count);
+}
+
+void ComprDataIO::UnpWrite(byte* Addr, size_t Count) {
+    if (active == nullptr) return;
+    const auto room = static_cast<std::size_t>(active->size - active->output->size());
+    if (Count > room) {
+        active->overflow = true;
+        Count = room;
+    }
+    active->output->append(reinterpret_cast<const char*>(Addr), Count);
+}
+
+ErrorHandler::ErrorHandler() { Clean(); }
+
+void ErrorHandler::Clean() {
+    ExitCode = RARX_SUCCESS;
+    ErrCount = 0;
+    EnableBreak = false;
+    Silent = true;
+    DisableShutdown = true;
+    ReadErrIgnoreAll = false;
+    UserBreak = false;
+    MainExit = false;
+}
+
+// Never print or terminate the host process: every UnRAR failure unwinds to unpack().
+void ErrorHandler::MemoryError() { throw std::bad_alloc(); }
+void ErrorHandler::Throw(RAR_EXIT Code) { throw Code; }
+void ErrorHandler::Exit(RAR_EXIT Code) { throw Code; }
+void ErrorHandler::GeneralErrMsg(const wchar*, ...) {}
+void ErrorHandler::SysErrMsg() {}
+
+// Referenced by DataHash (embedded in ComprDataIO) but outside the decoding path:
+// wipe is kept functional; the archive-encryption MAC is unreachable (encrypted members
+// are refused before decoding and DataHash::Cmp is never called) and fails closed.
+void cleandata(void* data, size_t size) {
+    auto* bytes = static_cast<volatile unsigned char*>(data);
+    for (size_t i = 0; i < size; ++i) bytes[i] = 0;
+}
+void ConvertHashToMAC(HashValue*, byte*) { throw RARX_FATAL; }
+// Conservative: no SSE dispatch in hashing helpers until crc.cpp's own initializer runs.
+SSE_VERSION _SSE_Version = SSE_NONE;
+
+std::optional<std::string> doujin::rar::unpack(std::string_view packed, unsigned method, std::uint64_t size) {
+    if (method == 0 || size > unpack_limit) return std::nullopt;
+    std::string output;
+    output.reserve(static_cast<std::size_t>(size));
+    Context context{packed, 0, &output, size, false};
+    try {
+        ComprDataIO io;
+        Unpack unpacker(&io);
+        // A 4 MiB window covers every distance inside a non-solid member up to unpack_limit.
+        unpacker.Init(unpack_limit, false);
+        unpacker.SetDestSize(static_cast<int64>(size));
+        const Activation activation(context);
+        unpacker.DoUnpack(method, false);
+    } catch (...) {
+        return std::nullopt;
+    }
+    if (context.overflow || output.size() != size) return std::nullopt;
+    return output;
+}
