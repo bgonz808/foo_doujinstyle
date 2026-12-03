@@ -90,6 +90,8 @@ timed rar_catalog_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I nat
 timed rar_catalog_run build-linux/test_rar_catalog
 timed cue_sheet_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_cue_sheet.cpp -o build-linux/test_cue_sheet
 timed cue_sheet_run build-linux/test_cue_sheet
+timed thread_name_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_thread_name.cpp -o build-linux/test_thread_name
+timed thread_name_run build-linux/test_thread_name
 # Archive-inspection parity harness (ZIP + head probe); previously never compiled, so always skipped.
 timed archive_inspection_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/test_archive_inspection
 export DOUJINSTYLE_TEST_ARCHIVE_INSPECTION="$PWD/build-linux/test_archive_inspection"
