@@ -93,6 +93,20 @@ inline Json rar_summary(const rar::Catalog& catalog) {
     return out;
 }
 
+// RAR members in the shared inventory record schema (zip_inventory::project input).
+// Stored members map to method 0 with the data offset as locator; compressed members get
+// an out-of-ZIP-range method (never streamable yet); split or CRC-less members are unsupported.
+inline Json rar_records(const rar::Catalog& catalog) {
+    Json records = Json::array();
+    for (const auto& m : catalog.members) {
+        const unsigned method = (m.split || !m.has_crc) ? 0xFFFFu : m.stored ? 0u : (0x8000u | (m.method & 0x7FFFu));
+        records.push_back({{"filename", m.directory ? m.name + "/" : m.name}, {"compress_size", m.packed},
+            {"file_size", m.size}, {"CRC", m.crc32}, {"header_offset", m.data_offset},
+            {"compress_type", method}, {"flag_bits", m.encrypted ? 1u : 0u}, {"encoding", m.name_encoding}});
+    }
+    return records;
+}
+
 // Archives without a ZIP directory: classify by head bytes (magic, never the name alone) and,
 // for RAR, walk headers within the reader's remaining range budget. Partial walks are marked.
 inline Json head_probe(CatalogZipRange& reader, std::string_view filename) {
@@ -109,7 +123,14 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename) {
         try {
             const auto catalog = rar::walk(
                 [&reader](std::uint64_t at, std::size_t n) { return reader.available(at, n); }, reader.size, 4096);
-            if (catalog) result["rar"] = rar_summary(*catalog);
+            if (catalog) {
+                result["rar"] = rar_summary(*catalog);
+                // Same inventory schema as ZIP so publication, census and UI share one shape.
+                const auto projected = zip_inventory::project(rar_records(*catalog));
+                for (const auto* key : {"members", "audio_members", "audio", "inventory", "member_types", "unknown_suffixes"})
+                    result[key] = projected.at(key);
+                result["artwork"] = projected.at("artwork");
+            }
         } catch (const CatalogRangeChanged&) {
             throw;
         } catch (const std::runtime_error& error) {

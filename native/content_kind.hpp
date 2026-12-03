@@ -55,11 +55,29 @@ inline constexpr Extension extensions[] = {
     {".jpg", Kind::jpeg}, {".jpeg", Kind::jpeg}, {".png", Kind::png},
 };
 
-// Host archive reader type (archive_impl::g_make_unpack_path) and outer path suffix per container.
-struct ArchiveFormat { Kind kind; std::string_view unpack_type; std::string_view outer_suffix; };
-inline constexpr ArchiveFormat archive_formats[] = {
-    {Kind::zip, "zip", ".zip"}, {Kind::rar4, "rar", ".rar"}, {Kind::rar5, "rar", ".rar"}, {Kind::seven_zip, "7z", ".7z"},
+// Host archive reader type (archive_impl::g_make_unpack_path), outer path suffix, catalog
+// "format" vocabulary, and whether stored members can be published as playable references.
+struct ArchiveFormat {
+    Kind kind; std::string_view unpack_type; std::string_view outer_suffix;
+    std::string_view catalog_format; bool publishable;
 };
+inline constexpr ArchiveFormat archive_formats[] = {
+    {Kind::zip, "zip", ".zip", "zip", true}, {Kind::rar4, "rar", ".rar", "rar", true},
+    {Kind::rar5, "rar", ".rar", "rar", true}, {Kind::seven_zip, "7z", ".7z", "7z", false},
+};
+
+// JSON array of catalog formats whose members publication may reference, e.g. ["zip","rar"].
+inline std::string publishable_catalog_formats_json() {
+    std::string out = "[";
+    for (const auto& format : archive_formats) {
+        if (!format.publishable) continue;
+        const auto quoted = "\"" + std::string(format.catalog_format) + "\"";
+        if (out.find(quoted) != std::string::npos) continue;
+        if (out.size() > 1) out += ",";
+        out += quoted;
+    }
+    return out + "]";
+}
 
 // Decoder startup policy by content kind; the I/O budget itself is generic (DecoderIoBudget).
 struct StartupPolicy { Kind kind; bool bounded_decoder_startup; };

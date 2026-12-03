@@ -1,4 +1,5 @@
 #include "descriptor.hpp"
+#include "rar_catalog.hpp"
 #include "trace_time.hpp"
 #include "zip_catalog.hpp"
 #include "mediafire_http.hpp"
@@ -49,11 +50,14 @@ void verify_published_reference(const char* reference, const char* archive) {
             throw std::runtime_error("Fixture attempted to read past the archive");
         std::memcpy(buffer.data(), bytes.data() + offset, buffer.size());
     };
-    const auto member = track.zip_locator ? doujin::find_zip_member(bytes.size(), *track.zip_locator, read)
-                                        : doujin::find_zip_member(bytes.size(), track.member, read);
+    const auto member = doujin::resolve_member(track, bytes.size(), read);
     if (!member || member->size != track.technical.at("SOURCE_BYTES") ||
         member->packed_size != track.technical.at("ZIP_MEMBER_COMPRESSED_BYTES"))
-        throw std::runtime_error("The published reference does not resolve to its original ZIP member");
+        throw std::runtime_error("The published reference does not resolve to its original archive member");
+    // Container member data addresses stored bytes directly: prove the slice is the member.
+    if (track.member_data &&
+        doujin::rar::crc32(std::string_view(bytes).substr(static_cast<std::size_t>(member->offset), member->size)) != member->crc)
+        throw std::runtime_error("The published container member data does not address the member bytes");
 }
 
 int main(int argc, char** argv) {

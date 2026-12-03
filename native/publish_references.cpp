@@ -1127,11 +1127,12 @@ private:
             JOIN copies AS c ON c.id=rc.copy_id
             WHERE r.id=?1 AND (?2 IS NULL OR c.id=?2)
               AND COALESCE(c.archive_error,'')=''
-              AND json_extract(NULLIF(c.archive,''),'$.format')='zip'
+              AND json_extract(NULLIF(c.archive,''),'$.format') IN (SELECT value FROM json_each(?3))
             ORDER BY (rc.source='doujinstyle' AND rc.current=1) DESC,
                      rc.current DESC, rc.last_seen DESC, c.id
             LIMIT 1
-        )sql", {request.at("id"), request.value("copy_id", Json{})});
+        )sql", {request.at("id"), request.value("copy_id", Json{}),
+                doujin::content::publishable_catalog_formats_json()});
         if (!doujin::next(row.get())) return nullptr;
         const auto url = doujin::string_column(row.get(), 1);
         if (!url.starts_with("http://") && !url.starts_with("https://")) return nullptr;

@@ -1401,7 +1401,7 @@ public:
     void open(file::ptr& out, const char* path, t_open_mode mode, abort_callback& abort) override {
         if ((mode & open_mode_mask) != open_mode_read) throw exception_io_denied();
         const bool inner = std::string_view(path).starts_with(member_prefix);
-        const auto [url, referrer, member, zip_locator] = as_io([&] {
+        const auto [url, referrer, member, zip_locator, member_data] = as_io([&] {
             std::string_view locator(path);
             if (inner) {
                 locator.remove_prefix(member_prefix.size());
@@ -1418,12 +1418,16 @@ public:
             const auto member_separator = locator.find('~');
             const auto member_address = member_separator == locator.npos ? std::string_view{} :
                                         locator.substr(member_separator + 1);
-            const auto locator_separator = member_address.find('!');
+            // '!' = ZIP locator, '@' = published container member data (RAR stored member).
+            const auto locator_separator = member_address.find_first_of("!@");
             auto member = doujin::decode_hex(member_address.substr(0, locator_separator));
             std::optional<doujin::ZipLocator> zip_locator;
+            std::optional<doujin::MemberData> member_data;
             if (locator_separator != member_address.npos) {
                 if (member.empty()) throw std::runtime_error("missing remote audio member name");
-                zip_locator = doujin::parse_zip_locator(member_address.substr(locator_separator + 1));
+                const auto tail = member_address.substr(locator_separator + 1);
+                if (member_address[locator_separator] == '!') zip_locator = doujin::parse_zip_locator(tail);
+                else member_data = doujin::parse_member_data(tail);
             }
             locator = locator.substr(0, member_separator);
             const auto dot = locator.find('.');
@@ -1432,15 +1436,17 @@ public:
             doujin::validate_archive_url(value);
             if (!source.empty()) doujin::validate_url(source);
             if (inner && member.empty()) throw std::runtime_error("missing remote audio member name");
-            return std::tuple{std::move(value), std::move(source), std::move(member), std::move(zip_locator)};
+            return std::tuple{std::move(value), std::move(source), std::move(member), std::move(zip_locator),
+                              std::move(member_data)};
         });
         auto resource = as_io([&] { return shared_range_object(url, referrer, abort); });
         if (member.empty()) {
             doujin::host_trace::emit("component.archive.whole_outer.open");
             out = fb2k::service_new<RangeCursor>(resource, 0, resource->size());
         } else {
-            const auto entry = locate_member(*resource, member, abort, zip_locator);
-            if (!entry) throw exception_io_data("ZIP member no longer matches the archive directory");
+            const auto entry = member_data ? doujin::member_from_data(*member_data, resource->size())
+                                           : locate_member(*resource, member, abort, zip_locator);
+            if (!entry) throw exception_io_data("Archive member no longer matches the archive");
             if (inner) {
                 out = open_member_cursor(resource, *entry, abort);
             } else {
@@ -2137,13 +2143,17 @@ public:
             playback_stage("ZIP member open", [&] {
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort);
                 const auto& resource = archive_resource_;
-                const auto entry = locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator);
-                if (!entry && descriptor_.zip_locator)
-                    throw exception_io_data("ZIP member locator no longer matches the archive. Reindex the release.");
+                // Containers without a central directory (RAR) carry the stored member's data location.
+                const auto entry = descriptor_.member_data
+                    ? doujin::member_from_data(*descriptor_.member_data, resource->size())
+                    : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator);
+                if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
+                    throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
                 const bool streaming = entry && (entry->method == 0 || host_deflate_api());
                 if (entry) {
                     locator += "~" + doujin::encode_hex(descriptor_.member);
                     if (descriptor_.zip_locator) locator += "!" + doujin::format_zip_locator(*descriptor_.zip_locator);
+                    else if (descriptor_.member_data) locator += "@" + doujin::format_member_data(*descriptor_.member_data);
                     const auto detail = entry->method == 0 ? "stored slice" :
                         (streaming ? "streaming DEFLATE" : "deflate member only (host reader fallback)");
                     console::print((std::string("DoujinStyle: ZIP ") + detail +

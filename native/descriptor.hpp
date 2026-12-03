@@ -17,11 +17,21 @@ struct ZipLocator {
     bool operator==(const ZipLocator&) const = default;
 };
 
+// Stored member of a container without a central directory (RAR): the published
+// reference carries the exact data location; playback never re-walks headers.
+struct MemberData {
+    std::uint64_t offset;
+    std::uint32_t packed_size, size, crc;
+    bool operator==(const MemberData&) const = default;
+};
+
 struct Descriptor {
     std::string url;
     std::string referrer;
     std::string member;
     std::optional<ZipLocator> zip_locator;
+    std::string container;  // empty = ZIP (located by name or ZIP locator); "rar" requires member_data
+    std::optional<MemberData> member_data;
     std::string filename;
     std::string release_id;
     std::map<std::string, std::string> metadata;
@@ -61,6 +71,12 @@ std::optional<ZipMember> find_zip_member(std::uint64_t size, std::string_view me
 std::optional<ZipMember> find_zip_member(std::uint64_t size, const ZipLocator& locator, const ZipReadAt& read);
 ZipLocator parse_zip_locator(std::string_view text);
 std::string format_zip_locator(const ZipLocator& locator);
+MemberData parse_member_data(std::string_view text);
+std::string format_member_data(const MemberData& data);
+// Stored member addressed by published data location; nullopt when it falls outside the archive.
+std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size);
+// One resolution path for every container: published member data (RAR), else ZIP locator, else ZIP name.
+std::optional<ZipMember> resolve_member(const Descriptor& descriptor, std::uint64_t size, const ZipReadAt& read);
 
 enum class ArtworkType { front, back, disc, artist };
 std::vector<std::string> find_zip_artwork(std::uint64_t size, std::string_view track, std::string_view album,
