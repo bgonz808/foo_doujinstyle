@@ -24,6 +24,20 @@ if [[ "${PORTABLE_COVERAGE:-0}" == 1 ]]; then
 fi
 "$PYTHON" tools/build_identity.py --header build-linux/doujinstyle_build_version.hpp >/dev/null
 "$PYTHON" native/sqlite_source.py build-linux/sqlite
+"$PYTHON" native/unrar_source.py build-linux/unrar
+# Vendored UnRAR decompression subset: unmodified upstream units (their warnings are upstream's);
+# the first-party bridge sees the upstream headers as system headers and stays -Werror clean.
+unrar_defs=(-D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -DRAR_SMP)
+mapfile -t unrar_units < <("$PYTHON" -c 'import sys; sys.path.insert(0, "native"); import unrar_source; print("\n".join(u[:-4] for u in unrar_source.COMPILE))')
+unrar_objects=(build-linux/rar_unpack.o)
+for unit in "${unrar_units[@]}"; do unrar_objects+=("build-linux/unrar/$unit.o"); done
+compile_unrar_lane() {
+  local unit
+  for unit in "${unrar_units[@]}"; do
+    "$CXX" -std=c++20 -O2 -g0 -fPIC "${unrar_defs[@]}" -w -I build-linux/unrar -c "build-linux/unrar/$unit.cpp" -o "build-linux/unrar/$unit.o" || return 1
+  done
+  "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -fPIC "${unrar_defs[@]}" -isystem build-linux/unrar -I native -c native/rar_unpack.cpp -o build-linux/rar_unpack.o
+}
 # Both independent compile lanes use identical flags to the former serial build.
 # The publisher and SQLite are the expensive TUs; overlap them without a
 # competing architecture or unbounded worker pool. All children must succeed.
@@ -51,15 +65,20 @@ timed sqlite_lane compile_sqlite_lane &
 sqlite_pid=$!
 timed cpp_lane compile_cpp_lane &
 cpp_pid=$!
+timed unrar_lane compile_unrar_lane &
+unrar_pid=$!
 failed=0
 wait "$sqlite_pid" || failed=1
 wait "$cpp_pid" || failed=1
+wait "$unrar_pid" || failed=1
 if (( failed )); then
   echo 'Portable compilation failed' >&2
   exit 1
 fi
 timed publisher_link "$CXX" "${coverage_flags[@]}" -pthread build-linux/publish_references.o build-linux/descriptor.o build-linux/worker_build_identity.o \
-  build-linux/sqlite3.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/publish_references
+  build-linux/sqlite3.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/publish_references
+timed rar_unpack_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_rar_unpack.cpp "${unrar_objects[@]}" -o build-linux/test_rar_unpack
+timed rar_unpack_run build-linux/test_rar_unpack
 echo "PORTABLE-METRIC stage=compile_and_link seconds=$((SECONDS-start)) workers=2"
 build-linux/publish_references --version
 build-linux/test_facet_sort
@@ -72,7 +91,7 @@ timed rar_catalog_run build-linux/test_rar_catalog
 timed cue_sheet_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_cue_sheet.cpp -o build-linux/test_cue_sheet
 timed cue_sheet_run build-linux/test_cue_sheet
 # Archive-inspection parity harness (ZIP + head probe); previously never compiled, so always skipped.
-timed archive_inspection_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_archive_inspection
+timed archive_inspection_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/test_archive_inspection
 export DOUJINSTYLE_TEST_ARCHIVE_INSPECTION="$PWD/build-linux/test_archive_inspection"
 # Published-reference input fixture (descriptor tests + member resolution); previously never built, so skipped.
 timed input_fixture_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_descriptor.cpp build-linux/descriptor.o -o build-linux/input_fixture
