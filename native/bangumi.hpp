@@ -1,6 +1,7 @@
 #pragma once
 
 #include "reference_projection.hpp"
+#include "content_kind.hpp"
 #include "sha256.hpp"
 
 #include <chrono>
@@ -331,7 +332,7 @@ void enrich(sqlite3* db, const Json& ids, Fetch fetch, Emit emit) {
 }
 
 inline Json idle_candidates(sqlite3* db, sqlite3_int64 now) {
-    auto rows = query(db, R"sql(
+    const auto lookup_sql = std::string(R"sql(
         SELECT r.id FROM releases r
         WHERE COALESCE(json_extract(r.listing, '$.external_lookup.bangumi.checked'), 0) <
               CASE WHEN json_type(r.listing, '$.external_lookup.bangumi.url') IS NULL THEN ? ELSE ? END
@@ -339,9 +340,10 @@ inline Json idle_candidates(sqlite3* db, sqlite3_int64 now) {
                OR json_type(r.listing, '$.release_date') IS NULL)
           AND EXISTS (SELECT 1 FROM release_copies rc JOIN copies c ON c.id=rc.copy_id
                       WHERE rc.release_id=r.id AND rc.current=1 AND c.archive_error IS NULL
-                        AND json_extract(c.archive, '$.format')='zip')
+                        AND json_extract(c.archive, '$.format') IN )sql" + content::publishable_catalog_formats_sql() + R"sql()
         ORDER BY r.id DESC LIMIT ?
-    )sql", {now - miss_ttl, now - match_ttl, batch_limit});
+    )sql");
+    auto rows = query(db, lookup_sql.c_str(), {now - miss_ttl, now - match_ttl, batch_limit});
     auto result = Json::array();
     while (next(rows.get())) result.push_back(sqlite3_column_int64(rows.get(), 0));
     return result;

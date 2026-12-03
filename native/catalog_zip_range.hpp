@@ -70,6 +70,12 @@ public:
         }
     }
 
+    // Raise the remaining allowance without dropping cached spans (sequential header walks).
+    void allow(std::size_t bytes, unsigned limit) {
+        budget_ = fetched + bytes;
+        max_requests_ = requests + limit;
+    }
+
     void begin_probe(std::size_t bytes, unsigned limit) {
         spans_ = directory_spans_;
         budget_ = fetched + bytes;

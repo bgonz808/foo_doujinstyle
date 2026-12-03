@@ -1,6 +1,7 @@
 #pragma once
 
 #include "archive_job_plan.hpp"
+#include "content_kind.hpp"
 #include "catalog_sqlite.hpp"
 #include "third_party/json.hpp"
 #include <algorithm>
@@ -79,7 +80,7 @@ inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_
             OR (c.archive_error IS NOT NULL AND c.archive_checked < ?)
             OR (c.archive_error IS NULL AND (
                 c.archive_checked < ? OR CASE WHEN json_valid(c.archive) THEN
-                   (json_extract(c.archive,'$.format')='zip' AND (
+                   (json_extract(c.archive,'$.format') IN )SQL" + content::publishable_catalog_formats_sql() + R"SQL( AND (
                        json_extract(c.archive,'$.header_probe_pass_complete') IS NOT 1
                        OR json_type(c.archive,'$.audio_probes') IS NULL
                        OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS member

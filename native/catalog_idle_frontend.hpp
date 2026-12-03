@@ -168,7 +168,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                             !http.at("body_bytes").is_number_integer() || http.at("body_bytes") < 0)
                             throw std::runtime_error("Malformed idle archive HTTP statistics");
                         const auto bytes = http.at("body_bytes").template get<std::uint64_t>();
-                        if (format == "zip") {
+                        if (event.value("audio_members", Json()).is_number_integer()) {
                             const auto members = event.at("audio_members").template get<std::int64_t>();
                             if (members < 0) throw std::runtime_error("Invalid idle archive audio count");
                             emit("  " + labels + "   native archive committed  •  " +

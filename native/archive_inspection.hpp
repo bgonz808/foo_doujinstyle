@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
+#include <tuple>
 
 #include <string>
 #include <string_view>
@@ -107,9 +109,59 @@ inline Json rar_records(const rar::Catalog& catalog) {
     return records;
 }
 
+inline Json stats(const CatalogZipRange& reader);
+
+// Front cover choice shared by every container: shallowest, then smallest, then name.
+struct CoverCandidate { std::size_t depth, bytes, index; std::string name; };
+inline std::optional<CoverCandidate> front_cover(const std::vector<CoverCandidate>& eligible) {
+    std::vector<CoverCandidate> covers;
+    for (const auto& item : eligible) {
+        const auto ext = zip_inventory::suffix(zip_inventory::path_slashes(item.name));
+        if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") continue;
+        const auto slash = item.name.find_last_of("/\\");
+        const auto filename = item.name.substr(slash == item.name.npos ? 0 : slash + 1);
+        std::string stem = filename.substr(0, filename.find_last_of('.'));
+        std::erase_if(stem, [](unsigned char ch) { return ch == '_' || ch == '-' || ch == ' '; });
+        std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (stem != "front" && stem != "frontcover" && stem != "cover" && stem != "folder" && stem != "jacket") continue;
+        covers.push_back({static_cast<std::size_t>(std::count(item.name.begin(), item.name.end(), '/')),
+                          item.bytes, item.index, item.name});
+    }
+    if (covers.empty()) return std::nullopt;
+    return *std::min_element(covers.begin(), covers.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.depth, a.bytes, a.name) < std::tie(b.depth, b.bytes, b.name);
+    });
+}
+
+inline bool cover_payload(Json& result, const std::string& name, const std::string& data, std::size_t limit) {
+    if (data.size() > limit || !(data.starts_with("\xff\xd8\xff") || data.starts_with("\x89PNG\r\n\x1a\n")))
+        return false;
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string hex; hex.reserve(data.size() * 2);
+    for (unsigned char byte : data) { hex.push_back(digits[byte >> 4]); hex.push_back(digits[byte & 15]); }
+    result["cached_front_cover"] = name;
+    result["cover_payload"] = std::move(hex);
+    return true;
+}
+
+// Sequential RAR header walk allowance: one small range per member header (headers are
+// interleaved with member data). Walks beyond it are reported as incomplete, never guessed.
+inline constexpr std::size_t rar_walk_bytes = 1024 * 1024;
+inline constexpr unsigned rar_walk_requests = 64;
+
+// Stored member bytes [0, want) addressed by the walked data offset; CRC-checked when whole.
+inline std::string rar_stored_prefix(CatalogZipRange& reader, const rar::Member& m, std::size_t limit) {
+    const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(m.size, limit));
+    auto data = reader.available(m.data_offset, want);
+    if (data.size() != want) throw std::runtime_error("RAR member bytes unavailable within the probe budget");
+    if (want == m.size && rar::crc32(data) != m.crc32) throw std::runtime_error("RAR member length or CRC mismatch");
+    return data;
+}
+
 // Archives without a ZIP directory: classify by head bytes (magic, never the name alone) and,
-// for RAR, walk headers within the reader's remaining range budget. Partial walks are marked.
-inline Json head_probe(CatalogZipRange& reader, std::string_view filename) {
+// for RAR, walk headers and report in the same shape as inspect(): shared inventory, header
+// probes of stored audio (options.headers) and a stored front cover (options.cover).
+inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Options options = {}) {
     const auto head = reader.available(0, head_probe_bytes);
     const auto sniffed = content::sniff(head, filename);
     Json container{{"kind", std::string(content::name(sniffed.kind))},
@@ -121,15 +173,60 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename) {
     Json result{{"format", format(head)}, {"container", std::move(container)}};
     if (sniffed.kind == content::Kind::rar4 || sniffed.kind == content::Kind::rar5) {
         try {
+            reader.allow(rar_walk_bytes, rar_walk_requests);
             const auto catalog = rar::walk(
                 [&reader](std::uint64_t at, std::size_t n) { return reader.available(at, n); }, reader.size, 4096);
             if (catalog) {
+                result["archive_bytes"] = reader.size;
                 result["rar"] = rar_summary(*catalog);
                 // Same inventory schema as ZIP so publication, census and UI share one shape.
                 const auto projected = zip_inventory::project(rar_records(*catalog));
                 for (const auto* key : {"members", "audio_members", "audio", "inventory", "member_types", "unknown_suffixes"})
                     result[key] = projected.at(key);
                 result["artwork"] = projected.at("artwork");
+                const auto usable = [](const rar::Member& m) {
+                    return m.stored && !m.encrypted && !m.split && !m.directory && m.has_crc;
+                };
+                if (options.headers) {
+                    result["audio_probes"] = Json::object();
+                    bool complete = catalog->complete;
+                    for (const auto& index : projected.at("playable_indices")) {
+                        const auto& m = catalog->members.at(index.get<std::size_t>());
+                        if (!usable(m)) continue;
+                        reader.begin_probe(4096 + 128 * 1024, options.member_requests);
+                        try {
+                            const auto prefix = rar_stored_prefix(reader, m, 4096);
+                            result["audio_probes"][m.name] = catalog_audio_prefix(
+                                prefix, zip_inventory::suffix(m.name), m.size);
+                        } catch (const CatalogRangeChanged&) {
+                            throw;
+                        } catch (const std::runtime_error& error) {
+                            result["audio_probes"][m.name] = {{"prefix_status", error.what()}};
+                            complete = false;
+                        }
+                    }
+                    result["header_probe_pass_complete"] = complete;
+                }
+                if (options.cover) {
+                    std::vector<CoverCandidate> eligible;
+                    for (std::size_t i = 0; i < catalog->members.size(); ++i) {
+                        const auto& m = catalog->members[i];
+                        if (usable(m) && m.size <= options.cover_limit)
+                            eligible.push_back({0, static_cast<std::size_t>(m.size), i, m.name});
+                    }
+                    if (const auto target = front_cover(eligible)) {
+                        reader.begin_probe(128 * 1024, options.member_requests);
+                        try {
+                            (void)cover_payload(result, target->name,
+                                rar_stored_prefix(reader, catalog->members[target->index], options.cover_limit + 1),
+                                options.cover_limit);
+                        } catch (const CatalogRangeChanged&) {
+                            throw;
+                        } catch (const std::runtime_error&) {
+                            // Optional cover must never prevent audio index publication.
+                        }
+                    }
+                }
             }
         } catch (const CatalogRangeChanged&) {
             throw;
@@ -137,6 +234,7 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename) {
             result["rar_error"] = error.what();
         }
     }
+    result["archive_http"] = stats(reader);
     return result;
 }
 
@@ -273,40 +371,17 @@ inline Json inspect(CatalogZipRange& reader, Options options = {}) {
         result["artwork"] = projected.at("artwork");
         // Artwork candidate selection and payload extraction must remain in
         // the same bounded native context. Return binary as hex to the caller.
-        struct Candidate { std::size_t depth, bytes, index; std::string name; };
-        std::vector<Candidate> covers;
+        std::vector<CoverCandidate> eligible;
         for (std::size_t i = 0; i < source.size(); ++i) {
-            const auto& item = source.at(i);
-            const auto name = item.at("filename").get<std::string>();
-            const auto ext = zip_inventory::suffix(zip_inventory::path_slashes(name));
-            if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") continue;
             const auto& row = reader.rows[i];
             if ((row.flags & 1) || (row.method != 0 && row.method != 8) || row.size > options.cover_limit) continue;
-            const auto slash = name.find_last_of("/\\");
-            const auto filename = name.substr(slash == name.npos ? 0 : slash + 1);
-            const auto dot = filename.find_last_of('.');
-            std::string stem = filename.substr(0, dot);
-            std::erase_if(stem, [](unsigned char ch) { return ch == '_' || ch == '-' || ch == ' '; });
-            std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-            if (stem != "front" && stem != "frontcover" && stem != "cover" && stem != "folder" && stem != "jacket") continue;
-            const auto depth = static_cast<std::size_t>(std::count(name.begin(), name.end(), '/'));
-            covers.push_back({depth, static_cast<std::size_t>(row.size), i, name});
+            eligible.push_back({0, static_cast<std::size_t>(row.size), i, source.at(i).at("filename").get<std::string>()});
         }
-        std::sort(covers.begin(), covers.end(), [](const auto& a, const auto& b) {
-            return std::tie(a.depth, a.bytes, a.name) < std::tie(b.depth, b.bytes, b.name);
-        });
-        if (!covers.empty()) {
-            const auto& target = covers.front();
+        if (const auto target = front_cover(eligible)) {
             reader.begin_probe(128 * 1024, options.member_requests);
             try {
-                const auto data = reader.member(reader.rows.at(target.index).header, options.cover_limit + 1);
-                if (data.size() <= options.cover_limit && (data.starts_with("\xff\xd8\xff") || data.starts_with("\x89PNG\r\n\x1a\n"))) {
-                    static constexpr char digits[] = "0123456789abcdef";
-                    std::string hex; hex.reserve(data.size() * 2);
-                    for (unsigned char byte : data) { hex.push_back(digits[byte >> 4]); hex.push_back(digits[byte & 15]); }
-                    result["cached_front_cover"] = target.name;
-                    result["cover_payload"] = std::move(hex);
-                }
+                (void)cover_payload(result, target->name,
+                    reader.member(reader.rows.at(target->index).header, options.cover_limit + 1), options.cover_limit);
             } catch (const std::runtime_error&) {
                 // Optional cover must never prevent audio index publication.
             }

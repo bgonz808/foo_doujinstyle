@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog_schema.hpp"
+#include "content_kind.hpp"
 #include "post_attempt_ledger.hpp"
 #include "catalog_sqlite.hpp"
 #include "third_party/json.hpp"
@@ -198,7 +199,8 @@ inline Json combine_archive(Json archive, const Json& old) {
 inline void save_archive(sqlite3* db, const Json& request) {
     const auto& id = request.at("id");
     auto archive = request.at("archive");
-    if (archive.is_object() && archive.value("format", Json()) == "zip") {
+    if (archive.is_object() && archive.value("format", Json()).is_string() &&
+        content::publishable_catalog_format(archive.at("format").get<std::string>())) {
         const auto old = document(db, "SELECT archive FROM copies WHERE id=?", id);
         if (old.is_object()) archive = combine_archive(std::move(archive), old);
     }
