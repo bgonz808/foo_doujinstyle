@@ -89,6 +89,11 @@ inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_
                              AND json_extract(member.value,'$.zip_method') IN (0,8)
                              AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.audio_probes') AS probe
                                              WHERE probe.key=json_extract(member.value,'$.path')))
+                       OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS cue
+                           WHERE json_extract(cue.value,'$.suffix')='.cue'
+                             AND json_extract(cue.value,'$.encrypted') IS NOT 1
+                             AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
+                                             WHERE sheet.key=json_extract(cue.value,'$.path')))
                    )) ELSE c.archive IS NOT NULL END)))
           AND c.host IN ('mediafire.com','mega.nz')
           AND EXISTS (SELECT 1 FROM release_copies rc

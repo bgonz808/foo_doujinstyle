@@ -44,7 +44,12 @@ inline Json select(sqlite3* db, int layers) {
                        AND json_extract(member.value,'$.encrypted') IS NOT 1
                        AND json_extract(member.value,'$.zip_method') IN (0,8)
                        AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.audio_probes') probe
-                                       WHERE probe.key=json_extract(member.value,'$.path')))))
+                                       WHERE probe.key=json_extract(member.value,'$.path')))
+                 OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS cue
+                     WHERE json_extract(cue.value,'$.suffix')='.cue'
+                       AND json_extract(cue.value,'$.encrypted') IS NOT 1
+                       AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
+                                       WHERE sheet.key=json_extract(cue.value,'$.path')))))
                ELSE 0 END AS needs_headers
         FROM copies c WHERE c.host IN ('mediafire.com','mega.nz')
           AND (c.archive_checked IS NULL OR c.archive_error IS NULL)
