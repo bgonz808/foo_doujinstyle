@@ -31,7 +31,8 @@ HEX = re.compile(r"[a-f0-9]{64}\Z")
 ANALYZER_HASHES = {"clang-cl.exe": "0d1fb4523a41c8ec722cdb72909a0a8fff1343700125b3f11d5cf83063a4d7e3",
                    "clang-tidy.exe": "5d6310f76e6f7055a3bafe9bac2d36b4d7cfc58a8c5cad913cc0ec30090b9529"}
 ANALYSIS_UNITS = {"foo_doujinstyle.vcxproj": {"component.cpp", "descriptor.cpp", "search.cpp"},
-                  "publish_references.vcxproj": {"publish_references.cpp", "descriptor.cpp", "worker_build_identity.cpp"}}
+                  "publish_references.vcxproj": {"publish_references.cpp", "descriptor.cpp", "worker_build_identity.cpp",
+                                                 "rar_unpack.cpp"}}
 
 
 def require(condition, message):
