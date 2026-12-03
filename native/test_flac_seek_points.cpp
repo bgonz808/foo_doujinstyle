@@ -1,0 +1,106 @@
+// CUE track-start seek points for SEEKTABLE-less FLAC images: metadata map, frame-verified
+// location of target samples with few windowed reads, and a same-length SEEKTABLE overlay
+// over the PADDING block (audio offsets unchanged).
+#include "flac_seek_points.hpp"
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+std::uint8_t crc8(const std::vector<std::uint8_t>& bytes) {
+    std::uint8_t crc = 0;
+    for (const auto byte : bytes) {
+        crc ^= byte;
+        for (int i = 0; i < 8; ++i) crc = static_cast<std::uint8_t>((crc & 0x80) ? (crc << 1) ^ 0x07 : crc << 1);
+    }
+    return crc;
+}
+
+std::vector<std::uint8_t> frame_header(std::uint32_t frame) {
+    std::vector<std::uint8_t> h{0xFF, 0xF8, 0xC0, 0x08};
+    if (frame < 0x80) h.push_back(static_cast<std::uint8_t>(frame));
+    else if (frame < 0x800) { h.push_back(static_cast<std::uint8_t>(0xC0 | (frame >> 6))); h.push_back(static_cast<std::uint8_t>(0x80 | (frame & 0x3F))); }
+    else { h.push_back(static_cast<std::uint8_t>(0xE0 | (frame >> 12))); h.push_back(static_cast<std::uint8_t>(0x80 | ((frame >> 6) & 0x3F))); h.push_back(static_cast<std::uint8_t>(0x80 | (frame & 0x3F))); }
+    h.push_back(crc8(h));
+    return h;
+}
+
+struct Image {
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::uint64_t> frame_offsets;  // absolute
+};
+
+Image make_image(std::uint32_t frames, std::uint32_t padding) {
+    const std::uint64_t samples = std::uint64_t{frames} * 4096;
+    Image image;
+    auto& b = image.bytes;
+    b = {'f', 'L', 'a', 'C', 0x00, 0x00, 0x00, 34};  // STREAMINFO, not last
+    const std::uint64_t packed = (std::uint64_t{44100} << 44) | (std::uint64_t{1} << 41) | (std::uint64_t{15} << 36) | samples;
+    const std::uint8_t info[34] = {0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0,
+        static_cast<std::uint8_t>(packed >> 56), static_cast<std::uint8_t>(packed >> 48), static_cast<std::uint8_t>(packed >> 40),
+        static_cast<std::uint8_t>(packed >> 32), static_cast<std::uint8_t>(packed >> 24), static_cast<std::uint8_t>(packed >> 16),
+        static_cast<std::uint8_t>(packed >> 8), static_cast<std::uint8_t>(packed)};
+    b.insert(b.end(), info, info + 34);
+    b.insert(b.end(), {0x81, static_cast<std::uint8_t>(padding >> 16), static_cast<std::uint8_t>(padding >> 8), static_cast<std::uint8_t>(padding)});
+    b.insert(b.end(), padding, 0);
+    std::mt19937 random(7);
+    for (std::uint32_t f = 0; f < frames; ++f) {
+        image.frame_offsets.push_back(b.size());
+        const auto h = frame_header(f);
+        b.insert(b.end(), h.begin(), h.end());
+        const auto payload = 900 + random() % 2400;  // variable compressed frame sizes, no 0xFF bytes
+        for (std::uint32_t i = 0; i < payload; ++i) b.push_back(static_cast<std::uint8_t>(random() % 0xFF));
+    }
+    return image;
+}
+}  // namespace
+
+int main() {
+    using namespace doujin::flac;
+    const auto image = make_image(700, 8192);
+    const auto metadata = parse_metadata(image.bytes);
+    assert(metadata && metadata->sample_rate == 44100 && metadata->total_samples == 700u * 4096);
+    assert(metadata->shape.min_block_size == 4096 && metadata->shape.max_block_size == 4096);
+    assert(!metadata->has_seektable && metadata->audio_offset == image.frame_offsets.front());
+    assert(metadata->padding && metadata->padding->header_offset == 42 && metadata->padding->length == 8192 && metadata->padding->last);
+    assert(!parse_metadata(std::span(image.bytes).first(100)));  // metadata not fully inside the head
+
+    unsigned reads = 0, worst = 0;
+    const auto read = [&](std::uint64_t at, std::size_t n) {
+        ++reads;
+        n = static_cast<std::size_t>(std::min<std::uint64_t>(n, image.bytes.size() - at));
+        return std::vector<std::uint8_t>(image.bytes.begin() + static_cast<std::ptrdiff_t>(at),
+                                         image.bytes.begin() + static_cast<std::ptrdiff_t>(at + n));
+    };
+    std::vector<SeekPoint> points;
+    for (const std::uint64_t target : {0ull, 4095ull, 4096ull, 1000000ull, 1433599ull, 2867199ull, 123456ull, 2000000ull}) {
+        reads = 0;
+        const auto point = locate(target, *metadata, image.bytes.size(), read, 16384, 24);
+        assert(point && point->sample <= target && target < point->sample + point->frame_samples);
+        assert(image.frame_offsets[point->sample / 4096] == metadata->audio_offset + point->offset);
+        worst = std::max(worst, reads);
+        if (points.empty() || points.back().sample < point->sample) points.push_back(*point);
+    }
+    assert(worst <= 12);
+    assert(!locate(700u * 4096, *metadata, image.bytes.size(), read, 16384, 24));  // past the end
+
+    // Overlay: same length as the PADDING block it replaces; audio offsets stay put.
+    std::sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.sample < b.sample; });
+    const auto overlay = seektable_overlay(*metadata->padding, points);
+    assert(overlay && overlay->size() == 4 + 8192);
+    auto patched = image.bytes;
+    std::copy(overlay->begin(), overlay->end(), patched.begin() + 42);
+    const auto reparsed = parse_metadata(patched);
+    assert(reparsed && reparsed->has_seektable && reparsed->audio_offset == metadata->audio_offset);
+    assert(reparsed->padding && reparsed->padding->last && reparsed->padding->length == 8192 - 4 - 18 * points.size());
+    const auto table = parse_seektable(patched);
+    assert(table == points);
+    // Points that do not fit, or are unsorted, are refused.
+    assert(!seektable_overlay(Padding{42, 16, true}, points));
+    auto unsorted = points;
+    std::swap(unsorted.front(), unsorted.back());
+    assert(!seektable_overlay(*metadata->padding, unsorted));
+}
