@@ -92,6 +92,12 @@ inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_
                        OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS cue
                            WHERE json_extract(cue.value,'$.suffix')='.cue'
                              AND json_extract(cue.value,'$.encrypted') IS NOT 1
+                             -- Image+CUE layout only: a track-per-file album has nothing to split.
+                             AND EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS image
+                                 WHERE json_extract(image.value,'$.kind')='audio_candidate'
+                                   AND lower(substr(json_extract(image.value,'$.path'), 1, length(json_extract(image.value,'$.path'))
+                                                    - length(json_extract(image.value,'$.suffix'))))
+                                     = lower(substr(json_extract(cue.value,'$.path'), 1, length(json_extract(cue.value,'$.path')) - 4)))
                              AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
                                              WHERE sheet.key=json_extract(cue.value,'$.path')))
                    )) ELSE c.archive IS NOT NULL END)))
