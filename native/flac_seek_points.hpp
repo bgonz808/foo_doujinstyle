@@ -108,10 +108,26 @@ inline std::vector<SeekPoint> parse_seektable(std::span<const std::uint8_t> head
 using ReadAt = std::function<std::vector<std::uint8_t>(std::uint64_t, std::size_t)>;
 
 // Frame containing `target`, or nullopt (past the end, read failure, or max_reads exhausted).
+// Known points (e.g. other CUE track starts) bound the search; a known frame containing the
+// target is returned without any read.
 inline std::optional<SeekPoint> locate(std::uint64_t target, const Metadata& m, std::uint64_t member_size,
-                                       const ReadAt& read, std::size_t window, unsigned max_reads) {
+                                       const ReadAt& read, std::size_t window, unsigned max_reads,
+                                       std::span<const SeekPoint> known = {}) {
     if (target >= m.total_samples || member_size <= m.audio_offset || window < 64) return std::nullopt;
     std::uint64_t lo = m.audio_offset, hi = member_size, lo_sample = 0, hi_sample = m.total_samples;
+    for (const auto& point : known) {
+        const auto at = m.audio_offset + point.offset;
+        if (at >= member_size) continue;
+        if (point.sample <= target && target < point.sample + point.frame_samples) return point;
+        if (point.sample <= target && at + 1 > lo) {
+            lo = at + 1;
+            lo_sample = point.sample + point.frame_samples;
+        } else if (point.sample > target && at < hi) {
+            hi = at;
+            hi_sample = point.sample;
+        }
+    }
+    if (lo >= hi || lo_sample > hi_sample) return std::nullopt;
     for (unsigned reads = 0; reads < max_reads && lo < hi; ++reads) {
         std::uint64_t pos = lo;
         std::uint64_t n = window;
@@ -150,6 +166,99 @@ inline std::optional<SeekPoint> locate(std::uint64_t target, const Metadata& m, 
         if (!moved) window = std::min<std::size_t>(window * 2, std::size_t{1} << 20);
     }
     return std::nullopt;
+}
+
+// How many seek points a SEEKTABLE carved out of this PADDING block can hold.
+inline std::size_t seektable_capacity(const Padding& padding) {
+    return padding.length < 4 + 18 ? 0 : (padding.length - 4) / 18;
+}
+
+// Union of known and newly learned points: sorted by sample, one per sample, offsets strictly
+// increasing (inconsistent entries dropped), evenly thinned to `capacity`.
+inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, std::span<const SeekPoint> added,
+                                           std::size_t capacity) {
+    std::vector<SeekPoint> all(existing.begin(), existing.end());
+    all.insert(all.end(), added.begin(), added.end());
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+        return a.sample != b.sample ? a.sample < b.sample : a.offset < b.offset;
+    });
+    std::vector<SeekPoint> merged;
+    for (const auto& point : all) {
+        if (!merged.empty() && (point.sample == merged.back().sample || point.offset <= merged.back().offset)) continue;
+        merged.push_back(point);
+    }
+    if (capacity == 0) return {};
+    if (merged.size() <= capacity) return merged;
+    std::vector<SeekPoint> thinned;
+    for (std::size_t i = 0; i < capacity; ++i)
+        thinned.push_back(merged[capacity == 1 ? 0 : i * (merged.size() - 1) / (capacity - 1)]);
+    return thinned;
+}
+
+namespace detail {
+inline std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (const auto byte : bytes) {
+        crc ^= byte;
+        for (int i = 0; i < 8; ++i) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+inline constexpr std::uint8_t map_magic[4] = {'D', 'J', 'S', 'K'};
+inline constexpr std::size_t map_header = 4 + 1 + 4 + 8 + 8 + 8 + 4 + 2;
+}  // namespace detail
+
+// Saved seek map for one member: bound to the stream it was learned from (rate, length, audio
+// offset, PADDING location), CRC-protected. Tens of bytes plus 18 per point.
+inline std::vector<std::uint8_t> encode_seek_map(const Metadata& m, std::span<const SeekPoint> points) {
+    std::vector<std::uint8_t> out(detail::map_magic, detail::map_magic + 4);
+    out.push_back(1);
+    detail::put(out, m.sample_rate, 4);
+    detail::put(out, m.total_samples, 8);
+    detail::put(out, m.audio_offset, 8);
+    detail::put(out, m.padding ? m.padding->header_offset : 0, 8);
+    detail::put(out, m.padding ? m.padding->length : 0, 4);
+    detail::put(out, points.size(), 2);
+    for (const auto& point : points) {
+        detail::put(out, point.sample, 8);
+        detail::put(out, point.offset, 8);
+        detail::put(out, point.frame_samples, 2);
+    }
+    detail::put(out, detail::crc32(out), 4);
+    return out;
+}
+
+inline std::optional<std::vector<SeekPoint>> decode_seek_map(std::span<const std::uint8_t> data, const Metadata& m) {
+    if (data.size() < detail::map_header + 4 || !std::equal(detail::map_magic, detail::map_magic + 4, data.begin()) ||
+        data[4] != 1 || !m.padding)
+        return std::nullopt;
+    const auto body = data.first(data.size() - 4);
+    if (detail::crc32(body) != static_cast<std::uint32_t>(detail::be(data, data.size() - 4, 4))) return std::nullopt;
+    if (detail::be(data, 5, 4) != m.sample_rate || detail::be(data, 9, 8) != m.total_samples ||
+        detail::be(data, 17, 8) != m.audio_offset || detail::be(data, 25, 8) != m.padding->header_offset ||
+        detail::be(data, 33, 4) != m.padding->length)
+        return std::nullopt;
+    const auto count = detail::be(data, 37, 2);
+    if (body.size() != detail::map_header + 18 * count || count > seektable_capacity(*m.padding)) return std::nullopt;
+    std::vector<SeekPoint> points;
+    for (std::size_t at = detail::map_header; at < body.size(); at += 18) {
+        SeekPoint point{detail::be(data, at, 8), detail::be(data, at + 8, 8), static_cast<std::uint16_t>(detail::be(data, at + 16, 2))};
+        if (!points.empty() && (point.sample <= points.back().sample || point.offset <= points.back().offset))
+            return std::nullopt;
+        points.push_back(point);
+    }
+    return points;
+}
+
+// Patch the bytes of `buffer` (member bytes starting at `at`) that fall inside the overlay.
+inline void apply_overlay(std::uint64_t at, std::span<std::uint8_t> buffer, std::uint64_t overlay_at,
+                          std::span<const std::uint8_t> overlay) {
+    const auto begin = std::max(at, overlay_at);
+    const auto end = std::min(at + buffer.size(), overlay_at + overlay.size());
+    if (begin >= end) return;
+    std::copy(overlay.begin() + static_cast<std::ptrdiff_t>(begin - overlay_at),
+              overlay.begin() + static_cast<std::ptrdiff_t>(end - overlay_at),
+              buffer.begin() + static_cast<std::ptrdiff_t>(begin - at));
 }
 
 // SEEKTABLE + shorter PADDING with exactly 4 + padding.length bytes; nullopt when the points
