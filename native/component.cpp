@@ -685,9 +685,24 @@ struct Span {
 
 class RangeObject {
 public:
+    // `opening` (offset, length): containers without a central directory (RAR member data) need no
+    // ZIP tail; their first request is the member's first window, which the decoder reads next.
     RangeObject(const std::string& url, const std::string& referrer, abort_callback& abort,
-                const MediaFireDownload* cached = nullptr) :
+                const MediaFireDownload* cached = nullptr,
+                std::optional<std::pair<std::uint64_t, std::size_t>> opening = std::nullopt) :
         transport_(url, referrer, abort, cached), archive_key_(url + "\n" + referrer + "\n") {
+        if (opening && opening->second) {
+            const auto [offset, length] = *opening;
+            auto [head, bytes] = fetch("bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1),
+                                       abort, length);
+            if (head.first != offset || head.last != offset + length - 1)
+                throw exception_io_data("Archive host returned a mismatched member range");
+            if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
+                throw exception_io_data("MediaFire archive no longer matches the recent download link");
+            span_bytes_ += bytes.size();
+            spans_.push_front({head.first, std::move(bytes)});
+            return;
+        }
         auto [head, bytes] = fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
         if (head.last != size_ - 1 || head.first != size_ - std::min<std::uint64_t>(size_, zip_tail_bytes))
             throw exception_io_data("Archive host returned a mismatched suffix range");
@@ -974,7 +989,18 @@ private:
     std::size_t span_bytes_ = 0;
 };
 
-std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const std::string& referrer, abort_callback& abort) {
+using OpeningWindow = std::optional<std::pair<std::uint64_t, std::size_t>>;
+
+// First window of a stored member addressed by published member data (no ZIP tail needed).
+OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
+    if (!data) return std::nullopt;
+    const auto window = doujin::member_opening_window(data->offset, data->packed_size);
+    if (!window) return std::nullopt;
+    return std::pair{window->first, static_cast<std::size_t>(window->second)};
+}
+
+std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const std::string& referrer, abort_callback& abort,
+                                                 OpeningWindow opening = std::nullopt) {
     struct OpenSlot {
         std::timed_mutex open;
         std::weak_ptr<RangeObject> resource;
@@ -1016,7 +1042,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
         if (slot->download) {
             console::print("DoujinStyle: trying recent MediaFire CDN link in a fresh session");
             try {
-                opened = std::make_shared<RangeObject>(url, referrer, abort, &*slot->download);
+                opened = std::make_shared<RangeObject>(url, referrer, abort, &*slot->download, opening);
                 console::print("DoujinStyle: recent MediaFire CDN link passed suffix range validation");
             } catch (const exception_io_data&) {
                 abort.check();
@@ -1025,7 +1051,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
             }
         }
         if (!opened) {
-            opened = std::make_shared<RangeObject>(url, referrer, abort);
+            opened = std::make_shared<RangeObject>(url, referrer, abort, nullptr, opening);
             if (experiment) slot->download = opened->remember_download();
         }
         slot->resource = opened;
@@ -1475,7 +1501,7 @@ public:
             return std::tuple{std::move(value), std::move(source), std::move(member), std::move(zip_locator),
                               member_data};
         });
-        auto resource = as_io([&] { return shared_range_object(url, referrer, abort); });
+        auto resource = as_io([&] { return shared_range_object(url, referrer, abort, member_opening(member_data)); });
         if (member.empty()) {
             doujin::host_trace::emit("component.archive.whole_outer.open");
             out = fb2k::service_new<RangeCursor>(resource, 0, resource->size());
@@ -2177,7 +2203,8 @@ public:
             auto locator = doujin::encode_hex(descriptor_.url);
             if (!descriptor_.referrer.empty()) locator += "." + doujin::encode_hex(descriptor_.referrer);
             playback_stage("ZIP member open", [&] {
-                archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort);
+                archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort,
+                                                        member_opening(descriptor_.member_data));
                 const auto& resource = archive_resource_;
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data

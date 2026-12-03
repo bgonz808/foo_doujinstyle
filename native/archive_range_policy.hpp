@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+#include <utility>
 
 namespace doujin {
 inline constexpr std::uint64_t deflate_startup_window = 64 * 1024;
@@ -16,6 +18,15 @@ inline constexpr std::uint64_t coalesced_range_window = 2 * archive_range_window
 inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
     if (sequential_bytes < 128 * 1024) return 0;
     return std::clamp<std::uint64_t>(sequential_bytes, 256 * 1024, coalesced_range_window);
+}
+
+// Opening request of a session for a stored member addressed by published member data (RAR):
+// its first window (at most 64 KiB) instead of the ZIP tail. Any range response carries the
+// archive size and validator, and this window is the header the decoder reads next.
+inline std::optional<std::pair<std::uint64_t, std::uint64_t>> member_opening_window(std::uint64_t offset,
+                                                                                    std::uint64_t packed) {
+    if (packed == 0) return std::nullopt;
+    return std::pair{offset, std::min<std::uint64_t>(packed, 64 * 1024)};
 }
 
 // Contiguity tracker for one cursor: any non-contiguous read (seek, bisection probe) restarts it.
