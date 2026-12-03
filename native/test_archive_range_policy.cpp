@@ -13,6 +13,29 @@ int main() {
     assert(deflate_input_window(3 * archive_range_window, true, false) == coalesced_range_window);
     assert(deflate_input_window(96 * kib, true, false) == 96 * kib);
 
+    // Stored members (RAR/ZIP STORE): exact demand at startup and right after a seek (latency
+    // first); once reads stay sequential, request about as much as was read so far (256 KiB
+    // minimum), capped at the coalesced window, so a skip wastes at most one window.
+    assert(stored_read_ahead(0) == 0);
+    assert(stored_read_ahead(64 * kib) == 0);
+    assert(stored_read_ahead(128 * kib - 1) == 0);
+    assert(stored_read_ahead(128 * kib) == 256 * kib);
+    assert(stored_read_ahead(300 * kib) == 300 * kib);
+    assert(stored_read_ahead(1536 * kib) == 1536 * kib);
+    assert(stored_read_ahead(coalesced_range_window) == coalesced_range_window);
+    assert(stored_read_ahead(100 * archive_range_window) == coalesced_range_window);
+    // The sequential tracker restarts on any non-contiguous read (a seek or a bisection probe).
+    StoredReadTracker tracker;
+    assert(tracker.read_ahead(0) == 0);
+    tracker.consumed(0, 64 * kib);
+    assert(tracker.read_ahead(64 * kib) == 0);
+    tracker.consumed(64 * kib, 64 * kib);
+    assert(tracker.read_ahead(128 * kib) == 256 * kib);
+    tracker.consumed(128 * kib, 64 * kib);
+    assert(tracker.read_ahead(50 * 1024 * kib) == 0);  // jumped: startup policy again
+    tracker.consumed(50 * 1024 * kib, 64 * kib);
+    assert(tracker.read_ahead(50 * 1024 * kib + 64 * kib) == 0);
+
     ZipMemberCache cache(2);
     unsigned calls = 0;
     const auto resolve = [&] {
