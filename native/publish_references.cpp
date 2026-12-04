@@ -1630,14 +1630,15 @@ int native_foreground(const std::vector<std::string>& args) {
     }
 }
 
-// The Index status report, printed for the component (which carries no SQLite of its own).
-int native_catalog_status(const std::vector<std::string>& args) {
+// Catalog reads printed for the component, which carries no SQLite of its own: the Index status
+// report (--catalog-status) and the search window's tag suggestions (--catalog-tags).
+int native_catalog_read(const std::vector<std::string>& args) {
     try {
         if (args.size() != 4 || args[2] != "--cache") throw std::runtime_error("usage");
         const auto& cache = args[3];
         const auto path = fs::path(std::u8string(cache.begin(), cache.end()));
         if (!path.is_absolute() || !fs::is_regular_file(path)) throw std::runtime_error("catalog");
-        const auto lines = doujin::catalog_status(cache);
+        const auto lines = args[1] == "--catalog-tags" ? doujin::catalog_tags(cache) : doujin::catalog_status(cache);
         if (!lines) throw std::runtime_error("status");
         for (const auto& line : *lines) {
             if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() || std::fputc('\n', stdout) == EOF)
@@ -1645,7 +1646,7 @@ int native_catalog_status(const std::vector<std::string>& args) {
         }
         return std::fflush(stdout) == 0 ? 0 : 2;
     } catch (const std::exception&) {
-        std::fputs("Catalog status unavailable.\n", stderr);
+        std::fputs("Catalog read unavailable.\n", stderr);
         return 2;
     }
 }
@@ -1735,8 +1736,8 @@ int worker_main(const std::vector<std::string>& args) {
     }
     if (args.size() >= 2 && args[1] == "--foreground-search")
         return native_foreground(args);
-    if (args.size() >= 2 && args[1] == "--catalog-status")
-        return native_catalog_status(args);
+    if (args.size() >= 2 && (args[1] == "--catalog-status" || args[1] == "--catalog-tags"))
+        return native_catalog_read(args);
     if (args.size() >= 2 && args[1] == "--explicit-archive")
         return native_explicit_archive(args);
     if (args.size() >= 2 && args[1] == "--idle-backfill") {
