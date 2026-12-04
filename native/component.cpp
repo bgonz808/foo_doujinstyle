@@ -1235,13 +1235,15 @@ public:
                 // Exact demand at startup and after seeks; growing windows while reads stay sequential.
                 const auto at = start_ + position_ - header;
                 const auto sequential = tracker_.sequential(at);
-                const auto klass = doujin::read_class(role_, sequential);
-                // A background reader of a member being played reads behind playback (+ a short
-                // lead); once the playback it followed has left, its reads are cancelled.
-                if (role_ == doujin::ReaderRole::background &&
-                    resource_->follow().wait(at, at + count, [&] { abort.check(); }, follower_) ==
-                        doujin::PlaybackFollow::Decision::orphaned)
-                    cancel_orphan();
+                auto klass = doujin::read_class(role_, sequential);
+                // A background reader of a member being played reads behind playback (+ an 8 MiB
+                // lead) with playback's streaming class, since playback consumes those bytes; once
+                // the playback it followed has left, its reads are cancelled.
+                if (role_ == doujin::ReaderRole::background) {
+                    const auto decision = resource_->follow().wait(at, at + count, [&] { abort.check(); }, follower_);
+                    if (decision == doujin::PlaybackFollow::Decision::orphaned) cancel_orphan();
+                    klass = doujin::follower_class(decision);
+                }
                 if (resource_->read_at(at, output + written, count, abort,
                                        static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential)),
                                        start_ + length_, stream_block_size, klass) != count)
@@ -1523,16 +1525,18 @@ public:
         if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
-        const auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
+        auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
             : (coalescing_ && sequential_ ? doujin::ReadClass::streaming : doujin::ReadClass::interactive);
-        if (role_ == doujin::ReaderRole::background &&
-            member_->follow().wait(position_, position_ + bytes, [&] { abort.check(); }, follower_) ==
-                doujin::PlaybackFollow::Decision::orphaned) {
-            if (!reported_)
-                console::print("DoujinStyle: background reader cancelled (the playback it followed moved on)");
-            reported_ = true;
-            throw exception_aborted();
+        if (role_ == doujin::ReaderRole::background) {
+            const auto decision = member_->follow().wait(position_, position_ + bytes, [&] { abort.check(); }, follower_);
+            if (decision == doujin::PlaybackFollow::Decision::orphaned) {
+                if (!reported_)
+                    console::print("DoujinStyle: background reader cancelled (the playback it followed moved on)");
+                reported_ = true;
+                throw exception_aborted();
+            }
+            klass = doujin::follower_class(decision);
         }
         const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
         if (membership_ && done) membership_->played(position_, position_ + done);
