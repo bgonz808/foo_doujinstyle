@@ -48,6 +48,24 @@ class NativeCatalogStatusCLI(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn(b"canary", result.stdout + result.stderr)
 
+    # The search window's tag suggestions are the DLL's other SQLite user (doujin::catalog_tags):
+    # the worker prints them one per line, with the same fail-closed arguments.
+    def tags(self, *args):
+        return subprocess.run([NATIVE, "--catalog-tags", *args], capture_output=True, timeout=15, check=False)
+
+    def test_tags(self):
+        result = self.tags("--cache", str(self.db))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result.stdout.decode("utf-8")
+        missing = self.root / "missing.sqlite"
+        self.assertNotEqual(self.tags("--cache", str(missing)).returncode, 0)
+        self.assertFalse(missing.exists())
+        for args in ((), ("--cache", "relative.sqlite"), ("--cache", str(self.db), "--extra", "canary")):
+            with self.subTest(args=args):
+                result = self.tags(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(b"canary", result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
