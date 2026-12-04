@@ -34,6 +34,7 @@
 #include "catalog_search_frontend.hpp"
 #include "catalog_chart_frontend.hpp"
 #include "catalog_explicit_job_frontend.hpp"
+#include "catalog_status.hpp"
 #include "catalog_legacy_links.hpp"
 
 #ifdef _WIN32
@@ -1629,6 +1630,26 @@ int native_foreground(const std::vector<std::string>& args) {
     }
 }
 
+// The Index status report, printed for the component (which carries no SQLite of its own).
+int native_catalog_status(const std::vector<std::string>& args) {
+    try {
+        if (args.size() != 4 || args[2] != "--cache") throw std::runtime_error("usage");
+        const auto& cache = args[3];
+        const auto path = fs::path(std::u8string(cache.begin(), cache.end()));
+        if (!path.is_absolute() || !fs::is_regular_file(path)) throw std::runtime_error("catalog");
+        const auto lines = doujin::catalog_status(cache);
+        if (!lines) throw std::runtime_error("status");
+        for (const auto& line : *lines) {
+            if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() || std::fputc('\n', stdout) == EOF)
+                throw std::runtime_error("output");
+        }
+        return std::fflush(stdout) == 0 ? 0 : 2;
+    } catch (const std::exception&) {
+        std::fputs("Catalog status unavailable.\n", stderr);
+        return 2;
+    }
+}
+
 int native_explicit_archive(const std::vector<std::string>& args) {
     try {
         doujin::explicit_job::Options options;
@@ -1714,6 +1735,8 @@ int worker_main(const std::vector<std::string>& args) {
     }
     if (args.size() >= 2 && args[1] == "--foreground-search")
         return native_foreground(args);
+    if (args.size() >= 2 && args[1] == "--catalog-status")
+        return native_catalog_status(args);
     if (args.size() >= 2 && args[1] == "--explicit-archive")
         return native_explicit_archive(args);
     if (args.size() >= 2 && args[1] == "--idle-backfill") {
