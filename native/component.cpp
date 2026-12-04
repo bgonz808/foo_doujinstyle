@@ -1465,9 +1465,9 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
 // exact-range cursor (a far seek is one small request). Limits follow the member's storage.
 class BudgetedMemberFile : public file_readonly {
 public:
-    BudgetedMemberFile(std::shared_ptr<RangeObject> resource, doujin::ZipMember entry,
+    BudgetedMemberFile(std::shared_ptr<RangeObject> resource, const doujin::ZipMember& entry,
                        std::shared_ptr<DeflatedMember> member, bool seekable) :
-        resource_(std::move(resource)), entry_(std::move(entry)), member_(std::move(member)),
+        resource_(std::move(resource)), entry_(entry), member_(std::move(member)),
         seekable_(seekable), budget_(doujin::startup_limits(storage())) {}
 
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {

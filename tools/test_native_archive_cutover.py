@@ -16,7 +16,7 @@ class NativeArchiveCutover(unittest.TestCase):
         publisher = (ROOT / "native/publish_references.cpp").read_text(encoding="utf-8")
         self.assertIn('args[1] == "--explicit-archive"', publisher)
         self.assertIn("doujin::explicit_job::download(options, submit, read_listing, emit)", publisher)
-        self.assertIn("doujin::explicit_job::repair(options, submit, read_listing, emit)", publisher)
+        self.assertIn("doujin::explicit_job::repair(options, submit, read_listing, emit,", publisher)
 
     def test_python_code_is_pruned_from_real_zipapp(self):
         members, report = worker_sources(ROOT)
