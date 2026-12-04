@@ -27,12 +27,19 @@ int main() {
     }
     assert(b[tracks_title].top - b[catalog_path].bottom == 7);
 
-    // Nothing overlaps; the settings take about half the old page's height (old: 200 units).
+    // Catalog Number source order (moved from Advanced: it changes what the user sees): a title
+    // line, a tight break, then a full-width row, above the index-status row.
+    assert(b[order_title].top - b[tracks_hint].bottom == 7);
+    assert(b[order_edit].top - b[order_title].bottom == 2);
+    assert(b[order_edit].left == 7 && b[order_edit].right == 300 - 7);
+    assert(b[order_edit].bottom - b[order_edit].top == 14);
+    assert(b[index_status].top - b[order_edit].bottom == 7);
+    // Nothing overlaps; the settings take well under the old page's height (old: 200 units).
     for (int i = 0; i < slot_count; ++i)
         for (int j = i + 1; j < slot_count; ++j)
             assert(b[i].right <= b[j].left || b[j].right <= b[i].left ||
                    b[i].bottom <= b[j].top || b[j].bottom <= b[i].top);
-    assert(b[index_status].bottom <= 100);
+    assert(b[index_status].bottom <= 124);
     assert(b[bangumi].left > b[index_status].right && b[bangumi].top >= b[index_status].top &&
            b[bangumi].bottom <= b[index_status].bottom);
 
