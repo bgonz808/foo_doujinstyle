@@ -50,6 +50,12 @@ public:
         return next;
     }
 
+    // Releases every held session (shutdown).
+    void clear() {
+        active_.reset();
+        thinned_.clear();
+    }
+
     std::size_t held() const { return thinned_.size() + (active_ ? 1 : 0); }
 
 private:
