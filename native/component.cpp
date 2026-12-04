@@ -917,12 +917,13 @@ private:
         Clock::time_point first;
         std::size_t offset = 0;
         // Bytes that arrived before an interruption (Stop, a dropped connection) are kept for the
-        // next reader or the retry, which then fetches only the remainder.
+        // next reader or the retry, which then fetches only the remainder. (A copy, not a move:
+        // `bytes` stays valid on every path; this runs only when a request is interrupted.)
         const auto keep_received = [&] {
             if (!offset) return;
-            bytes.resize(offset);
+            const auto received = bytes.begin() + static_cast<std::ptrdiff_t>(offset);
             std::lock_guard lock(cache_mutex_);
-            spans_.insert(range.first, std::move(bytes));
+            spans_.insert(range.first, Bytes(bytes.begin(), received));
         };
         while (offset < bytes.size()) {
             if (abort.is_aborting()) {
