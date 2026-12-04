@@ -1131,9 +1131,12 @@ public:
                 const auto at = start_ + position_ - header;
                 const auto sequential = tracker_.sequential(at);
                 const auto klass = doujin::read_class(role_, sequential);
-                // A background reader of a member being played reads behind playback (+ a short lead).
-                if (role_ == doujin::ReaderRole::background)
-                    (void)resource_->follow().wait(at, at + count, [&] { abort.check(); });
+                // A background reader of a member being played reads behind playback (+ a short
+                // lead); once the playback it followed has left, its reads are cancelled.
+                if (role_ == doujin::ReaderRole::background &&
+                    resource_->follow().wait(at, at + count, [&] { abort.check(); }, follower_) ==
+                        doujin::PlaybackFollow::Decision::orphaned)
+                    cancel_orphan();
                 if (resource_->read_at(at, output + written, count, abort,
                                        static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential)),
                                        start_ + length_, stream_block_size, klass) != count)
@@ -1171,9 +1174,18 @@ private:
     doujin::SingleMemberZip envelope_;
     t_filesize position_ = 0;
     doujin::StoredReadTracker tracker_;
+    [[noreturn]] void cancel_orphan() {
+        if (!reported_)
+            console::print("DoujinStyle: background reader cancelled (the playback it followed moved on)");
+        reported_ = true;
+        throw exception_aborted();
+    }
+
     Overlay overlay_;
     doujin::ReaderRole role_;
     Observer observer_;
+    doujin::PlaybackFollow::Follower follower_;
+    bool reported_ = false;
     std::optional<FollowMembership> membership_;  // after resource_: leaves before it is released
 };
 
@@ -1409,8 +1421,14 @@ public:
         const auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
             : (coalescing_ && sequential_ ? doujin::ReadClass::streaming : doujin::ReadClass::interactive);
-        if (role_ == doujin::ReaderRole::background)
-            (void)member_->follow().wait(position_, position_ + bytes, [&] { abort.check(); });
+        if (role_ == doujin::ReaderRole::background &&
+            member_->follow().wait(position_, position_ + bytes, [&] { abort.check(); }, follower_) ==
+                doujin::PlaybackFollow::Decision::orphaned) {
+            if (!reported_)
+                console::print("DoujinStyle: background reader cancelled (the playback it followed moved on)");
+            reported_ = true;
+            throw exception_aborted();
+        }
         const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
         if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
@@ -1437,6 +1455,8 @@ private:
     std::atomic<bool> coalescing_{false};
     bool sequential_ = false;
     doujin::ReaderRole role_;
+    doujin::PlaybackFollow::Follower follower_;
+    bool reported_ = false;
     std::optional<FollowMembership> membership_;  // after member_: leaves before it is released
 };
 
