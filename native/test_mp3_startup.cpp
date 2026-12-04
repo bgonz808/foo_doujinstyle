@@ -56,4 +56,44 @@ int main() {
     assert(overcharge.compressed_available() == 0);
     assert(overcharge.rejected());
     assert(!overcharge.allow_seek(0));
+
+    // Startup policy for every audio format and every archive member (ZIP STORE, RAR stored,
+    // DEFLATE), chosen by how the member is stored, never by content kind. Stored: a far seek
+    // is one exact range, so seeks are free and only bytes read count. Compressed: reaching a
+    // position costs inflating everything before it, so the position ceiling stays.
+    using doujin::MemberStorage;
+    constexpr std::uint64_t far = 800ull * 1024 * 1024;
+    {
+        DecoderIoBudget stored(doujin::startup_limits(MemberStorage::stored));
+        assert(stored.allow_read(0, 64 * 1024));
+        assert(stored.allow_seek(far));  // ID3v1 / APE tag / tail moov
+        assert(stored.allow_read(far, 128));
+        assert(!stored.allow_read(4096, start));  // a whole-member scan
+        assert(stored.rejected());
+        DecoderIoBudget deflated(doujin::startup_limits(MemberStorage::compressed));
+        assert(!deflated.allow_seek(far));
+    }
+    // A member that costs no more than the allowance can never trip it: no wrapper needed.
+    assert(!doujin::startup_budget_needed(MemberStorage::stored, start));
+    assert(doujin::startup_budget_needed(MemberStorage::stored, start + 1));
+    assert(!doujin::startup_budget_needed(MemberStorage::compressed, compressed));
+    assert(doujin::startup_budget_needed(MemberStorage::compressed, compressed + 1));
+
+    // When the budget trips: a sequential stream, then (only if that trips too) the unbounded
+    // open every format had before, so bounding never turns a playable track into an error.
+    using doujin::StartupMode;
+    assert(doujin::next_startup_mode(StartupMode::bounded) == StartupMode::sequential);
+    assert(doujin::next_startup_mode(StartupMode::sequential) == StartupMode::unbounded);
+    assert(!doujin::next_startup_mode(StartupMode::unbounded));
+
+    // Decoder metadata after first audio runs under a fresh budget: a cheap tail read is
+    // allowed, a deep scan is refused (and the metadata query skipped).
+    DecoderIoBudget meta(doujin::startup_limits(MemberStorage::stored));
+    assert(meta.allow_read(0, start));
+    assert(!meta.allow_read(start, 1));
+    meta.finish();
+    meta.rearm(doujin::startup_limits(MemberStorage::stored));
+    assert(!meta.rejected());
+    assert(meta.allow_read(far, 128));
+    assert(!meta.allow_read(0, start));
 }
