@@ -76,6 +76,11 @@ int main() {
     PlaybackFollow follow;
     assert(follow.decide(100 * mib, 101 * mib) == Decision::unfollowed);  // nobody playing
     const auto track = follow.join(50 * mib, 450 * mib);                   // playback over a member
+    // Until playback has fetched something itself it has no frontier: a background reader of
+    // its member waits instead of fetching the opening bytes first (owner: "the seek bar wins
+    // against the actual playhead" at a track start).
+    assert(follow.decide(50 * mib, 50 * mib + 64 * kib) == Decision::wait);
+    assert(follow.decide(214 * mib, 214 * mib + 64 * kib) == Decision::wait);
     follow.played(track, 214 * mib, 214 * mib + 64 * kib);                 // CUE track start
     assert(follow.decide(214 * mib, 215 * mib) == Decision::allow);        // what playback has, plus lead
     assert(follow.decide(216 * mib, 216 * mib + 64 * kib) == Decision::allow);

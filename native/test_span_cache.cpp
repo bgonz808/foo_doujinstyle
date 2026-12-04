@@ -52,4 +52,35 @@ int main() {
     // Empty inserts are ignored.
     cache.insert(20000, {});
     assert(cache.size() == 2);
+
+    // Kept by value, not only recency (owner: hold enough that a start does not re-request
+    // what was already fetched). Run starts (a track start, a seek target) live in a small
+    // protected segment inside the same total budget, so streaming or a background scan
+    // cannot push them out before playback starts.
+    {
+        SpanCache valued(3, 3000, 600);
+        valued.insert(0, bytes_at(0, 500), SpanCache::Retention::start);
+        for (std::uint64_t at = 1000; at < 20000; at += 1000) valued.insert(at, bytes_at(at, 1000));
+        assert(valued.copy(100, out.data(), 10) == 10);   // the start survived the stream
+        assert(valued.bytes() <= 3000);                   // total budget unchanged
+        valued.insert(50000, bytes_at(50000, 400), SpanCache::Retention::start);
+        assert(valued.copy(100, out.data(), 10) == 0);    // protected segment is bounded too
+        assert(valued.copy(50000, out.data(), 10) == 10);
+        const auto start_trim = valued.trim(50400, 50000, 51000);
+        assert(start_trim.first == 50400);                // trimming sees protected spans
+    }
+    // Bytes playback has consumed (read to a span's end) leave before older unread bytes.
+    {
+        SpanCache consumed(3, 3000);
+        consumed.insert(0, bytes_at(0, 1000));
+        consumed.insert(1000, bytes_at(1000, 1000));
+        consumed.insert(2000, bytes_at(2000, 1000));
+        assert(consumed.copy(1500, out.data(), 500, true) == 500);  // reaches the span's end
+        consumed.insert(3000, bytes_at(3000, 1000));
+        assert(consumed.copy(1000, out.data(), 1) == 0);
+        assert(consumed.copy(0, out.data(), 1) == 1);
+        assert(consumed.copy(2000, out.data(), 100, true) == 100);  // partly read: stays
+        consumed.insert(4000, bytes_at(4000, 1000));
+        assert(consumed.copy(2100, out.data(), 1) == 1);
+    }
 }
