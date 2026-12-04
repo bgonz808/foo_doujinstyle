@@ -69,6 +69,15 @@ int main() {
         const auto start_trim = valued.trim(50400, 50000, 51000);
         assert(start_trim.first == 50400);                // trimming sees protected spans
     }
+    // Thinning (a session no longer in use) keeps only the run starts.
+    {
+        SpanCache thin(3, 3000, 600);
+        thin.insert(0, bytes_at(0, 500), SpanCache::Retention::start);
+        thin.insert(1000, bytes_at(1000, 1000));
+        thin.thin();
+        assert(thin.copy(100, out.data(), 1) == 1 && thin.copy(1000, out.data(), 1) == 0);
+        assert(thin.size() == 1 && thin.bytes() == 500);
+    }
     // Bytes playback has consumed (read to a span's end) leave before older unread bytes.
     {
         SpanCache consumed(3, 3000);
