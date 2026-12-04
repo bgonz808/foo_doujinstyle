@@ -1469,6 +1469,16 @@ private:
     }
 };
 
+// The archive's front cover saved at index time, read by the component's art provider for
+// archives without a directory (no network at playback).
+void write_archive_cover(const std::string& directory, std::int64_t release, const std::string& hex) {
+    if (directory.empty()) return;
+    const auto bytes = doujin::decode_hex(hex, 128 * 1024);
+    const auto filename = std::to_string(release) + "-archive.img";
+    (void)write_reference(fs::path(std::u8string(directory.begin(), directory.end())) /
+                              fs::path(std::u8string(filename.begin(), filename.end())), bytes);
+}
+
 int native_foreground(const std::vector<std::string>& args) {
     try {
         doujin::search_frontend::Options options;
@@ -1595,12 +1605,7 @@ int native_foreground(const std::vector<std::string>& args) {
             if (art) art->enqueue(id, std::move(url));
         };
         const auto write_archive_art = [&](std::int64_t id, const std::string& hex) {
-            if (options.artwork.empty()) return;
-            const auto bytes = doujin::decode_hex(hex, 128 * 1024);
-            const auto filename = std::to_string(id) + "-archive.img";
-            const auto path = fs::path(std::u8string(options.artwork.begin(), options.artwork.end())) /
-                fs::path(std::u8string(filename.begin(), filename.end()));
-            (void)write_reference(path, bytes);
+            write_archive_cover(options.artwork, id, hex);
         };
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,
@@ -1637,6 +1642,7 @@ int native_explicit_archive(const std::vector<std::string>& args) {
             if (key == "--cache") options.db = value;
             else if (key == "--output") options.output = value;
             else if (key == "--host-zlib") options.host_zlib = value;
+            else if (key == "--art-cache") options.artwork = value;
             else if (key == "--download-archive" || key == "--repair-release") {
                 if (have_action) throw std::runtime_error("Ambiguous native archive action");
                 have_action = true;
@@ -1653,7 +1659,9 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         doujin::explicit_job::check_options(options);
         const auto cache = fs::path(std::u8string(options.db.begin(), options.db.end()));
         const auto output = fs::path(std::u8string(options.output.begin(), options.output.end()));
-        if (!cache.is_absolute() || !output.is_absolute())
+        if (!cache.is_absolute() || !output.is_absolute() ||
+            (!options.artwork.empty() &&
+             !fs::path(std::u8string(options.artwork.begin(), options.artwork.end())).is_absolute()))
             throw std::runtime_error("Native archive paths must be absolute");
         fs::create_directories(cache.parent_path());
         const auto [canonical, root] = canonical_output_and_key(options.output);
@@ -1688,7 +1696,8 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         if (options.action == doujin::explicit_job::Action::download)
             doujin::explicit_job::download(options, submit, read_listing, emit);
         else
-            doujin::explicit_job::repair(options, submit, read_listing, emit);
+            doujin::explicit_job::repair(options, submit, read_listing, emit,
+                [&](std::int64_t id, const std::string& hex) { write_archive_cover(options.artwork, id, hex); });
         return 0;
     } catch (const std::exception&) {
         // Provider exception text can include MEGA keys or signed MediaFire
@@ -1742,9 +1751,7 @@ int worker_main(const std::vector<std::string>& args) {
                 [&](const Json& command, const std::function<void(const Json&)>& event) {
                     return worker.run(command, event);
                 }, emit, [&](const std::string& directory, std::int64_t release, const std::string& hex) {
-                    const auto binary = doujin::decode_hex(hex, 128 * 1024);
-                    (void)write_reference(fs::path(std::u8string(directory.begin(), directory.end())) /
-                            (std::to_string(release) + "-archive.img"), binary);
+                    write_archive_cover(directory, release, hex);
                 });
             return 0;
         } catch (const std::exception& error) {

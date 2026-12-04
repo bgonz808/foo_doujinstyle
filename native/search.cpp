@@ -1794,7 +1794,8 @@ private:
                 throw std::runtime_error("Set full paths in Preferences → Tools → DoujinStyle.");
             append(L"Rechecking archive headers for release " + id + L"…");
             auto arguments = L" --repair-release " + quote_command_arg(id) +
-                L" --output " + quote_command_arg(track_folder_.wstring());
+                L" --output " + quote_command_arg(track_folder_.wstring()) +
+                L" --art-cache " + quote_command_arg((profile_directory() / L"Artwork").wstring());
             launch_worker(cache, arguments, false);
             repairing_release_ = id;
         }
