@@ -18,6 +18,7 @@
 #include "checkpoint_index.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
+#include "span_cache.hpp"
 #include "art_sources.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
@@ -702,8 +703,7 @@ public:
                 throw exception_io_data("Archive host returned a mismatched member range");
             if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
                 throw exception_io_data("MediaFire archive no longer matches the recent download link");
-            span_bytes_ += bytes.size();
-            spans_.push_front({head.first, std::move(bytes)});
+            spans_.insert(head.first, std::move(bytes));
             return;
         }
         auto [head, bytes] = fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
@@ -809,42 +809,41 @@ private:
         // The archive tail is immutable after opening and survives audio cache eviction.
         if (const auto count = copy(tail_)) return count;
         std::lock_guard lock(cache_mutex_);
-        for (auto span = spans_.begin(); span != spans_.end(); ++span) {
-            if (const auto count = copy(*span)) {
-                spans_.splice(spans_.begin(), spans_, span);
-                return count;
-            }
-        }
-        return 0;
+        return spans_.copy(at, out, wanted);
     }
 
     std::size_t fetch_and_copy(std::uint64_t at, std::uint64_t limit, std::size_t read_ahead, std::size_t exact_range_limit,
                                unsigned char* out, std::size_t wanted, abort_callback& abort) {
-        auto start = at;
-        // Audio cursors pass zero to fetch only the outstanding decoder/host request.
-        if (read_ahead) {
-            const auto aligned = at / block_size * block_size;
-            if (at - aligned < read_ahead) start = aligned;
-        }
-        const auto window = read_ahead ? read_ahead : std::min(wanted, exact_range_limit);
-        auto end = start + std::min<std::uint64_t>(limit - start, window) - 1;
-        if (at < tail_.first) end = std::min(end, tail_.first - 1);
-        {
-            std::lock_guard lock(cache_mutex_);
-            for (const auto& cached : spans_) {
-                const auto after = cached.first + cached.data.size();
-                if (after <= at) start = std::max(start, after);
-                if (cached.first > at) end = std::min(end, cached.first - 1);
-            }
-        }
         // Healing: transient failures (timeouts, resets, 429/5xx, truncated bodies) get bounded,
-        // abortable retries; changed, forbidden or missing archives stay fatal.
-        std::pair<doujin::ContentRange, Bytes> fetched;
+        // abortable retries; changed, forbidden or missing archives stay fatal. Bytes an
+        // interrupted attempt received are kept, so a retry serves them and fetches the rest.
         for (unsigned attempt = 1;; ++attempt) {
+            if (attempt > 1)
+                if (const auto count = copy_cached(at, out, wanted)) return count;
+            auto start = at;
+            // Audio cursors pass zero to fetch only the outstanding decoder/host request.
+            if (read_ahead) {
+                const auto aligned = at / block_size * block_size;
+                if (at - aligned < read_ahead) start = aligned;
+            }
+            const auto window = read_ahead ? read_ahead : std::min(wanted, exact_range_limit);
+            auto end = start + std::min<std::uint64_t>(limit - start, window) - 1;
+            if (at < tail_.first) end = std::min(end, tail_.first - 1);
+            {
+                std::lock_guard lock(cache_mutex_);
+                std::tie(start, end) = spans_.trim(at, start, end);
+            }
             g_range_transient = false;
             try {
-                fetched = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
-                break;
+                auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
+                if (range.first != start || range.last != end)
+                    throw exception_io_data("Archive host returned a mismatched byte range");
+                const auto offset = static_cast<std::size_t>(at - start);
+                const auto count = std::min(bytes.size() - offset, wanted);
+                std::memcpy(out, bytes.data() + offset, count);
+                std::lock_guard lock(cache_mutex_);
+                spans_.insert(start, std::move(bytes));
+                return count;
             } catch (const exception_aborted&) {
                 throw;
             } catch (const exception_io_data& error) {
@@ -858,20 +857,6 @@ private:
                 }
             }
         }
-        auto& [range, bytes] = fetched;
-        if (range.first != start || range.last != end)
-            throw exception_io_data("Archive host returned a mismatched byte range");
-        const auto offset = static_cast<std::size_t>(at - start);
-        const auto count = std::min(bytes.size() - offset, wanted);
-        std::memcpy(out, bytes.data() + offset, count);
-        std::lock_guard lock(cache_mutex_);
-        spans_.push_front({start, std::move(bytes)});
-        span_bytes_ += spans_.front().data.size();
-        while (spans_.size() > 16 || span_bytes_ > 16 * stream_block_size) {
-            span_bytes_ -= spans_.back().data.size();
-            spans_.pop_back();
-        }
-        return count;
     }
 
     std::pair<doujin::ContentRange, Bytes> fetch(const std::string& header, abort_callback& abort,
@@ -929,12 +914,24 @@ private:
         Bytes bytes(static_cast<std::size_t>(length));
         Clock::time_point first;
         std::size_t offset = 0;
+        // Bytes that arrived before an interruption (Stop, a dropped connection) are kept for the
+        // next reader or the retry, which then fetches only the remainder.
+        const auto keep_received = [&] {
+            if (!offset) return;
+            bytes.resize(offset);
+            std::lock_guard lock(cache_mutex_);
+            spans_.insert(range.first, std::move(bytes));
+        };
         while (offset < bytes.size()) {
-            abort.check();
+            if (abort.is_aborting()) {
+                keep_received();
+                abort.check();
+            }
             DWORD count = 0;
             const auto wanted = static_cast<DWORD>(std::min(bytes.size() - offset, block_size));
             if (!response.read(bytes.data() + offset, wanted, &count)) {
                 const auto error = GetLastError();
+                keep_received();
                 abort.check();
                 console::print((response.trace_label + " | body read failed after " +
                                 elapsed_text(response.headers_at) + " and " +
@@ -943,6 +940,7 @@ private:
             }
             if (!count) {
                 g_range_transient = true;  // connection dropped mid-body
+                keep_received();
                 throw exception_io_data("Archive range body is shorter than Content-Range");
             }
             if (offset == 0 && response.trace) first = Clock::now();
@@ -992,8 +990,7 @@ private:
     doujin::ZipMemberCache members_;
     std::mutex cache_mutex_;
     Span tail_{};
-    std::list<Span> spans_;
-    std::size_t span_bytes_ = 0;
+    doujin::SpanCache spans_{16, 16 * stream_block_size};  // shared by every reader of this archive
 };
 
 using OpeningWindow = std::optional<std::pair<std::uint64_t, std::size_t>>;
