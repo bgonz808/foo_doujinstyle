@@ -215,6 +215,29 @@ int main() {
         for (const auto& p : late) if (p.sample <= early.back().sample) late_overlap.push_back(p);
         assert(!early_overlap.empty() && early_overlap == late_overlap);
 
+        // Per-track average bitrate (owner: every CUE track shows the whole image's 906 kbps; show
+        // the image average first, then each track's own once its start and end are resolved).
+        // Bytes from the frame holding the first sample to the frame holding the end (or the end of
+        // the audio for the last track), over the track's samples, rounded to whole kbps.
+        {
+            const auto point = [&](std::uint32_t frame) {
+                return SeekPoint{std::uint64_t{frame} * 4096, image.frame_offsets[frame] - metadata->audio_offset, 4096};
+            };
+            const std::vector<SeekPoint> map{point(10), point(20), point(690)};
+            const std::uint64_t start = 10ull * 4096 + 17, end = 20ull * 4096 + 5;
+            const auto expect = [&](std::uint64_t bytes, std::uint64_t samples) {
+                return static_cast<std::uint32_t>((bytes * 8 * 44100 + samples * 500) / (samples * 1000));
+            };
+            const auto inner = track_bitrate_kbps(map, *metadata, image.bytes.size(), start, end);
+            assert(inner && *inner == expect(image.frame_offsets[20] - image.frame_offsets[10], end - start));
+            const std::uint64_t last = 690ull * 4096 + 100;
+            const auto tail = track_bitrate_kbps(map, *metadata, image.bytes.size(), last, std::nullopt);
+            assert(tail && *tail == expect(image.bytes.size() - image.frame_offsets[690], 700ull * 4096 - last));
+            assert(!track_bitrate_kbps(map, *metadata, image.bytes.size(), start, 30ull * 4096));  // end unresolved
+            assert(!track_bitrate_kbps(map, *metadata, image.bytes.size(), 15ull * 4096, end));    // start unresolved
+            assert(!track_bitrate_kbps({}, *metadata, image.bytes.size(), start, end));
+        }
+
         PassiveLearner jumpy(*metadata, spacing, {});
         jumpy.observe(image.frame_offsets[50], std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[50], 100));
         jumpy.observe(image.frame_offsets[400] + 50, std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[400] + 50, 100));
