@@ -1645,7 +1645,8 @@ private:
 RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMember& entry,
                                       const std::string& identity, const doujin::TrackFrames& frames,
                                       abort_callback& abort, doujin::ReadClass klass,
-                                      std::shared_ptr<SeekLearning>* learning) {
+                                      std::shared_ptr<SeekLearning>* learning,
+                                      std::optional<std::uint32_t>* track_kbps = nullptr) {
     try {
         const auto end = entry.offset + entry.size;
         std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
@@ -1683,6 +1684,13 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                 known = doujin::flac::merge_points(known, std::span(&*point, 1), capacity);
                 save_seek_map(file, *meta, known);
             }
+        }
+        if (track_kbps) {
+            // This track's own average once both of its ends are in the map (else the image's stays).
+            std::optional<std::uint64_t> end_sample;
+            if (frames.end) end_sample = *frames.end * meta->sample_rate / 75;
+            *track_kbps = doujin::flac::track_bitrate_kbps(known, *meta, entry.size,
+                                                           frames.start * meta->sample_rate / 75, end_sample);
         }
         if (known.empty()) return {};
         auto overlay = doujin::flac::seektable_overlay(*meta->padding, known);
@@ -2577,6 +2585,7 @@ public:
         playback_member_.reset();
         budgeted_source_.reset();
         seek_learning_.reset();
+        track_kbps_.reset();
         budgeted_member_.reset();
         archive_resource_.reset();
         first_audio_ = true;
@@ -2643,7 +2652,8 @@ public:
                         auto overlay = cue_seek_overlay(*resource, *entry, descriptor_.url + "\n" +
                             std::to_string(entry->offset) + ":" + std::to_string(entry->size) + ":" +
                             std::to_string(entry->crc), *descriptor_.track_frames, abort,
-                            doujin::read_class(reader_role(), 0), playback_ ? &seek_learning_ : nullptr);
+                            doujin::read_class(reader_role(), 0), playback_ ? &seek_learning_ : nullptr,
+                            &track_kbps_);
                         RangeCursor::Observer observer;
                         if (seek_learning_)
                             observer = [learning = seek_learning_](std::uint64_t at, std::span<const std::uint8_t> bytes) {
@@ -2983,6 +2993,8 @@ private:
             for (t_size field = 0; field < actual.info_get_count(); ++field)
                 combined.info_set(actual.info_enum_name(field), actual.info_enum_value(field));
             if (actual.get_length() > 0 && !descriptor_.track_frames) combined.set_length(actual.get_length());
+            // CUE tracks: the decoder reports the whole image's average; use the track's own once known.
+            if (descriptor_.track_frames && track_kbps_) combined.info_set_bitrate(*track_kbps_);
             auto replaygain = combined.get_replaygain();
             replaygain.overwrite(actual.get_replaygain());
             combined.set_replaygain(replaygain);
@@ -3058,6 +3070,7 @@ private:
     bool first_audio_ = true, metadata_pending_ = false, playback_ = false;
     doujin::track_range::Window range_{std::nullopt};  // CUE track window (whole member when absent)
     std::shared_ptr<SeekLearning> seek_learning_;  // saved into the image's seek map when released
+    std::optional<std::uint32_t> track_kbps_;      // CUE track's own average bitrate, when resolved
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
     // compete with playback for the archive's one transport.
     doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::background; }
