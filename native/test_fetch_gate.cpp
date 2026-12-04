@@ -92,7 +92,10 @@ int main() {
     using doujin::PlaybackFollow;
     using Decision = PlaybackFollow::Decision;
     constexpr std::uint64_t mib = 1024 * kib;
-    static_assert(PlaybackFollow::lead == 2 * mib);
+    // Lead: half the 16 MiB session cache. Owner console on 0.2.0-dev.464: Minibar aborted its
+    // scans ("Scanning too slow, aborting...") when paced to the playhead with a 2 MiB lead.
+    constexpr std::uint64_t L = PlaybackFollow::lead;
+    static_assert(L == 8 * mib);
     PlaybackFollow follow;
     assert(follow.decide(100 * mib, 101 * mib) == Decision::unfollowed);  // nobody playing
     const auto track = follow.join(50 * mib, 450 * mib);                   // playback over a member
@@ -101,28 +104,30 @@ int main() {
     // against the actual playhead" at a track start).
     assert(follow.decide(50 * mib, 50 * mib + 64 * kib) == Decision::wait);
     assert(follow.decide(214 * mib, 214 * mib + 64 * kib) == Decision::wait);
-    follow.played(track, 214 * mib, 214 * mib + 64 * kib);                 // CUE track start
-    assert(follow.decide(214 * mib, 215 * mib) == Decision::allow);        // what playback has, plus lead
-    assert(follow.decide(216 * mib, 216 * mib + 64 * kib) == Decision::allow);
-    assert(follow.decide(217 * mib, 218 * mib) == Decision::wait);         // beyond the lead: wait
-    assert(follow.decide(60 * mib, 61 * mib) == Decision::unfollowed);     // before this run
-    assert(follow.decide(500 * mib, 501 * mib) == Decision::unfollowed);   // another member
-    follow.played(track, 214 * mib + 64 * kib, 216 * mib);                 // playback streams on
-    assert(follow.decide(217 * mib, 218 * mib) == Decision::allow);
-    follow.played(track, 300 * mib, 300 * mib + 64 * kib);                 // seek: a new run
-    assert(follow.decide(217 * mib, 218 * mib) == Decision::unfollowed);
-    assert(follow.decide(301 * mib, 302 * mib) == Decision::allow);
-    assert(follow.decide(303 * mib, 304 * mib) == Decision::wait);
+    const std::uint64_t s = 214 * mib;
+    follow.played(track, s, s + 64 * kib);                                  // CUE track start
+    assert(follow.decide(s, s + mib) == Decision::allow);                   // what playback has, plus lead
+    assert(follow.decide(s + L, s + L + 64 * kib) == Decision::allow);
+    assert(follow.decide(s + L + mib, s + L + 2 * mib) == Decision::wait);  // beyond the lead: wait
+    assert(follow.decide(60 * mib, 61 * mib) == Decision::unfollowed);      // before this run
+    assert(follow.decide(500 * mib, 501 * mib) == Decision::unfollowed);    // another member
+    follow.played(track, s + 64 * kib, s + 2 * mib);                        // playback streams on
+    assert(follow.decide(s + L + mib, s + L + 2 * mib) == Decision::allow);
+    const std::uint64_t t = 300 * mib;
+    follow.played(track, t, t + 64 * kib);                                  // seek: a new run
+    assert(follow.decide(s + L + mib, s + L + 2 * mib) == Decision::unfollowed);
+    assert(follow.decide(t + mib, t + 2 * mib) == Decision::allow);
+    assert(follow.decide(t + L + mib, t + L + 2 * mib) == Decision::wait);
     // A waiting reader resumes when playback advances, and is released when playback leaves.
     int checks = 0;
-    assert(follow.wait(303 * mib, 304 * mib, [&] {
-        if (++checks == 2) follow.played(track, 300 * mib + 64 * kib, 302 * mib);
+    assert(follow.wait(t + L + mib, t + L + 2 * mib, [&] {
+        if (++checks == 2) follow.played(track, t + 64 * kib, t + 2 * mib);
     }) == Decision::allow);
     checks = 0;
     assert(follow.wait(400 * mib, 401 * mib, [&] {
         if (++checks == 2) follow.leave(track);
     }) == Decision::unfollowed);
-    assert(follow.decide(301 * mib, 302 * mib) == Decision::unfollowed);
+    assert(follow.decide(t + mib, t + 2 * mib) == Decision::unfollowed);
     // Two playback readers (gapless preload): following either is enough.
     const auto a = follow.join(0, 100 * mib);
     const auto b = follow.join(100 * mib, 200 * mib);
@@ -130,6 +135,12 @@ int main() {
     follow.played(b, 100 * mib, 100 * mib + 64 * kib);
     assert(follow.decide(12 * mib, 13 * mib) == Decision::allow);
     assert(follow.decide(150 * mib, 151 * mib) == Decision::wait);
+    // A follower's read inside the lead fetches bytes playback will consume: it gets playback's
+    // streaming class (not held after a start, so a seekbar scan keeps pace at network speed);
+    // a waiting, unfollowed or orphaned one stays background.
+    assert(doujin::follower_class(Decision::allow) == ReadClass::streaming);
+    assert(doujin::follower_class(Decision::wait) == ReadClass::background);
+    assert(doujin::follower_class(Decision::unfollowed) == ReadClass::background);
     // An abort while waiting propagates.
     bool threw = false;
     try {
