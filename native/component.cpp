@@ -705,7 +705,7 @@ public:
                 throw exception_io_data("Archive host returned a mismatched member range");
             if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
                 throw exception_io_data("MediaFire archive no longer matches the recent download link");
-            spans_.insert(head.first, std::move(bytes));
+            spans_.insert(head.first, std::move(bytes), doujin::SpanCache::Retention::start);
             return;
         }
         auto [head, bytes] = fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
@@ -779,7 +779,8 @@ public:
         std::size_t written = 0;
         while (written < wanted) {
             abort.check();
-            auto count = copy_cached(at, dst + written, wanted - written);
+            const bool consumed = klass == doujin::ReadClass::streaming;
+            auto count = copy_cached(at, dst + written, wanted - written, consumed);
             if (!count) {
                 // Fetches share one transport and validator, but a cache hit only needs the cache mutex.
                 // Who fetches next is decided by reader class (playback start/seek first, background last).
@@ -789,9 +790,9 @@ public:
                     console::print(("DoujinStyle: archive range waited " + elapsed_text(queued, now) +
                                     " for byte " + std::to_string(at) + " (" + doujin::read_class_name(klass) + ")").c_str());
                 abort.check();
-                count = copy_cached(at, dst + written, wanted - written);
+                count = copy_cached(at, dst + written, wanted - written, consumed);
                 if (!count) count = fetch_and_copy(at, limit, read_ahead, exact_range_limit,
-                                                  dst + written, wanted - written, abort);
+                                                  dst + written, wanted - written, abort, klass);
             }
             written += count;
             at += count;
@@ -800,7 +801,7 @@ public:
     }
 
 private:
-    std::size_t copy_cached(std::uint64_t at, unsigned char* out, std::size_t wanted) {
+    std::size_t copy_cached(std::uint64_t at, unsigned char* out, std::size_t wanted, bool consumed = false) {
         const auto copy = [&](const Span& span) -> std::size_t {
             if (at < span.first || at - span.first >= span.data.size()) return 0;
             const auto offset = static_cast<std::size_t>(at - span.first);
@@ -811,11 +812,12 @@ private:
         // The archive tail is immutable after opening and survives audio cache eviction.
         if (const auto count = copy(tail_)) return count;
         std::lock_guard lock(cache_mutex_);
-        return spans_.copy(at, out, wanted);
+        return spans_.copy(at, out, wanted, consumed);
     }
 
     std::size_t fetch_and_copy(std::uint64_t at, std::uint64_t limit, std::size_t read_ahead, std::size_t exact_range_limit,
-                               unsigned char* out, std::size_t wanted, abort_callback& abort) {
+                               unsigned char* out, std::size_t wanted, abort_callback& abort,
+                               doujin::ReadClass klass = doujin::ReadClass::metadata) {
         // Healing: transient failures (timeouts, resets, 429/5xx, truncated bodies) get bounded,
         // abortable retries; changed, forbidden or missing archives stay fatal. Bytes an
         // interrupted attempt received are kept, so a retry serves them and fetches the rest.
@@ -844,7 +846,9 @@ private:
                 const auto count = std::min(bytes.size() - offset, wanted);
                 std::memcpy(out, bytes.data() + offset, count);
                 std::lock_guard lock(cache_mutex_);
-                spans_.insert(start, std::move(bytes));
+                spans_.insert(start, std::move(bytes), klass == doujin::ReadClass::interactive
+                                                           ? doujin::SpanCache::Retention::start
+                                                           : doujin::SpanCache::Retention::normal);
                 return count;
             } catch (const exception_aborted&) {
                 throw;
@@ -993,7 +997,8 @@ private:
     doujin::ZipMemberCache members_;
     std::mutex cache_mutex_;
     Span tail_{};
-    doujin::SpanCache spans_{16, 16 * stream_block_size};  // shared by every reader of this archive
+    // Shared by every reader of this archive: 16 MiB total, 1 MiB of it kept for run starts.
+    doujin::SpanCache spans_{16, 16 * stream_block_size, 1024 * 1024};
 };
 
 using OpeningWindow = std::optional<std::pair<std::uint64_t, std::size_t>>;
