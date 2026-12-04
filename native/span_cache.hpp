@@ -79,6 +79,12 @@ public:
         }
     }
 
+    // A session no longer in use keeps only its run starts.
+    void thin() {
+        spans_.clear();
+        bytes_ = 0;
+    }
+
     std::size_t size() const { return spans_.size() + starts_.size(); }
     std::size_t bytes() const { return bytes_ + start_bytes_; }
 
