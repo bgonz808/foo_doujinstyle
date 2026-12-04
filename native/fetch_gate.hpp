@@ -25,6 +25,9 @@ enum class ReaderRole : std::uint8_t { playback, metadata, background };
 // each gap would delay every link of it.
 inline constexpr std::chrono::milliseconds startup_quiet{1000};
 
+// One read at a playback start or seek, instead of several exact decoder-sized ones.
+inline constexpr std::uint64_t start_window = 256 * 1024;
+
 // Largest request a background reader (waveform/analysis decoders, scanners) may make.
 inline constexpr std::uint64_t background_window = 256 * 1024;
 
@@ -49,8 +52,18 @@ inline std::uint64_t class_read_ahead(ReadClass klass, std::uint64_t sequential_
     switch (klass) {
     case ReadClass::streaming: return stored_read_ahead(sequential_bytes);
     case ReadClass::background: return std::min(stored_read_ahead(sequential_bytes), background_window);
-    default: return 0;  // starts, seeks and metadata request exactly what they need
+    case ReadClass::interactive: return start_window;
+    default: return 0;  // metadata requests exactly what it needs
     }
+}
+
+// Where a windowed fetch begins. A start/seek read begins exactly at the start position (aligning
+// down would spend the window on bytes before the track); streaming and background windows
+// align down to the cache block while that stays within the window; exact reads never move.
+inline std::uint64_t fetch_start(std::uint64_t at, std::uint64_t read_ahead, ReadClass klass, std::uint64_t block) {
+    if (!read_ahead || klass == ReadClass::interactive || !block) return at;
+    const auto aligned = at / block * block;
+    return at - aligned < read_ahead ? aligned : at;
 }
 
 class FetchGate {

@@ -26,7 +26,7 @@ inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
 inline std::optional<std::pair<std::uint64_t, std::uint64_t>> member_opening_window(std::uint64_t offset,
                                                                                     std::uint64_t packed) {
     if (packed == 0) return std::nullopt;
-    return std::pair{offset, std::min<std::uint64_t>(packed, 64 * 1024)};
+    return std::pair{offset, std::min<std::uint64_t>(packed, 128 * 1024)};
 }
 
 // Contiguity tracker for one cursor: any non-contiguous read (seek, bisection probe) restarts it.
