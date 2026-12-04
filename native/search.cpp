@@ -6,6 +6,7 @@
 #include "thread_name.hpp"
 #include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
+#include "prefs_layout.hpp"
 #include "descriptor.hpp"
 #include "host_zlib.hpp"
 #include "result_projection.hpp"
@@ -52,6 +53,7 @@ constexpr int id_bangumi = 135;
 constexpr int id_grid = 136, id_month = 137, id_all_time = 138, id_forward = 139;
 constexpr int id_sort = 140, id_tag_filter = 141, id_format_filter = 142, id_ready_filter = 143;
 constexpr int id_sort_label = 144, id_tag_clear = 145, id_format_clear = 146;
+constexpr int id_pref_catalog_title = 147, id_pref_tracks_title = 148, id_pref_tracks_hint = 149;
 constexpr std::array layer_labels{L"Browse pages", L"Release details", L"Download links",
                                   L"ZIP directories", L"Track metadata", L"Covers"};
 // These indices are persisted as a bitmask. The worker deepens the catalog before browsing.
@@ -257,7 +259,8 @@ public:
     explicit StoragePreferences(preferences_page_callback::ptr callback) : callback_(std::move(callback)) {}
 
     void open(HWND parent) {
-        const DialogTemplate spec{{WS_CHILD | DS_CONTROL | DS_SETFONT, WS_EX_CONTROLPARENT, 0, 0, 0, 300, 208}};
+        const DialogTemplate spec{{WS_CHILD | DS_CONTROL | DS_SETFONT, WS_EX_CONTROLPARENT, 0, 0, 0,
+                                   nominal_width, nominal_height}};
         HWND window = CreateDialogIndirectParamW(core_api::get_my_instance(), &spec.dialog, parent,
                                                  dispatch, reinterpret_cast<LPARAM>(this));
         if (!window || failed_) {
@@ -322,6 +325,10 @@ private:
                     self->callback_->on_state_changed();
                 if (id == id_bangumi && HIWORD(wp) == BN_CLICKED) self->callback_->on_state_changed();
             }
+            if (msg == WM_DESTROY && self->folder_icon_) {
+                DestroyIcon(self->folder_icon_);
+                self->folder_icon_ = nullptr;
+            }
             if (msg == WM_NCDESTROY) self->window_ = nullptr;
         } catch (const std::exception&) {
             if (msg == WM_INITDIALOG) self->failed_ = true;
@@ -330,46 +337,87 @@ private:
         return FALSE;
     }
 
+    // Every control and the layout slot that places it (prefs_layout.hpp), for creation and resizing.
+    struct Placed {
+        doujin::prefs_layout::Slot slot;
+        int id;
+    };
+    static constexpr std::array placed{
+        Placed{doujin::prefs_layout::catalog_title, id_pref_catalog_title},
+        Placed{doujin::prefs_layout::catalog_path, id_cache},
+        Placed{doujin::prefs_layout::catalog_browse, id_cache_browse},
+        Placed{doujin::prefs_layout::catalog_open, id_catalog_folder},
+        Placed{doujin::prefs_layout::tracks_title, id_pref_tracks_title},
+        Placed{doujin::prefs_layout::tracks_path, id_output},
+        Placed{doujin::prefs_layout::tracks_browse, id_tracks_browse},
+        Placed{doujin::prefs_layout::tracks_open, id_tracks_folder},
+        Placed{doujin::prefs_layout::tracks_hint, id_pref_tracks_hint},
+        Placed{doujin::prefs_layout::index_status, id_pref_status},
+        Placed{doujin::prefs_layout::bangumi, id_bangumi},
+    };
+
     void init() {
         const auto catalog = configured_path(cache_path, default_catalog), tracks = configured_path(export_path, default_output);
-        const auto add = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id, RECT position, DWORD ex = 0) {
-            const auto child = make_control(window_, type, label, style, id, position, ex);
+        const auto boxes = doujin::prefs_layout::place(nominal_width, nominal_height);
+        const auto add = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id, doujin::prefs_layout::Slot slot,
+                             DWORD ex = 0) {
+            const auto& box = boxes[slot];
+            const auto child = make_control(window_, type, label, style, id, {box.left, box.top, box.right, box.bottom}, ex);
             SendMessageW(child, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), TRUE);
+            return child;
         };
-        add(L"STATIC", L"SQLite &catalog", 0, -1, {8, 8, 290, 20});
-        add(L"EDIT", catalog.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, {8, 22, 234, 39}, WS_EX_CLIENTEDGE);
-        add(L"BUTTON", L"&Browse…", WS_TABSTOP, id_cache_browse, {240, 24, 292, 38});
-        add(L"BUTTON", L"Open catalog folder", WS_TABSTOP, id_catalog_folder, {8, 43, 95, 57});
-        add(L"STATIC", L"Published &tracks", 0, -1, {8, 67, 210, 79});
-        add(L"EDIT", tracks.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, {8, 81, 234, 98}, WS_EX_CLIENTEDGE);
-        add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, {240, 83, 292, 97});
-        add(L"BUTTON", L"Open tracks folder", WS_TABSTOP, id_tracks_folder, {8, 102, 95, 116});
-        add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, -1, {8, 126, 228, 140});
-        add(L"STATIC", L"Index coverage and idle backfill", 0, -1, {8, 145, 228, 157});
-        add(L"BUTTON", L"&Index status…", WS_TABSTOP, id_pref_status, {8, 160, 95, 174});
-        add(L"BUTTON", L"Look up release metadata in Bangumi", WS_TABSTOP | BS_AUTOCHECKBOX,
-            id_bangumi, {8, 184, 263, 200});
+        using namespace doujin::prefs_layout;
+        add(L"STATIC", L"SQLite &catalog", 0, id_pref_catalog_title, catalog_title);
+        add(L"EDIT", catalog.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
+        add(L"BUTTON", L"&Browse…", WS_TABSTOP, id_cache_browse, catalog_browse);
+        // The folder buttons show the shell's folder icon; their text stays their accessible name.
+        const auto catalog_folder = add(L"BUTTON", L"Open catalog folder", WS_TABSTOP | BS_ICON, id_catalog_folder, catalog_open);
+        add(L"STATIC", L"Published &tracks", 0, id_pref_tracks_title, tracks_title);
+        add(L"EDIT", tracks.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
+        add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, tracks_browse);
+        const auto tracks_folder = add(L"BUTTON", L"Open tracks folder", WS_TABSTOP | BS_ICON, id_tracks_folder, tracks_open);
+        add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, id_pref_tracks_hint, tracks_hint);
+        const auto status = add(L"BUTTON", L"&Index status…", WS_TABSTOP, id_pref_status, index_status);
+        add(L"BUTTON", L"Look up release metadata in Bangumi", WS_TABSTOP | BS_AUTOCHECKBOX, id_bangumi, bangumi);
         CheckDlgButton(window_, id_bangumi, join_bangumi.get() ? BST_CHECKED : BST_UNCHECKED);
+        SHSTOCKICONINFO folder{sizeof folder};
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &folder))) {
+            folder_icon_ = folder.hIcon;
+            SendMessageW(catalog_folder, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(folder_icon_));
+            SendMessageW(tracks_folder, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(folder_icon_));
+        }
+        tips_ = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window_, nullptr,
+                                core_api::get_my_instance(), nullptr);
+        const auto tip = [&](HWND control, const wchar_t* text) {
+            if (!tips_) return;
+            TTTOOLINFOW info{sizeof info};
+            info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            info.hwnd = window_;
+            info.uId = reinterpret_cast<UINT_PTR>(control);
+            info.lpszText = const_cast<wchar_t*>(text);
+            SendMessageW(tips_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+        };
+        tip(catalog_folder, L"Open catalog folder");
+        tip(tracks_folder, L"Open tracks folder");
+        tip(status, L"Index coverage and idle backfill");
         hooks_.AddDialogWithControls(window_);
         ready_ = true;
         layout();
     }
 
     void layout() {
-        RECT client{}, nominal{0, 0, 300, 160};
-        if (!GetClientRect(window_, &client) || !MapDialogRect(window_, &nominal)) return;
-        const LONG delta = client.right - nominal.right;
-        const auto fit = [&](int id, RECT bounds, bool move) {
+        RECT client{}, units{0, 0, 4, 8};
+        if (!GetClientRect(window_, &client) || !MapDialogRect(window_, &units) || !units.right || !units.bottom) return;
+        const auto boxes = doujin::prefs_layout::place(static_cast<int>(client.right * 4 / units.right),
+                                                       static_cast<int>(client.bottom * 8 / units.bottom));
+        for (const auto& [slot, id] : placed) {
+            const auto& box = boxes[slot];
+            RECT bounds{box.left, box.top, box.right, box.bottom};
             MapDialogRect(window_, &bounds);
-            if (move) bounds.left += delta;
-            bounds.right += delta;
             MoveWindow(GetDlgItem(window_, id), bounds.left, bounds.top,
                        std::max<LONG>(0, bounds.right - bounds.left), bounds.bottom - bounds.top, TRUE);
-        };
-        fit(id_cache, {8, 22, 234, 39}, false);
-        fit(id_cache_browse, {240, 21, 292, 40}, true);
-        fit(id_output, {8, 81, 234, 98}, false);
-        fit(id_tracks_browse, {240, 80, 292, 99}, true);
+        }
     }
 
     static fs::path existing_ancestor(fs::path path) {
@@ -421,7 +469,10 @@ private:
             throw std::runtime_error("Folder unavailable.");
     }
 
+    static constexpr short nominal_width = 300, nominal_height = 208;
     HWND window_ = nullptr;
+    HWND tips_ = nullptr;
+    HICON folder_icon_ = nullptr;
     bool ready_ = false, failed_ = false;
     preferences_page_callback::ptr callback_;
     fb2k::CCoreDarkModeHooks hooks_;
