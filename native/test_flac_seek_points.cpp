@@ -151,4 +151,49 @@ int main() {
     std::vector<std::uint8_t> untouched(image.bytes.begin() + 20000, image.bytes.begin() + 20100);
     apply_overlay(20000, untouched, 42, *overlay);
     assert(std::equal(untouched.begin(), untouched.end(), image.bytes.begin() + 20000));
+
+    // Passive learning from bytes playback reads anyway (no extra requests): sparse points about
+    // every `spacing` bytes, and the exact frame holding a target sample (the track's end, where
+    // the next CUE track starts), so starting that track needs no search read. A frame counts
+    // only when a later header continues its samples: a header-shaped byte run inside audio
+    // (valid CRC-8) is never learned.
+    {
+        auto noisy = image;
+        const auto forged = frame_header(500);
+        std::copy(forged.begin(), forged.end(),
+                  noisy.bytes.begin() + static_cast<std::ptrdiff_t>(noisy.frame_offsets[10] + 200));
+        const std::uint64_t target = 300ull * 4096 + 17;  // inside frame 300
+        constexpr std::uint64_t spacing = 64 * 1024;
+        PassiveLearner learner(*metadata, spacing, {target});
+        std::uint64_t at = noisy.frame_offsets[5];  // a CUE track start
+        const std::uint64_t stop = noisy.frame_offsets[320];
+        std::mt19937 chunks(3);
+        while (at < stop) {  // uneven sequential reads, as a decoder or buffer makes them
+            const auto n = std::min<std::uint64_t>(stop - at, 1000 + chunks() % 30000);
+            learner.observe(at, std::span<const std::uint8_t>(noisy.bytes).subspan(at, n));
+            at += n;
+        }
+        const auto learned = learner.points();
+        assert(!learned.empty());
+        for (const auto& p : learned) {
+            assert(p.sample % 4096 == 0 && p.frame_samples == 4096 && p.sample != 500u * 4096);
+            assert(noisy.frame_offsets[p.sample / 4096] == metadata->audio_offset + p.offset);
+        }
+        assert(std::is_sorted(learned.begin(), learned.end(),
+                              [](const auto& a, const auto& b) { return a.sample < b.sample; }));
+        reads = 0;
+        const auto next = locate(target, *metadata, noisy.bytes.size(), read, 16384, 24, learned);
+        assert(next && next->sample == 300u * 4096 && reads == 0);
+        const auto covered = stop - noisy.frame_offsets[5];
+        assert(learned.size() + 1 >= covered / spacing && learned.size() <= covered / spacing + 2);
+
+        // Metadata bytes teach nothing; a jump (seek) starts over without inventing frames.
+        PassiveLearner head(*metadata, spacing, {});
+        head.observe(0, std::span<const std::uint8_t>(image.bytes).first(metadata->audio_offset));
+        assert(head.points().empty());
+        PassiveLearner jumpy(*metadata, spacing, {});
+        jumpy.observe(image.frame_offsets[50], std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[50], 100));
+        jumpy.observe(image.frame_offsets[400] + 50, std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[400] + 50, 100));
+        assert(jumpy.points().empty());
+    }
 }
