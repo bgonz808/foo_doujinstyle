@@ -151,7 +151,8 @@ private:
 // offsets for a shared inflater.
 class PlaybackFollow {
 public:
-    static constexpr std::uint64_t lead = coalesced_range_window;
+    // Half the 16 MiB session cache: bytes a follower fetches ahead survive until playback uses them.
+    static constexpr std::uint64_t lead = 4 * coalesced_range_window;
     enum class Decision { allow, wait, unfollowed, orphaned };
     using Reader = std::uint64_t;
     // Per background reader: the playback reader it followed, if any.
@@ -275,6 +276,12 @@ private:
     Reader next_ = 1;
     std::uint64_t version_ = 0;
 };
+
+// A follower's read the follow rule allows fetches bytes playback will consume, so it is fetched
+// with playback's streaming class (not held after starts); other background reads stay background.
+inline ReadClass follower_class(PlaybackFollow::Decision decision) {
+    return decision == PlaybackFollow::Decision::allow ? ReadClass::streaming : ReadClass::background;
+}
 
 // Scoped holder of the gate for one request.
 class FetchTurn {
