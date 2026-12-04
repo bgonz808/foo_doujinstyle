@@ -57,4 +57,7 @@ int main() {
     // Retaining the active session again changes nothing.
     linger.retain("C", c, t1 + 5s);
     assert(c->thinned == 1 && e->thinned == 1);
+    // On shutdown everything is released (connections closed while the host is still up).
+    linger.clear();
+    assert(linger.held() == 0 && c.use_count() == 1 && e.use_count() == 1 && !linger.next_deadline());
 }
