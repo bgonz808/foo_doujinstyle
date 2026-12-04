@@ -5,6 +5,7 @@
 // never waits behind more than one small request; only playback windows grow.
 #include "fetch_gate.hpp"
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 
 int main() {
@@ -12,7 +13,9 @@ int main() {
     using doujin::ReadClass;
     constexpr std::uint64_t kib = 1024;
 
-    FetchGate gate;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point now{};
+    FetchGate gate([&] { return now; });
     const auto b1 = gate.enqueue(ReadClass::background);
     assert(gate.try_begin(b1));
     const auto b2 = gate.enqueue(ReadClass::background);
@@ -35,6 +38,9 @@ int main() {
     assert(!gate.try_begin(b2));
     assert(gate.try_begin(m1));
     gate.end(m1);
+    // A playback start just ended: background waits until the session has been quiet.
+    assert(!gate.try_begin(b2));
+    now += doujin::startup_quiet;
     assert(gate.try_begin(b2));
     gate.end(b2);
     // A waiter that gives up (Stop) leaves the queue without blocking anyone.
@@ -118,4 +124,53 @@ int main() {
         threw = true;
     }
     assert(threw);
+
+    // Playback starts and seeks own the transport. Owner, on 0.2.0-dev.438: after a track
+    // change the old track's seekbar scan kept fetching chunk by chunk while the new track
+    // waited seconds. A background request is not admitted while a start/seek request is
+    // waiting or in flight, nor until the session has been quiet for startup_quiet after
+    // one; streaming and metadata requests are not held back.
+    {
+        Clock::time_point t{};
+        FetchGate quiet([&] { return t; });
+        const auto scan = quiet.enqueue(ReadClass::background);
+        const auto start = quiet.enqueue(ReadClass::interactive);
+        assert(quiet.try_begin(start));
+        quiet.end(start);
+        assert(!quiet.try_begin(scan));
+        t += doujin::startup_quiet / 2;
+        const auto meta = quiet.enqueue(ReadClass::metadata);
+        assert(quiet.try_begin(meta));
+        quiet.end(meta);
+        const auto stream = quiet.enqueue(ReadClass::streaming);
+        assert(quiet.try_begin(stream));
+        quiet.end(stream);
+        assert(!quiet.try_begin(scan));
+        t += doujin::startup_quiet;
+        assert(quiet.try_begin(scan));
+        quiet.end(scan);
+        static_assert(doujin::startup_quiet == std::chrono::milliseconds(1000));
+    }
+
+    // A background reader that was following a playback reader is cancelled once that
+    // reader leaves (track changed or stopped): its reason to read is gone. One that never
+    // followed (nothing was playing) is unaffected; a leader that only seeked elsewhere is
+    // not a departure.
+    {
+        PlaybackFollow f;
+        PlaybackFollow::Follower scan;
+        const auto lead = f.join(0, 100 * mib);
+        f.played(lead, 10 * mib, 11 * mib);
+        assert(f.decide(10 * mib, 11 * mib, scan) == Decision::allow);
+        f.played(lead, 50 * mib, 51 * mib);  // seek: still the leader
+        assert(f.decide(12 * mib, 13 * mib, scan) == Decision::unfollowed);
+        int n = 0;
+        assert(f.wait(60 * mib, 61 * mib, [&] { if (++n == 2) f.leave(lead); }, scan) == Decision::orphaned);
+        const auto next = f.join(0, 100 * mib);  // the next track, same member
+        f.played(next, 5 * mib, 6 * mib);
+        assert(f.decide(5 * mib, 6 * mib, scan) == Decision::orphaned);  // stays cancelled
+        PlaybackFollow::Follower independent;
+        assert(f.decide(200 * mib, 201 * mib, independent) == Decision::unfollowed);
+        assert(f.decide(5 * mib, 6 * mib, independent) == Decision::allow);
+    }
 }
