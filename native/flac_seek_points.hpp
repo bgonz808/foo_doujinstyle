@@ -195,6 +195,28 @@ inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, 
     return thinned;
 }
 
+// A CUE track's own average bitrate from the image's seek points: bytes from the frame holding its
+// first sample to the frame holding its end sample (or the end of the audio for the last track,
+// end_sample absent or at the image's end), over its samples, rounded to whole kbps. Accurate to a
+// frame. Nullopt while either end is not in the map.
+inline std::optional<std::uint32_t> track_bitrate_kbps(std::span<const SeekPoint> points, const Metadata& m,
+                                                       std::uint64_t member_size, std::uint64_t start_sample,
+                                                       std::optional<std::uint64_t> end_sample) {
+    const auto frame_at = [&](std::uint64_t sample) -> std::optional<std::uint64_t> {
+        for (const auto& point : points)
+            if (point.sample <= sample && sample < point.sample + point.frame_samples)
+                return m.audio_offset + point.offset;
+        return std::nullopt;
+    };
+    const auto first = frame_at(start_sample);
+    const bool to_end = !end_sample || *end_sample >= m.total_samples;
+    const auto last = to_end ? std::optional<std::uint64_t>(member_size) : frame_at(*end_sample);
+    const auto stop = to_end ? m.total_samples : *end_sample;
+    if (!first || !last || *last <= *first || stop <= start_sample || !m.sample_rate) return std::nullopt;
+    const auto bytes = *last - *first, samples = stop - start_sample;
+    return static_cast<std::uint32_t>((bytes * 8 * m.sample_rate + samples * 500) / (samples * 1000));
+}
+
 // Seek points learned from bytes playback reads anyway (no extra requests): sparse points on a
 // fixed grid (the first frame after each multiple of `spacing` from the audio start, learned only
 // when that boundary was observed, so every listen learns the same frames), plus the exact frame
