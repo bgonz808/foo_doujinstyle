@@ -18,6 +18,7 @@
 #include "checkpoint_index.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
+#include "art_sources.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
 #include "zip_member_cache.hpp"
@@ -1819,7 +1820,8 @@ album_art_data_ptr extract_member_picture(const doujin::Descriptor& track,
         file::ptr source;
         bool compressed = false;
         if (resource) {
-            const auto entry = locate_member(*resource, track.member, abort, track.zip_locator);
+            const auto entry = track.member_data ? doujin::member_from_data(*track.member_data, resource->size())
+                                                 : locate_member(*resource, track.member, abort, track.zip_locator);
             if (!entry || (entry->method == 8 && !host_deflate_api())) return {};
             compressed = entry->method == 8;
             source = open_member_cursor(resource, *entry, abort, doujin::ReaderRole::metadata);
@@ -1835,6 +1837,36 @@ album_art_data_ptr extract_member_picture(const doujin::Descriptor& track,
         throw;
     } catch (const std::exception&) {}
     return {};
+}
+
+album_art_data_ptr indexed_archive_cover(const std::string& release_id, abort_callback& abort) {
+    if (release_id.empty()) return {};
+    try {
+        pfc::string8 path;
+        path.set_string(core_api::get_profile_path());
+        path.add_filename("DoujinStyle");
+        path.add_filename("Artwork");
+        path.add_filename((release_id + "-archive.img").c_str());
+        file::ptr picture;
+        filesystem::g_open_read(picture, path, abort);
+        const auto size = picture->get_size(abort);
+        if (size == 0 || size > artwork_limit) return {};
+        auto art = album_art_data_impl::g_create(picture.get_ptr(), static_cast<t_size>(size), abort);
+        if (!archive_image(art->data(), art->size())) return {};
+        return art;
+    } catch (const exception_aborted&) {
+        throw;
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+doujin::art::Kind art_kind(const GUID& type) {
+    if (type == album_art_ids::cover_front) return doujin::art::Kind::front;
+    if (type == album_art_ids::cover_back) return doujin::art::Kind::back;
+    if (type == album_art_ids::disc) return doujin::art::Kind::disc;
+    if (type == album_art_ids::artist) return doujin::art::Kind::artist;
+    return doujin::art::Kind::other;
 }
 
 std::optional<doujin::ArtworkType> archive_art_type(const GUID& type) {
@@ -1936,13 +1968,23 @@ public:
         if (auto cached = pictures.lookup(key); cached.is_valid()) return cached;
         if (!core_api::is_main_thread()) {
             try {
+                const auto container = track_.member.empty() ? doujin::art::Container::direct
+                    : track_.member_data ? doujin::art::Container::member_data : doujin::art::Container::zip;
                 std::shared_ptr<RangeObject> resource;
-                if (!track_.member.empty()) resource = shared_range_object(track_.url, track_.referrer, abort);
-                if (auto embedded = extract_member_picture(track_, resource, what, abort); embedded.is_valid())
-                    return pictures.remember(key, embedded);
-                if (auto type = archive_art_type(what); resource && type)
-                    if (auto folder = extract_folder_picture(track_, resource, *type, abort); folder.is_valid())
-                        return pictures.remember(key, folder);
+                if (!track_.member.empty())
+                    resource = shared_range_object(track_.url, track_.referrer, abort, member_opening(track_.member_data));
+                for (const auto source : doujin::art::sources(container, art_kind(what))) {
+                    album_art_data_ptr found;
+                    if (source == doujin::art::Source::embedded) {
+                        found = extract_member_picture(track_, resource, what, abort);
+                    } else if (source == doujin::art::Source::archive_folder) {
+                        if (const auto type = archive_art_type(what); resource && type)
+                            found = extract_folder_picture(track_, resource, *type, abort);
+                    } else {
+                        found = indexed_archive_cover(track_.release_id, abort);
+                    }
+                    if (found.is_valid()) return pictures.remember(key, found);
+                }
             } catch (const exception_aborted&) {
                 throw;
             } catch (const std::exception&) {}
