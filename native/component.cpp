@@ -719,6 +719,8 @@ public:
     }
 
     std::uint64_t size() const { return size_; }
+    // Playback runs over stored members (archive offsets), for background readers to follow.
+    doujin::PlaybackFollow& follow() { return follow_; }
     std::uint64_t body_bytes() const { return body_bytes_.load(); }
     unsigned range_count() const { return responses_.load(); }
 
@@ -985,6 +987,7 @@ private:
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
     doujin::FetchGate gate_;
+    doujin::PlaybackFollow follow_;
     std::timed_mutex member_mutex_;
     doujin::ZipMemberCache members_;
     std::mutex cache_mutex_;
@@ -1070,6 +1073,26 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
     }
 }
 
+// A playback reader's membership in a follow registry; leaves it when the reader goes away.
+class FollowMembership {
+public:
+    FollowMembership() = default;
+    FollowMembership(doujin::PlaybackFollow& follow, std::uint64_t begin, std::uint64_t end) :
+        follow_(&follow), id_(follow.join(begin, end)) {}
+    ~FollowMembership() {
+        if (follow_) follow_->leave(id_);
+    }
+    FollowMembership(const FollowMembership&) = delete;
+    FollowMembership& operator=(const FollowMembership&) = delete;
+    void played(std::uint64_t at, std::uint64_t end) {
+        if (follow_) follow_->played(id_, at, end);
+    }
+
+private:
+    doujin::PlaybackFollow* follow_ = nullptr;
+    doujin::PlaybackFollow::Reader id_ = 0;
+};
+
 class RangeCursor : public file_readonly {
 public:
     using Overlay = std::optional<std::pair<std::uint64_t, std::vector<std::uint8_t>>>;  // member-relative
@@ -1077,7 +1100,10 @@ public:
                 doujin::SingleMemberZip envelope = {}, Overlay overlay = std::nullopt,
                 doujin::ReaderRole role = doujin::ReaderRole::playback) :
         resource_(std::move(resource)), start_(start), length_(length), envelope_(std::move(envelope)),
-        overlay_(std::move(overlay)), role_(role) {}
+        overlay_(std::move(overlay)), role_(role) {
+        if (role_ == doujin::ReaderRole::playback)
+            membership_.emplace(resource_->follow(), start_, start_ + length_);
+    }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
         auto* output = static_cast<unsigned char*>(buffer);
@@ -1098,11 +1124,15 @@ public:
                 const auto at = start_ + position_ - header;
                 const auto sequential = tracker_.sequential(at);
                 const auto klass = doujin::read_class(role_, sequential);
+                // A background reader of a member being played reads behind playback (+ a short lead).
+                if (role_ == doujin::ReaderRole::background)
+                    (void)resource_->follow().wait(at, at + count, [&] { abort.check(); });
                 if (resource_->read_at(at, output + written, count, abort,
                                        static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential)),
                                        start_ + length_, stream_block_size, klass) != count)
                     throw exception_io_data("Short read from remote ZIP member");
                 tracker_.consumed(at, count);
+                if (membership_) membership_->played(at, at + count);
                 if (overlay_)
                     doujin::flac::apply_overlay(at - start_, std::span(output + written, count), overlay_->first,
                                                 overlay_->second);
@@ -1135,6 +1165,7 @@ private:
     doujin::StoredReadTracker tracker_;
     Overlay overlay_;
     doujin::ReaderRole role_;
+    std::optional<FollowMembership> membership_;  // after resource_: leaves before it is released
 };
 
 std::optional<doujin::ZipMember> locate_member(RangeObject& resource, std::string_view member, abort_callback& abort,
@@ -1199,6 +1230,8 @@ public:
         prefix_(api, entry, nullptr, abort) {}
 
     std::uint64_t size() const { return entry_.size; }
+    // Playback runs over this member (uncompressed offsets), for background readers to follow.
+    doujin::PlaybackFollow& follow() { return follow_; }
     struct Restores { std::uint64_t queries, count, compressed_advance; };
     Restores restores() const { return {lookup_count_.load(), restore_count_.load(), compressed_advance_.load()}; }
 
@@ -1339,6 +1372,7 @@ private:
     std::atomic<std::uint64_t> lookup_count_{0}, restore_count_{0}, compressed_advance_{0};
     std::timed_mutex mutex_;
     std::exception_ptr failure_;
+    doujin::PlaybackFollow follow_;
 };
 
 std::shared_ptr<DeflatedMember> shared_deflated_member(const std::shared_ptr<RangeObject>& resource,
@@ -1359,12 +1393,17 @@ std::shared_ptr<DeflatedMember> shared_deflated_member(const std::shared_ptr<Ran
 class DeflateCursor : public file_readonly {
 public:
     explicit DeflateCursor(std::shared_ptr<DeflatedMember> member, doujin::ReaderRole role = doujin::ReaderRole::playback) :
-        member_(std::move(member)), role_(role) {}
+        member_(std::move(member)), role_(role) {
+        if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
+    }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         const auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
             : (coalescing_ && sequential_ ? doujin::ReadClass::streaming : doujin::ReadClass::interactive);
+        if (role_ == doujin::ReaderRole::background)
+            (void)member_->follow().wait(position_, position_ + bytes, [&] { abort.check(); });
         const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
+        if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
         sequential_ = done != 0;
         return done;
@@ -1389,6 +1428,7 @@ private:
     std::atomic<bool> coalescing_{false};
     bool sequential_ = false;
     doujin::ReaderRole role_;
+    std::optional<FollowMembership> membership_;  // after member_: leaves before it is released
 };
 
 file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
@@ -1404,12 +1444,13 @@ file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const
 // to the decoder as a SEEKTABLE in place of the image's PADDING block (same length, so no audio offset
 // moves). A replay then reaches its start with one read. Any failure falls back to the plain cursor.
 RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMember& entry,
-                                      const std::string& identity, std::uint64_t start_frames, abort_callback& abort) {
+                                      const std::string& identity, std::uint64_t start_frames, abort_callback& abort,
+                                      doujin::ReadClass klass) {
     try {
         const auto end = entry.offset + entry.size;
         std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
-        if (resource.read_at(entry.offset, head.data(), head.size(), abort, 0, end, stream_block_size,
-                             doujin::ReadClass::interactive) != head.size()) return {};
+        if (resource.read_at(entry.offset, head.data(), head.size(), abort, 0, end, stream_block_size, klass) !=
+            head.size()) return {};
         const auto meta = doujin::flac::parse_metadata(head);
         if (!meta || meta->has_seektable || !meta->padding) return {};
         const auto capacity = doujin::flac::seektable_capacity(*meta->padding);
@@ -1428,8 +1469,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
         const auto before = resource.range_count();
         const doujin::flac::ReadAt read = [&](std::uint64_t at, std::size_t n) {
             std::vector<std::uint8_t> data(n);
-            data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end, stream_block_size,
-                                         doujin::ReadClass::interactive));
+            data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end, stream_block_size, klass));
             return data;
         };
         const auto point = doujin::flac::locate(target, *meta, entry.size, read, 64 * 1024, 24, known);
@@ -2401,7 +2441,8 @@ public:
                     } else if (entry->method == 0 && descriptor_.track_frames && descriptor_.track_frames->start) {
                         auto overlay = cue_seek_overlay(*resource, *entry, descriptor_.url + "\n" +
                             std::to_string(entry->offset) + ":" + std::to_string(entry->size) + ":" +
-                            std::to_string(entry->crc), descriptor_.track_frames->start, abort);
+                            std::to_string(entry->crc), descriptor_.track_frames->start, abort,
+                            doujin::read_class(reader_role(), 0));
                         source = fb2k::service_new<RangeCursor>(resource, entry->offset, entry->size,
                                                                doujin::SingleMemberZip{}, std::move(overlay),
                                                                reader_role());
