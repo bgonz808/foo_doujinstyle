@@ -101,6 +101,8 @@ timed range_retry_run build-linux/test_range_retry
 # Archive range windows and member cache (previously never built in CI).
 timed archive_range_policy_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_archive_range_policy.cpp -o build-linux/test_archive_range_policy
 timed archive_range_policy_run build-linux/test_archive_range_policy
+timed fetch_gate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_fetch_gate.cpp -o build-linux/test_fetch_gate
+timed fetch_gate_run build-linux/test_fetch_gate
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
 timed flac_frames_run build-linux/test_flac_frames
 timed flac_seek_points_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_seek_points.cpp -o build-linux/test_flac_seek_points
