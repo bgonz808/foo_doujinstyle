@@ -21,6 +21,7 @@
 #include "span_cache.hpp"
 #include "session_linger.hpp"
 #include "link_reuse.hpp"
+#include "doujin_settings.hpp"
 #include "art_sources.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
@@ -124,8 +125,7 @@ advconfig_checkbox_factory_cached reuse_mediafire_link("Reuse recent MediaFire d
 advconfig_checkbox_factory_cached trace_decoder_bitrate("Trace decoder bitrate events", "doujinstyle.trace_bitrate",
     {0x302dd57f, 0x8f8f, 0x4eca, {0x9b,0x92,0x87,0x29,0x1f,0x4d,0x3c,0x66}}, http_diagnostics_id, 3, false);
 advconfig_string_factory catalog_priority("Catalog Number source order", "doujinstyle.catalog_priority",
-    {0xf9e27dfa, 0x0f97, 0x4530, {0xbc,0xf0,0x09,0x09,0x4a,0x0d,0xb4,0xd2}}, http_diagnostics_id, 4,
-    "track, release, lookup, album");
+    catalog_priority_guid, http_diagnostics_id, 4, catalog_priority_default);
 advconfig_checkbox_factory_cached coalesce_deflate_ranges("Coalesce DEFLATE playback ranges", "doujinstyle.coalesce_deflate",
     {0xb688f9b1, 0x9ce0, 0x4162, {0x86,0x1a,0x8b,0x43,0x0a,0x24,0x0a,0x52}}, http_diagnostics_id, 5, true);
 advconfig_integer_factory_cached checkpoint_spacing("Checkpoint spacing in MiB (rounded up to 2/4/8/16/32)",

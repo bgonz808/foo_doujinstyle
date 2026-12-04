@@ -7,6 +7,7 @@
 #include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
 #include "prefs_layout.hpp"
+#include "doujin_settings.hpp"
 #include "descriptor.hpp"
 #include "host_zlib.hpp"
 #include "result_projection.hpp"
@@ -54,6 +55,7 @@ constexpr int id_grid = 136, id_month = 137, id_all_time = 138, id_forward = 139
 constexpr int id_sort = 140, id_tag_filter = 141, id_format_filter = 142, id_ready_filter = 143;
 constexpr int id_sort_label = 144, id_tag_clear = 145, id_format_clear = 146;
 constexpr int id_pref_catalog_title = 147, id_pref_tracks_title = 148, id_pref_tracks_hint = 149;
+constexpr int id_pref_order_title = 150, id_pref_order = 151;
 constexpr std::array layer_labels{L"Browse pages", L"Release details", L"Download links",
                                   L"ZIP directories", L"Track metadata", L"Covers"};
 // These indices are persisted as a bitmask. The worker deepens the catalog before browsing.
@@ -251,6 +253,20 @@ HWND make_control(HWND window, const wchar_t* klass, const wchar_t* value, DWORD
     return item;
 }
 
+// The Catalog Number source order is stored by its Advanced entry; the page edits that entry.
+advconfig_entry_string::ptr catalog_order_entry() {
+    advconfig_entry_string::ptr entry;
+    advconfig_entry::g_find_t(entry, catalog_priority_guid);
+    return entry;
+}
+
+std::wstring catalog_order_text() {
+    pfc::string8 value;
+    if (const auto entry = catalog_order_entry(); entry.is_valid()) entry->get_state(value);
+    else value = catalog_priority_default;
+    return wide(value.c_str());
+}
+
 void open_index_status(HWND owner);
 void configure_catalog_queue();
 
@@ -275,7 +291,8 @@ public:
         auto state = preferences_state::resettable | preferences_state::dark_mode_supported;
         if (window_ && (text_of(window_, id_cache) != configured_path(cache_path, default_catalog).wstring() ||
                         text_of(window_, id_output) != configured_path(export_path, default_output).wstring() ||
-                        (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get()))
+                        (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get() ||
+                        text_of(window_, id_pref_order) != catalog_order_text()))
             state |= preferences_state::changed;
         return state;
     }
@@ -290,6 +307,8 @@ public:
         cache_path = utf8(cache).c_str();
         export_path = utf8(tracks).c_str();
         join_bangumi = IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED;
+        if (const auto entry = catalog_order_entry(); entry.is_valid())
+            entry->set_state(utf8(text_of(window_, id_pref_order)).c_str());
         configure_catalog_queue();
         callback_->on_state_changed();
     }
@@ -298,6 +317,7 @@ public:
         SetDlgItemTextW(window_, id_cache, default_catalog().c_str());
         SetDlgItemTextW(window_, id_output, default_output().c_str());
         CheckDlgButton(window_, id_bangumi, BST_UNCHECKED);
+        SetDlgItemTextW(window_, id_pref_order, wide(catalog_priority_default).c_str());
         callback_->on_state_changed();
     }
 
@@ -321,7 +341,7 @@ private:
                 if (id == id_catalog_folder) self->open_folder(id_cache);
                 if (id == id_tracks_folder) self->open_folder(id_output);
                 if (id == id_pref_status) open_index_status(GetAncestor(window, GA_ROOT));
-                if ((id == id_cache || id == id_output) && HIWORD(wp) == EN_CHANGE)
+                if ((id == id_cache || id == id_output || id == id_pref_order) && HIWORD(wp) == EN_CHANGE)
                     self->callback_->on_state_changed();
                 if (id == id_bangumi && HIWORD(wp) == BN_CLICKED) self->callback_->on_state_changed();
             }
@@ -352,6 +372,8 @@ private:
         Placed{doujin::prefs_layout::tracks_browse, id_tracks_browse},
         Placed{doujin::prefs_layout::tracks_open, id_tracks_folder},
         Placed{doujin::prefs_layout::tracks_hint, id_pref_tracks_hint},
+        Placed{doujin::prefs_layout::order_title, id_pref_order_title},
+        Placed{doujin::prefs_layout::order_edit, id_pref_order},
         Placed{doujin::prefs_layout::index_status, id_pref_status},
         Placed{doujin::prefs_layout::bangumi, id_bangumi},
     };
@@ -377,6 +399,9 @@ private:
         add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, tracks_browse);
         const auto tracks_folder = add(L"BUTTON", L"Open tracks folder", WS_TABSTOP | BS_ICON, id_tracks_folder, tracks_open);
         add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, id_pref_tracks_hint, tracks_hint);
+        add(L"STATIC", L"Catalog &Number source order", 0, id_pref_order_title, order_title);
+        const auto order = add(L"EDIT", catalog_order_text().c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_pref_order,
+                               order_edit, WS_EX_CLIENTEDGE);
         const auto status = add(L"BUTTON", L"&Index status…", WS_TABSTOP, id_pref_status, index_status);
         add(L"BUTTON", L"Look up release metadata in Bangumi", WS_TABSTOP | BS_AUTOCHECKBOX, id_bangumi, bangumi);
         CheckDlgButton(window_, id_bangumi, join_bangumi.get() ? BST_CHECKED : BST_UNCHECKED);
@@ -401,6 +426,7 @@ private:
         tip(catalog_folder, L"Open catalog folder");
         tip(tracks_folder, L"Open tracks folder");
         tip(status, L"Index coverage and idle backfill");
+        tip(order, L"First available source wins: track, release, lookup, album");
         hooks_.AddDialogWithControls(window_);
         ready_ = true;
         layout();
