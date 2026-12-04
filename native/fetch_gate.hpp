@@ -107,6 +107,101 @@ private:
     Ticket next_ = 1;
 };
 
+// Background readers of a member being played (waveform seekbars, analysis) follow the
+// playback reader instead of racing ahead of it: they may read what playback has fetched plus
+// a short lead, and wait for the rest, so the bytes are fetched once and reused from the
+// shared cache. Reads outside every playback run are "unfollowed" (no playback to follow).
+// Coordinates are those of the owner: archive offsets for stored members, uncompressed member
+// offsets for a shared inflater.
+class PlaybackFollow {
+public:
+    static constexpr std::uint64_t lead = coalesced_range_window;
+    enum class Decision { allow, wait, unfollowed };
+    using Reader = std::uint64_t;
+
+    // A playback reader over [begin, end) (its member).
+    Reader join(std::uint64_t begin, std::uint64_t end) {
+        std::lock_guard lock(mutex_);
+        const auto id = next_++;
+        readers_.emplace(id, Run{begin, end, begin, begin});
+        ++version_;
+        return id;
+    }
+
+    void leave(Reader id) {
+        {
+            std::lock_guard lock(mutex_);
+            readers_.erase(id);
+            ++version_;
+        }
+        changed_.notify_all();
+    }
+
+    // Playback read [at, end): continues the current run when contiguous with it, else starts a
+    // new run there (a seek).
+    void played(Reader id, std::uint64_t at, std::uint64_t end) {
+        {
+            std::lock_guard lock(mutex_);
+            const auto found = readers_.find(id);
+            if (found == readers_.end()) return;
+            auto& run = found->second;
+            if (at >= run.start && at <= run.high) {
+                run.high = std::max(run.high, end);
+            } else {
+                run.start = at;
+                run.high = end;
+            }
+            ++version_;
+        }
+        changed_.notify_all();
+    }
+
+    Decision decide(std::uint64_t at, std::uint64_t end) const {
+        std::lock_guard lock(mutex_);
+        return decide_locked(at, end);
+    }
+
+    // Blocks while the decision is `wait`; `check` runs between short waits and may throw.
+    template <class Check>
+    Decision wait(std::uint64_t at, std::uint64_t end, Check&& check) {
+        for (;;) {
+            std::uint64_t seen = 0;
+            {
+                std::lock_guard lock(mutex_);
+                const auto decision = decide_locked(at, end);
+                if (decision != Decision::wait) return decision;
+                seen = version_;
+            }
+            check();
+            std::unique_lock lock(mutex_);
+            changed_.wait_for(lock, std::chrono::milliseconds(25), [&] { return version_ != seen; });
+        }
+    }
+
+private:
+    struct Run {
+        std::uint64_t begin, end;  // the playback reader's member
+        std::uint64_t start, high; // current contiguous run of playback reads
+    };
+
+    Decision decide_locked(std::uint64_t at, std::uint64_t end) const {
+        auto decision = Decision::unfollowed;
+        for (const auto& item : readers_) {
+            const auto& run = item.second;
+            if (at < run.start || at < run.begin || at >= run.end) continue;
+            if (end <= run.high + lead) return Decision::allow;
+            decision = Decision::wait;
+        }
+        return decision;
+    }
+
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    std::map<Reader, Run> readers_;
+    Reader next_ = 1;
+    std::uint64_t version_ = 0;
+};
+
 // Scoped holder of the gate for one request.
 class FetchTurn {
 public:
