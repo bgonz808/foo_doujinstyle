@@ -191,6 +191,30 @@ int main() {
         PassiveLearner head(*metadata, spacing, {});
         head.observe(0, std::span<const std::uint8_t>(image.bytes).first(metadata->audio_offset));
         assert(head.points().empty());
+        // Sparse points sit on a fixed grid (the first frame after each multiple of `spacing` from
+        // the audio start, only when that boundary was observed), so listens that start in
+        // different places learn the same points instead of piling near-duplicates into the map.
+        const auto listen = [&](std::uint32_t from, std::uint32_t to) {
+            PassiveLearner run(*metadata, spacing, {});
+            for (auto f = from; f < to; ++f) {
+                const auto first = image.frame_offsets[f];
+                const auto last = image.frame_offsets[f + 1];
+                run.observe(first, std::span<const std::uint8_t>(image.bytes).subspan(first, last - first));
+            }
+            return run.points();
+        };
+        const auto early = listen(20, 200), late = listen(60, 260);
+        for (const auto& run : {early, late})
+            for (const auto& p : run) {
+                const auto grid = p.offset / spacing * spacing;
+                const auto index = p.sample / 4096;
+                assert(index > 0 && image.frame_offsets[index - 1] - metadata->audio_offset < grid);
+            }
+        std::vector<SeekPoint> early_overlap, late_overlap;
+        for (const auto& p : early) if (p.sample >= late.front().sample) early_overlap.push_back(p);
+        for (const auto& p : late) if (p.sample <= early.back().sample) late_overlap.push_back(p);
+        assert(!early_overlap.empty() && early_overlap == late_overlap);
+
         PassiveLearner jumpy(*metadata, spacing, {});
         jumpy.observe(image.frame_offsets[50], std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[50], 100));
         jumpy.observe(image.frame_offsets[400] + 50, std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[400] + 50, 100));
