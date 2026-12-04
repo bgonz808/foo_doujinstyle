@@ -109,6 +109,8 @@ timed prefs_layout_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I na
 timed prefs_layout_run build-linux/test_prefs_layout
 timed session_linger_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_session_linger.cpp -o build-linux/test_session_linger
 timed session_linger_run build-linux/test_session_linger
+timed link_reuse_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_link_reuse.cpp -o build-linux/test_link_reuse
+timed link_reuse_run build-linux/test_link_reuse
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
