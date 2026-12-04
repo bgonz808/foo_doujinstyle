@@ -62,10 +62,24 @@ int main() {
     assert(read_class(ReaderRole::background, 50 * 1024 * kib) == ReadClass::background);
     assert(read_class(ReaderRole::metadata, 50 * 1024 * kib) == ReadClass::metadata);
 
-    // Request windows per class: exact for starts/seeks and metadata, growing for streaming,
-    // capped small for background so a playback waiter waits behind at most one small request.
+    // Request windows per class: one start_window read at a playback start/seek (owner console
+    // on 447: a track start paid two 64 KiB round trips at the start position), exact for
+    // metadata, growing for streaming, capped small for background so a playback waiter waits
+    // behind at most one small request.
     using doujin::class_read_ahead;
-    assert(class_read_ahead(ReadClass::interactive, 0) == 0);
+    static_assert(doujin::start_window == 256 * kib);
+    assert(class_read_ahead(ReadClass::interactive, 0) == doujin::start_window);
+    assert(class_read_ahead(ReadClass::interactive, 100 * kib) == doujin::start_window);
+    // Where a windowed fetch begins: a start/seek read begins exactly at the start position (not
+    // aligned down, which would spend the window on bytes before the track); streaming and
+    // background windows align down to the cache block when that stays within the window.
+    using doujin::fetch_start;
+    constexpr std::uint64_t block = 256 * kib;
+    assert(fetch_start(143 * 1024 * kib + 77, doujin::start_window, ReadClass::interactive, block) ==
+           143 * 1024 * kib + 77);
+    assert(fetch_start(10 * block + 5, 2048 * kib, ReadClass::streaming, block) == 10 * block);
+    assert(fetch_start(10 * block + 5, 256 * kib, ReadClass::background, block) == 10 * block);
+    assert(fetch_start(10 * block + 5, 0, ReadClass::streaming, block) == 10 * block + 5);  // exact read
     assert(class_read_ahead(ReadClass::metadata, 50 * 1024 * kib) == 0);
     assert(class_read_ahead(ReadClass::streaming, 2048 * kib) == 2048 * kib);
     assert(class_read_ahead(ReadClass::background, 50 * 1024 * kib) == doujin::background_window);

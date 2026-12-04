@@ -26,8 +26,9 @@ int main() {
     assert(stored_read_ahead(100 * archive_range_window) == coalesced_range_window);
     // A session for a stored member addressed by published member data (RAR) opens with the
     // member's first window, not the 64 KiB ZIP tail: same size/validator, and it is the header
-    // the decoder reads next.
-    assert((member_opening_window(154022, 408975157) == std::pair<std::uint64_t, std::uint64_t>{154022, 64 * kib}));
+    // the decoder reads next. 128 KiB: owner console on 447 showed the decoder's next read
+    // (its first buffer past a sub-64 KiB FLAC header) as a separate round trip at +64 KiB.
+    assert((member_opening_window(154022, 408975157) == std::pair<std::uint64_t, std::uint64_t>{154022, 128 * kib}));
     assert((member_opening_window(10, 100) == std::pair<std::uint64_t, std::uint64_t>{10, 100}));
     assert(!member_opening_window(10, 0));
     // The sequential tracker restarts on any non-contiguous read (a seek or a bisection probe).
