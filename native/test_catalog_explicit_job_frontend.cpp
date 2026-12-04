@@ -148,6 +148,24 @@ int main() {
         assert(plans==2 && offers==1 && probes==2 && publishes==1);
     }
     {
+        // Repair with an art cache saves the archive's front cover like search indexing does,
+        // so tracks in archives without a directory (RAR) get their art without a network read.
+        messages.clear();
+        auto o=opts(Action::repair);o.artwork="/tmp/art";
+        std::vector<std::pair<std::int64_t,std::string>> saved;
+        auto submit=[&](Json cmd,const Callback& cb)->Json{
+            const auto op=cmd.at("operation").get<std::string>();
+            if(op=="archive_download_plan")return {{"status","ready"},{"copy",copy()}};
+            if(op=="catalog_archive_dispatch"){
+                assert(cmd.at("cover")==true);
+                auto e=archive_event(71);e["cover_payload"]="ffd8ffe0";cb(e);return archive_terminal(e);
+            }
+            return publication();
+        };
+        repair(o,submit,listing,emit,[&](std::int64_t id,const std::string& hex){saved.emplace_back(id,hex);});
+        assert((saved==std::vector<std::pair<std::int64_t,std::string>>{{52,"ffd8ffe0"}}));
+    }
+    {
         messages.clear();
         int submits=0;
         auto submit=[&](Json cmd,const Callback& cb)->Json{
