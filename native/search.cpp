@@ -2,7 +2,6 @@
 #include <foobar2000/SDK/coreDarkMode.h>
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
-#include "catalog_status.hpp"
 #include "thread_name.hpp"
 #include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
@@ -659,6 +658,48 @@ std::string read_child_output(HANDLE pipe) {
            ReadFile(pipe, buffer.data(), static_cast<DWORD>(std::min<std::size_t>(available, buffer.size())), &read, nullptr) && read)
         output.append(buffer.data(), read);
     return output;
+}
+
+// The component's catalog reads (Index status report, tag suggestions) run in the worker, which
+// carries SQLite; the component only reads the printed lines. Nullopt on any failure or stop.
+std::optional<std::vector<std::string>> worker_catalog_read(const fs::path& cache, std::wstring_view mode,
+                                                            std::stop_token stop) {
+    const auto profile = profile_directory();
+    const auto worker = install_worker(profile);
+    Handle job, running, reader;
+    std::optional<std::vector<std::string>> result;
+    try {
+        launch_process(worker, profile, quote_command_arg(worker.wstring()) + L" " + std::wstring(mode) +
+                       L" --cache " + quote_command_arg(cache.wstring()), job, running, reader, true);
+        std::string output;
+        while (!stop.stop_requested()) {
+            output += read_child_output(reader.value);
+            if (WaitForSingleObject(running.value, 25) != WAIT_OBJECT_0) continue;
+            output += read_child_output(reader.value);
+            DWORD code = 1;
+            if (GetExitCodeProcess(running.value, &code) && code == 0) {
+                std::vector<std::string> lines;
+                std::string_view rest(output);
+                while (!rest.empty()) {
+                    const auto end = rest.find('\n');
+                    auto line = rest.substr(0, end);
+                    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                    lines.emplace_back(line);
+                    if (end == rest.npos) break;
+                    rest.remove_prefix(end + 1);
+                }
+                result = std::move(lines);
+            }
+            break;
+        }
+    } catch (const std::exception&) {
+    }
+    job.reset();  // closing the job ends the worker if it is still running
+    if (running.value) WaitForSingleObject(running.value, 100);
+    running.reset();
+    reader.reset();
+    DeleteFileW(worker.c_str());
+    return result;
 }
 
 class CatalogLookupQueue {
@@ -1978,9 +2019,9 @@ private:
             const auto cache = configured_path(cache_path, default_catalog);
             if (!cache.is_absolute() || !fs::is_regular_file(cache)) return;
             tags_ready_.store(false);
-            tags_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+            tags_thread_ = std::jthread([this, cache](std::stop_token stop) {
                 doujin::thread_name::set("catalog-tags");
-                try { tags_native_ = doujin::catalog_tags(filename, stop); } catch (const std::exception&) {}
+                try { tags_native_ = worker_catalog_read(cache, L"--catalog-tags", stop); } catch (const std::exception&) {}
                 tags_ready_.store(true);
             });
             if (!SetTimer(window_, tags_timer, 100, nullptr)) clear_tags_worker();
@@ -2170,9 +2211,9 @@ private:
         }
         if (index_text_.empty()) SetDlgItemTextW(window_, id_index_contents, L"Reading catalog coverage…");
         index_ready_.store(false);
-        index_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+        index_thread_ = std::jthread([this, cache](std::stop_token stop) {
             doujin::thread_name::set("catalog-status");
-            try { index_native_ = doujin::catalog_status(filename, stop); } catch (const std::exception&) {}
+            try { index_native_ = worker_catalog_read(cache, L"--catalog-status", stop); } catch (const std::exception&) {}
             index_ready_.store(true);
         });
         if (!SetTimer(window_, index_timer, 100, nullptr)) {
