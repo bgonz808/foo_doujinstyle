@@ -195,6 +195,107 @@ inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, 
     return thinned;
 }
 
+// Seek points learned from bytes playback reads anyway (no extra requests): sparse points about
+// one per `spacing` bytes, plus the exact frame holding each target sample (a CUE track's end,
+// where the next track starts). A frame is accepted only when a later header in the same
+// contiguous bytes continues its samples, so a CRC-valid header-shaped run inside audio is never
+// learned. Memory is bounded: at most `max_frame` undecided bytes are carried; a jump clears them.
+class PassiveLearner {
+public:
+    static constexpr std::size_t max_frame = 128 * 1024;
+
+    PassiveLearner(const Metadata& m, std::uint64_t spacing, std::vector<std::uint64_t> targets) :
+        meta_(m), spacing_(spacing), targets_(std::move(targets)), next_(m.audio_offset) {}
+
+    // `bytes` are the member's bytes at member offset `at`, as playback read them.
+    void observe(std::uint64_t at, std::span<const std::uint8_t> bytes) {
+        const auto end = at + bytes.size();
+        if (end <= meta_.audio_offset) return;
+        if (at < meta_.audio_offset) {
+            bytes = bytes.subspan(static_cast<std::size_t>(meta_.audio_offset - at));
+            at = meta_.audio_offset;
+        }
+        if (!carry_.empty() && at != carry_at_ + carry_.size()) carry_.clear();
+        if (carry_.empty()) {
+            if (targets_.empty() && end <= next_) return;  // nothing to learn from these bytes
+            carry_at_ = at;
+        }
+        carry_.insert(carry_.end(), bytes.begin(), bytes.end());
+        scan();
+    }
+
+    std::vector<SeekPoint> points() const {
+        auto out = points_;
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.sample < b.sample; });
+        out.erase(std::unique(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.sample == b.sample; }),
+                  out.end());
+        return out;
+    }
+
+private:
+    void scan() {
+        const std::span<const std::uint8_t> buf(carry_);
+        std::size_t pos = 0;
+        std::optional<std::size_t> undecided;
+        while (pos < buf.size()) {
+            const auto first = find_frame(buf.subspan(pos), meta_.shape);
+            if (!first) break;
+            const auto i = pos + first->offset;
+            const auto expected = first->header.first_sample + first->header.block_size;
+            const auto limit = std::min(buf.size(), i + max_frame);
+            std::optional<std::size_t> confirmed;
+            for (auto j = i + 1; j < limit;) {
+                const auto next = find_frame(buf.subspan(j, limit - j), meta_.shape);
+                if (!next) break;
+                if (next->header.first_sample == expected) {
+                    confirmed = j + next->offset;
+                    break;
+                }
+                j += next->offset + 1;
+            }
+            if (!confirmed) {
+                if (limit == buf.size() && i + max_frame > buf.size()) {
+                    undecided = i;  // its successor may arrive with the next bytes
+                    break;
+                }
+                pos = i + 1;
+                continue;
+            }
+            learn(carry_at_ + i, first->header);
+            pos = *confirmed;
+        }
+        // Keep undecided bytes, or the last few (a header may straddle the end).
+        const auto tail = buf.size() > 32 ? buf.size() - 32 : 0;
+        const auto keep = undecided ? *undecided : std::max(std::min(pos, buf.size()), tail);
+        carry_.erase(carry_.begin(), carry_.begin() + static_cast<std::ptrdiff_t>(keep));
+        carry_at_ += keep;
+    }
+
+    void learn(std::uint64_t at, const FrameHeader& header) {
+        if (header.block_size > 0xFFFF) return;
+        bool wanted = false;
+        std::erase_if(targets_, [&](std::uint64_t target) {
+            const bool inside = header.first_sample <= target && target < header.first_sample + header.block_size;
+            wanted = wanted || inside;
+            return inside;
+        });
+        if (at >= next_) {
+            wanted = true;
+            next_ = at + spacing_;
+        }
+        if (wanted)
+            points_.push_back({header.first_sample, at - meta_.audio_offset, static_cast<std::uint16_t>(header.block_size)});
+    }
+
+    Metadata meta_;
+    std::uint64_t spacing_;
+    std::vector<std::uint64_t> targets_;
+    std::uint64_t next_;
+    std::vector<std::uint8_t> carry_;
+    std::uint64_t carry_at_ = 0;
+    std::vector<SeekPoint> points_;
+};
+
 namespace detail {
 inline std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
     std::uint32_t crc = 0xFFFFFFFFu;
