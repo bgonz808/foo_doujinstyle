@@ -17,6 +17,7 @@
 #include "mediafire_page.hpp"
 #include "checkpoint_index.hpp"
 #include "archive_range_policy.hpp"
+#include "fetch_gate.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
 #include "zip_member_cache.hpp"
@@ -764,7 +765,8 @@ public:
 
     std::size_t read_at(std::uint64_t at, void* output, std::size_t requested, abort_callback& abort,
                         std::size_t read_ahead = block_size, std::uint64_t end_limit = UINT64_MAX,
-                        std::size_t exact_range_limit = stream_block_size) {
+                        std::size_t exact_range_limit = stream_block_size,
+                        doujin::ReadClass klass = doujin::ReadClass::metadata) {
         const auto limit = std::min(size_, end_limit);
         if (at >= limit) return 0;
         auto* dst = static_cast<unsigned char*>(output);
@@ -775,12 +777,12 @@ public:
             auto count = copy_cached(at, dst + written, wanted - written);
             if (!count) {
                 // Fetches share one transport and validator, but a cache hit only needs the cache mutex.
-                std::unique_lock<std::timed_mutex> fetch_lock(fetch_mutex_, std::defer_lock);
+                // Who fetches next is decided by reader class (playback start/seek first, background last).
                 const auto queued = Clock::now();
-                while (!fetch_lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
+                const doujin::FetchTurn turn(gate_, klass, [&] { abort.check(); });
                 if (const auto now = Clock::now(); now - queued >= std::chrono::milliseconds(250))
                     console::print(("DoujinStyle: archive range waited " + elapsed_text(queued, now) +
-                                    " for byte " + std::to_string(at)).c_str());
+                                    " for byte " + std::to_string(at) + " (" + doujin::read_class_name(klass) + ")").c_str());
                 abort.check();
                 count = copy_cached(at, dst + written, wanted - written);
                 if (!count) count = fetch_and_copy(at, limit, read_ahead, exact_range_limit,
@@ -981,7 +983,7 @@ private:
     const char* last_protocol_ = "";
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
-    std::timed_mutex fetch_mutex_;
+    doujin::FetchGate gate_;
     std::timed_mutex member_mutex_;
     doujin::ZipMemberCache members_;
     std::mutex cache_mutex_;
@@ -1071,9 +1073,10 @@ class RangeCursor : public file_readonly {
 public:
     using Overlay = std::optional<std::pair<std::uint64_t, std::vector<std::uint8_t>>>;  // member-relative
     RangeCursor(std::shared_ptr<RangeObject> resource, std::uint64_t start, std::uint64_t length,
-                doujin::SingleMemberZip envelope = {}, Overlay overlay = std::nullopt) :
+                doujin::SingleMemberZip envelope = {}, Overlay overlay = std::nullopt,
+                doujin::ReaderRole role = doujin::ReaderRole::playback) :
         resource_(std::move(resource)), start_(start), length_(length), envelope_(std::move(envelope)),
-        overlay_(std::move(overlay)) {}
+        overlay_(std::move(overlay)), role_(role) {}
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
         auto* output = static_cast<unsigned char*>(buffer);
@@ -1092,8 +1095,11 @@ public:
                 count = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, trailer_at - position_));
                 // Exact demand at startup and after seeks; growing windows while reads stay sequential.
                 const auto at = start_ + position_ - header;
+                const auto sequential = tracker_.sequential(at);
+                const auto klass = doujin::read_class(role_, sequential);
                 if (resource_->read_at(at, output + written, count, abort,
-                                       static_cast<std::size_t>(tracker_.read_ahead(at)), start_ + length_) != count)
+                                       static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential)),
+                                       start_ + length_, stream_block_size, klass) != count)
                     throw exception_io_data("Short read from remote ZIP member");
                 tracker_.consumed(at, count);
                 if (overlay_)
@@ -1127,6 +1133,7 @@ private:
     t_filesize position_ = 0;
     doujin::StoredReadTracker tracker_;
     Overlay overlay_;
+    doujin::ReaderRole role_;
 };
 
 std::optional<doujin::ZipMember> locate_member(RangeObject& resource, std::string_view member, abort_callback& abort,
@@ -1221,7 +1228,8 @@ public:
     }
 
     t_size read_at(std::uint64_t at, void* data, t_size bytes, abort_callback& abort,
-                   doujin::DecoderIoBudget* budget = nullptr, bool playback = false, bool sequential = false) {
+                   doujin::DecoderIoBudget* budget = nullptr, bool playback = false, bool sequential = false,
+                   doujin::ReadClass klass = doujin::ReadClass::interactive) {
         const auto wanted = static_cast<t_size>(std::min<std::uint64_t>(bytes, size() - at));
         if (!wanted) return 0;
         const auto end = at + wanted;
@@ -1244,7 +1252,7 @@ public:
                     console::print(("DoujinStyle: uncached DEFLATE read at member byte " + std::to_string(at) +
                         " needs inflation from byte " + std::to_string(lane.ready)).c_str());
                 }
-                pump(lane, end, abort, budget, playback, sequential);
+                pump(lane, end, abort, budget, playback, sequential, klass);
             } catch (const IoBudgetExceeded&) { throw; }
             catch (const exception_aborted&) { throw; }
             catch (...) { failure_ = std::current_exception(); throw; }
@@ -1274,11 +1282,12 @@ private:
     }
 
     void pump(Lane& lane, std::uint64_t end, abort_callback& abort, doujin::DecoderIoBudget* budget,
-              bool playback, bool sequential) {
+              bool playback, bool sequential, doujin::ReadClass klass) {
         if (lane.input_used == lane.input_size && lane.fetched < entry_.packed_size) {
             // The inflater needs a small compressed input window even for a short decoder read.
             const auto need = end > lane.ready ? end - lane.ready : 0;
-            const auto input_window = doujin::deflate_input_window(need, playback, sequential);
+            auto input_window = doujin::deflate_input_window(need, playback, sequential);
+            if (klass == doujin::ReadClass::background) input_window = std::min(input_window, doujin::background_window);
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {
                 budget->reject();
@@ -1287,7 +1296,7 @@ private:
             const auto wanted = static_cast<std::size_t>(std::min({input_window, entry_.packed_size - lane.fetched, available}));
             lane.input.resize(wanted);
             if (resource_->read_at(entry_.offset + lane.fetched, lane.input.data(), wanted, abort,
-                                   0, entry_.offset + entry_.packed_size, wanted) != wanted)
+                                   0, entry_.offset + entry_.packed_size, wanted, klass) != wanted)
                 throw exception_io_data("Short read from compressed ZIP member");
             if (budget) budget->consumed_compressed(wanted);
             lane.fetched += wanted;
@@ -1348,9 +1357,13 @@ std::shared_ptr<DeflatedMember> shared_deflated_member(const std::shared_ptr<Ran
 
 class DeflateCursor : public file_readonly {
 public:
-    explicit DeflateCursor(std::shared_ptr<DeflatedMember> member) : member_(std::move(member)) {}
+    explicit DeflateCursor(std::shared_ptr<DeflatedMember> member, doujin::ReaderRole role = doujin::ReaderRole::playback) :
+        member_(std::move(member)), role_(role) {}
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
-        const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_);
+        const auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
+            : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
+            : (coalescing_ && sequential_ ? doujin::ReadClass::streaming : doujin::ReadClass::interactive);
+        const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
         position_ += done;
         sequential_ = done != 0;
         return done;
@@ -1374,12 +1387,15 @@ private:
     t_filesize position_ = 0;
     std::atomic<bool> coalescing_{false};
     bool sequential_ = false;
+    doujin::ReaderRole role_;
 };
 
 file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
-                             abort_callback& abort) {
-    if (entry.method == 0) return fb2k::service_new<RangeCursor>(resource, entry.offset, entry.size);
-    return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort));
+                             abort_callback& abort, doujin::ReaderRole role = doujin::ReaderRole::playback) {
+    if (entry.method == 0)
+        return fb2k::service_new<RangeCursor>(resource, entry.offset, entry.size, doujin::SingleMemberZip{},
+                                              std::nullopt, role);
+    return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
 }
 
 // CUE track starts in SEEKTABLE-less FLAC images: frame positions are learned once (bounded by the
@@ -1391,7 +1407,8 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
     try {
         const auto end = entry.offset + entry.size;
         std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
-        if (resource.read_at(entry.offset, head.data(), head.size(), abort, 0, end) != head.size()) return {};
+        if (resource.read_at(entry.offset, head.data(), head.size(), abort, 0, end, stream_block_size,
+                             doujin::ReadClass::interactive) != head.size()) return {};
         const auto meta = doujin::flac::parse_metadata(head);
         if (!meta || meta->has_seektable || !meta->padding) return {};
         const auto capacity = doujin::flac::seektable_capacity(*meta->padding);
@@ -1410,7 +1427,8 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
         const auto before = resource.range_count();
         const doujin::flac::ReadAt read = [&](std::uint64_t at, std::size_t n) {
             std::vector<std::uint8_t> data(n);
-            data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end));
+            data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end, stream_block_size,
+                                         doujin::ReadClass::interactive));
             return data;
         };
         const auto point = doujin::flac::locate(target, *meta, entry.size, read, 64 * 1024, 24, known);
@@ -1780,7 +1798,8 @@ private:
 
 file::ptr archive_art_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::Descriptor& track,
                              const doujin::ZipMember& member, const std::string& name, abort_callback& abort) {
-    if (member.method == 0 || host_deflate_api()) return open_member_cursor(resource, member, abort);
+    if (member.method == 0 || host_deflate_api())
+        return open_member_cursor(resource, member, abort, doujin::ReaderRole::metadata);
     auto locator = doujin::encode_hex(track.url);
     if (!track.referrer.empty()) locator += "." + doujin::encode_hex(track.referrer);
     const auto outer = std::string(archive_prefix) + locator + "~" + doujin::encode_hex(name) +
@@ -1803,7 +1822,7 @@ album_art_data_ptr extract_member_picture(const doujin::Descriptor& track,
             const auto entry = locate_member(*resource, track.member, abort, track.zip_locator);
             if (!entry || (entry->method == 8 && !host_deflate_api())) return {};
             compressed = entry->method == 8;
-            source = open_member_cursor(resource, *entry, abort);
+            source = open_member_cursor(resource, *entry, abort, doujin::ReaderRole::metadata);
         } else {
             filesystem::g_open_read(source, track.url.c_str(), abort);
         }
@@ -2313,9 +2332,10 @@ public:
                             std::to_string(entry->offset) + ":" + std::to_string(entry->size) + ":" +
                             std::to_string(entry->crc), descriptor_.track_frames->start, abort);
                         source = fb2k::service_new<RangeCursor>(resource, entry->offset, entry->size,
-                                                               doujin::SingleMemberZip{}, std::move(overlay));
+                                                               doujin::SingleMemberZip{}, std::move(overlay),
+                                                               reader_role());
                     } else {
-                        source = open_member_cursor(resource, *entry, abort);
+                        source = open_member_cursor(resource, *entry, abort, reader_role());
                     }
                 } else {
                     const auto outer = std::string(archive_prefix) + locator + std::string(zip_container.outer_suffix);
@@ -2680,6 +2700,9 @@ private:
     unsigned budgeted_flags_ = 0;
     bool first_audio_ = true, metadata_pending_ = false, playback_ = false;
     doujin::track_range::Window range_{std::nullopt};  // CUE track window (whole member when absent)
+    // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
+    // compete with playback for the archive's one transport.
+    doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::background; }
     bool trace_bitrate_ = false, reported_native_live_ = false;
     bool sampled_legacy_info_ = false, have_legacy_live_baseline_ = false;
     file_info_impl legacy_live_baseline_, legacy_live_info_;

@@ -32,7 +32,9 @@ inline std::optional<std::pair<std::uint64_t, std::uint64_t>> member_opening_win
 // Contiguity tracker for one cursor: any non-contiguous read (seek, bisection probe) restarts it.
 class StoredReadTracker {
 public:
-    std::uint64_t read_ahead(std::uint64_t at) const { return stored_read_ahead(at == end_ ? sequential_ : 0); }
+    std::uint64_t read_ahead(std::uint64_t at) const { return stored_read_ahead(sequential(at)); }
+    // Contiguous bytes read so far if `at` continues them, else 0.
+    std::uint64_t sequential(std::uint64_t at) const { return at == end_ ? sequential_ : 0; }
     void consumed(std::uint64_t at, std::uint64_t bytes) {
         sequential_ = (at == end_ ? sequential_ : 0) + bytes;
         end_ = at + bytes;
