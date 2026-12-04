@@ -28,6 +28,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tools\build_profile.ps1')
+. (Join-Path $PSScriptRoot '..\tools\size_metrics.ps1')
 $profile = Resolve-DoujinBuildProfile -LockPath (Join-Path $PSScriptRoot '..\tools\windows-toolchain-lock.json') `
     -MsvcToolsVersion $MsvcToolsVersion -WindowsSdkVersion $WindowsSdkVersion `
     -PinnedMsvcOnly:$PinnedMsvcOnly -UnqualifiedDevelopment:$UnqualifiedDevelopment `
@@ -244,6 +245,13 @@ try {
     if (Test-Path $component) { Remove-Item $component }
     & py -3 (Join-Path $PSScriptRoot '..\tools\package_component.py') $component @entries
     if ($LASTEXITCODE) { throw 'Deterministic component packaging failed.' }
+    # Size report (tools/size_metrics.ps1): every build prints what it ships.
+    foreach ($arch in $Platform) {
+        $binaries = @('foo_doujinstyle.dll', 'publish_references.exe') |
+            ForEach-Object { Join-Path $PSScriptRoot "build\$arch\$_" }
+        Get-DoujinSizeMetrics -Binaries $binaries -Architecture $arch | ForEach-Object { Write-Host $_ }
+    }
+    Get-DoujinSizeMetrics -Package $component | ForEach-Object { Write-Host $_ }
     Write-Output $component
 } finally {
     Remove-Item -LiteralPath $staging -Recurse -Force
