@@ -1633,14 +1633,15 @@ public:
 
     void install_buffering(abort_callback& abort) {
         if (const auto buffering = foobar2000_io::read_ahead_tools::tryGet()) {
-            file::ptr source;
+            // The typed cursor stays in this scope while `source` is used (as before 424): the
+            // strict analyzer cannot follow the SDK's reference count across an inner scope.
+            service_ptr_t<DeflateCursor> cursor;
             if (member_) {
-                auto cursor = fb2k::service_new<DeflateCursor>(member_);
+                cursor = fb2k::service_new<DeflateCursor>(member_);
                 cursor->start_coalescing();
-                source = cursor;
-            } else {
-                source = stored_.is_valid() ? stored_ : open_member_cursor(resource_, entry_, abort);
             }
+            file::ptr source = cursor.is_valid() ? file::ptr(cursor)
+                : stored_.is_valid() ? stored_ : open_member_cursor(resource_, entry_, abort);
             source->seek(position_, abort);
             buffering->open_file_helper(source, nullptr, abort);
             if (source.is_valid() && source->get_position(abort) == position_) {
