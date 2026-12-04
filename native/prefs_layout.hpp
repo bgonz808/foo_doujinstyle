@@ -1,0 +1,52 @@
+#pragma once
+// DoujinStyle preferences page layout in dialog units, with foobar2000-like compact metrics:
+// per location one title line, a tight break, then one row [path][Browse...][folder icon];
+// then the tracks hint, the index-status row with the Bangumi option beside it, and the rest of
+// the page for the session statistics section. One function places every control, for creation
+// and for resizing alike.
+#include <algorithm>
+#include <array>
+
+namespace doujin::prefs_layout {
+
+struct Box {
+    int left, top, right, bottom;
+};
+
+enum Slot : int {
+    catalog_title, catalog_path, catalog_browse, catalog_open,
+    tracks_title, tracks_path, tracks_browse, tracks_open, tracks_hint,
+    index_status, bangumi, statistics, slot_count
+};
+
+inline constexpr int margin = 7, title_height = 8, tight = 2, row_height = 14, section_gap = 7,
+                     related_gap = 4, browse_width = 50, icon_width = 16, status_width = 60,
+                     check_height = 10, min_path_width = 80;
+
+inline std::array<Box, slot_count> place(int width, int height) {
+    std::array<Box, slot_count> b{};
+    const int least = margin + min_path_width + related_gap + browse_width + related_gap + icon_width + margin;
+    const int right = std::max(width, least) - margin;
+    int y = margin;
+    const auto location = [&](Slot title, Slot path, Slot browse, Slot open) {
+        b[title] = {margin, y, right, y + title_height};
+        y += title_height + tight;
+        b[open] = {right - icon_width, y, right, y + row_height};
+        b[browse] = {b[open].left - related_gap - browse_width, y, b[open].left - related_gap, y + row_height};
+        b[path] = {margin, y, b[browse].left - related_gap, y + row_height};
+        y += row_height;
+    };
+    location(catalog_title, catalog_path, catalog_browse, catalog_open);
+    y += section_gap;
+    location(tracks_title, tracks_path, tracks_browse, tracks_open);
+    b[tracks_hint] = {margin, y + tight, right, y + tight + title_height};
+    y += tight + title_height + section_gap;
+    b[index_status] = {margin, y, margin + status_width, y + row_height};
+    const int check_top = y + (row_height - check_height) / 2;
+    b[bangumi] = {b[index_status].right + section_gap, check_top, right, check_top + check_height};
+    y += row_height + section_gap;
+    b[statistics] = {margin, y, right, std::max(y, height - margin)};
+    return b;
+}
+
+}  // namespace doujin::prefs_layout
