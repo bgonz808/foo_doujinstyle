@@ -835,12 +835,9 @@ private:
         for (unsigned attempt = 1;; ++attempt) {
             if (attempt > 1)
                 if (const auto count = copy_cached(at, out, wanted)) return count;
-            auto start = at;
-            // Audio cursors pass zero to fetch only the outstanding decoder/host request.
-            if (read_ahead) {
-                const auto aligned = at / block_size * block_size;
-                if (at - aligned < read_ahead) start = aligned;
-            }
+            // Exact reads pass zero; start/seek windows begin at the start position; other windows
+            // align down to the cache block (fetch_gate.hpp fetch_start).
+            auto start = doujin::fetch_start(at, read_ahead, klass, block_size);
             const auto window = read_ahead ? read_ahead : std::min(wanted, exact_range_limit);
             auto end = start + std::min<std::uint64_t>(limit - start, window) - 1;
             if (at < tail_.first) end = std::min(end, tail_.first - 1);
