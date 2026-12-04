@@ -43,9 +43,11 @@
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
@@ -1093,11 +1095,13 @@ private:
 class RangeCursor : public file_readonly {
 public:
     using Overlay = std::optional<std::pair<std::uint64_t, std::vector<std::uint8_t>>>;  // member-relative
+    // Sees each read's member bytes (member-relative offset) as fetched, before any overlay.
+    using Observer = std::function<void(std::uint64_t, std::span<const std::uint8_t>)>;
     RangeCursor(std::shared_ptr<RangeObject> resource, std::uint64_t start, std::uint64_t length,
                 doujin::SingleMemberZip envelope = {}, Overlay overlay = std::nullopt,
-                doujin::ReaderRole role = doujin::ReaderRole::playback) :
+                doujin::ReaderRole role = doujin::ReaderRole::playback, Observer observer = {}) :
         resource_(std::move(resource)), start_(start), length_(length), envelope_(std::move(envelope)),
-        overlay_(std::move(overlay)), role_(role) {
+        overlay_(std::move(overlay)), role_(role), observer_(std::move(observer)) {
         if (role_ == doujin::ReaderRole::playback)
             membership_.emplace(resource_->follow(), start_, start_ + length_);
     }
@@ -1130,6 +1134,7 @@ public:
                     throw exception_io_data("Short read from remote ZIP member");
                 tracker_.consumed(at, count);
                 if (membership_) membership_->played(at, at + count);
+                if (observer_) observer_(at - start_, std::span<const std::uint8_t>(output + written, count));
                 if (overlay_)
                     doujin::flac::apply_overlay(at - start_, std::span(output + written, count), overlay_->first,
                                                 overlay_->second);
@@ -1162,6 +1167,7 @@ private:
     doujin::StoredReadTracker tracker_;
     Overlay overlay_;
     doujin::ReaderRole role_;
+    Observer observer_;
     std::optional<FollowMembership> membership_;  // after resource_: leaves before it is released
 };
 
@@ -1436,13 +1442,79 @@ file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const
     return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
 }
 
-// CUE track starts in SEEKTABLE-less FLAC images: frame positions are learned once (bounded by the
-// points already known for the image), saved under the profile (tens of bytes per point), and served
-// to the decoder as a SEEKTABLE in place of the image's PADDING block (same length, so no audio offset
-// moves). A replay then reaches its start with one read. Any failure falls back to the plain cursor.
+// Saved seek map of one FLAC image under the profile (tens of bytes per point).
+std::vector<doujin::flac::SeekPoint> load_seek_map(const std::filesystem::path& file, const doujin::flac::Metadata& meta) {
+    std::ifstream in{file, std::ios::binary};
+    if (!in) return {};
+    const std::string saved((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(saved.data()), saved.size());
+    auto points = doujin::flac::decode_seek_map(bytes, meta);
+    return points ? std::move(*points) : std::vector<doujin::flac::SeekPoint>{};
+}
+
+void save_seek_map(const std::filesystem::path& file, const doujin::flac::Metadata& meta,
+                   std::span<const doujin::flac::SeekPoint> points) {
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    const auto temporary = std::filesystem::path(file).concat(L".tmp");
+    const auto bytes = doujin::flac::encode_seek_map(meta, points);
+    if (std::ofstream out{temporary, std::ios::binary | std::ios::trunc}) {
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        if (out) std::filesystem::rename(temporary, file, error);
+    }
+}
+
+// Seek points learned while a CUE track plays, from the frames in bytes playback reads anyway
+// (no extra requests), merged into the image's saved map when the track closes. The frame
+// holding the track's end is where the next track starts, so starting it needs no search.
+class SeekLearning {
+public:
+    SeekLearning(const doujin::flac::Metadata& meta, std::filesystem::path file, std::size_t capacity,
+                 std::uint64_t spacing, std::vector<std::uint64_t> targets) :
+        meta_(meta), file_(std::move(file)), capacity_(capacity), learner_(meta, spacing, std::move(targets)) {}
+    ~SeekLearning() {
+        try {
+            save();
+        } catch (...) {}
+    }
+    SeekLearning(const SeekLearning&) = delete;
+    SeekLearning& operator=(const SeekLearning&) = delete;
+
+    void observe(std::uint64_t member_offset, std::span<const std::uint8_t> bytes) {
+        std::lock_guard lock(mutex_);
+        learner_.observe(member_offset, bytes);
+    }
+
+private:
+    void save() {
+        std::lock_guard lock(mutex_);
+        const auto learned = learner_.points();
+        if (learned.empty()) return;
+        const auto known = load_seek_map(file_, meta_);  // another track may have saved since
+        const auto merged = doujin::flac::merge_points(known, learned, capacity_);
+        if (merged == known) return;
+        save_seek_map(file_, meta_, merged);
+        console::print(("DoujinStyle: CUE seek points learned during playback | " + std::to_string(merged.size()) +
+                        " saved for this image").c_str());
+    }
+
+    doujin::flac::Metadata meta_;
+    std::filesystem::path file_;
+    std::size_t capacity_;
+    std::mutex mutex_;
+    doujin::flac::PassiveLearner learner_;
+};
+
+// CUE tracks in SEEKTABLE-less FLAC images: track-start frame positions are found once (bounded by
+// the points already known for the image), saved under the profile, and served to the decoder as a
+// SEEKTABLE in place of the image's PADDING block (same length, so no audio offset moves). A replay
+// then reaches its start with one read. With `learning`, playback also learns points passively
+// (sparse grid + this track's end). Any failure falls back to the plain cursor.
 RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMember& entry,
-                                      const std::string& identity, std::uint64_t start_frames, abort_callback& abort,
-                                      doujin::ReadClass klass) {
+                                      const std::string& identity, const doujin::TrackFrames& frames,
+                                      abort_callback& abort, doujin::ReadClass klass,
+                                      std::shared_ptr<SeekLearning>* learning) {
     try {
         const auto end = entry.offset + entry.size;
         std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
@@ -1456,39 +1528,38 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
         const auto profile = filesystem::g_get_native_path(core_api::get_profile_path());
         const auto folder = std::filesystem::path(http_wide(profile.c_str())) / L"DoujinStyle" / L"SeekPoints";
         const auto file = folder / (http_wide(key.substr(0, 32)) + L".bin");
-        std::vector<doujin::flac::SeekPoint> known;
-        if (std::ifstream in{file, std::ios::binary}) {
-            const std::string saved((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            const std::span<const std::uint8_t> bytes(reinterpret_cast<const std::uint8_t*>(saved.data()), saved.size());
-            if (auto points = doujin::flac::decode_seek_map(bytes, *meta)) known = std::move(*points);
+        auto known = load_seek_map(file, *meta);
+        if (learning) {
+            // Sparse grid points use at most half the map; the rest stays for exact track starts.
+            const auto spacing = std::max<std::uint64_t>(1024 * 1024, entry.size * 2 / capacity);
+            std::vector<std::uint64_t> targets;
+            if (frames.end) targets.push_back(*frames.end * meta->sample_rate / 75);
+            *learning = std::make_shared<SeekLearning>(*meta, file, capacity, spacing, std::move(targets));
         }
-        const auto target = start_frames * meta->sample_rate / 75;
+        bool learned = false;
         const auto before = resource.range_count();
-        const doujin::flac::ReadAt read = [&](std::uint64_t at, std::size_t n) {
-            std::vector<std::uint8_t> data(n);
-            data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end, stream_block_size, klass));
-            return data;
-        };
-        const auto point = doujin::flac::locate(target, *meta, entry.size, read, 64 * 1024, 24, known);
-        if (!point) return {};
-        const bool learned = std::find(known.begin(), known.end(), *point) == known.end();
-        if (learned) {
-            known = doujin::flac::merge_points(known, std::span(&*point, 1), capacity);
-            std::error_code error;
-            std::filesystem::create_directories(folder, error);
-            const auto temporary = std::filesystem::path(file).concat(L".tmp");
-            const auto bytes = doujin::flac::encode_seek_map(*meta, known);
-            if (std::ofstream out{temporary, std::ios::binary | std::ios::trunc}) {
-                out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-                out.close();
-                if (out) std::filesystem::rename(temporary, file, error);
+        if (frames.start) {
+            const auto target = frames.start * meta->sample_rate / 75;
+            const doujin::flac::ReadAt read = [&](std::uint64_t at, std::size_t n) {
+                std::vector<std::uint8_t> data(n);
+                data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end, stream_block_size, klass));
+                return data;
+            };
+            const auto point = doujin::flac::locate(target, *meta, entry.size, read, 64 * 1024, 24, known);
+            if (!point) return {};
+            learned = std::find(known.begin(), known.end(), *point) == known.end();
+            if (learned) {
+                known = doujin::flac::merge_points(known, std::span(&*point, 1), capacity);
+                save_seek_map(file, *meta, known);
             }
         }
+        if (known.empty()) return {};
         auto overlay = doujin::flac::seektable_overlay(*meta->padding, known);
         if (!overlay) return {};
-        console::print((std::string("DoujinStyle: CUE seek point ") + (learned ? "learned" : "reused") + " | " +
-                        std::to_string(known.size()) + " saved for this image | " +
-                        std::to_string(resource.range_count() - before) + " ranges to locate").c_str());
+        if (frames.start)
+            console::print((std::string("DoujinStyle: CUE seek point ") + (learned ? "learned" : "reused") + " | " +
+                            std::to_string(known.size()) + " saved for this image | " +
+                            std::to_string(resource.range_count() - before) + " ranges to locate").c_str());
         return std::pair{static_cast<std::uint64_t>(meta->padding->header_offset), std::move(*overlay)};
     } catch (const exception_aborted&) {
         throw;
@@ -2373,6 +2444,7 @@ public:
         playback_deflate_.reset();
         playback_member_.reset();
         budgeted_source_.reset();
+        seek_learning_.reset();
         budgeted_member_.reset();
         archive_resource_.reset();
         first_audio_ = true;
@@ -2435,14 +2507,19 @@ public:
                     if (playback_member_) {
                         playback_deflate_ = fb2k::service_new<DeflateCursor>(playback_member_);
                         source = playback_deflate_;
-                    } else if (entry->method == 0 && descriptor_.track_frames && descriptor_.track_frames->start) {
+                    } else if (entry->method == 0 && descriptor_.track_frames) {
                         auto overlay = cue_seek_overlay(*resource, *entry, descriptor_.url + "\n" +
                             std::to_string(entry->offset) + ":" + std::to_string(entry->size) + ":" +
-                            std::to_string(entry->crc), descriptor_.track_frames->start, abort,
-                            doujin::read_class(reader_role(), 0));
+                            std::to_string(entry->crc), *descriptor_.track_frames, abort,
+                            doujin::read_class(reader_role(), 0), playback_ ? &seek_learning_ : nullptr);
+                        RangeCursor::Observer observer;
+                        if (seek_learning_)
+                            observer = [learning = seek_learning_](std::uint64_t at, std::span<const std::uint8_t> bytes) {
+                                learning->observe(at, bytes);
+                            };
                         source = fb2k::service_new<RangeCursor>(resource, entry->offset, entry->size,
                                                                doujin::SingleMemberZip{}, std::move(overlay),
-                                                               reader_role());
+                                                               reader_role(), std::move(observer));
                     } else {
                         source = open_member_cursor(resource, *entry, abort, reader_role());
                     }
@@ -2848,6 +2925,7 @@ private:
     unsigned budgeted_flags_ = 0;
     bool first_audio_ = true, metadata_pending_ = false, playback_ = false;
     doujin::track_range::Window range_{std::nullopt};  // CUE track window (whole member when absent)
+    std::shared_ptr<SeekLearning> seek_learning_;  // saved into the image's seek map when released
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
     // compete with playback for the archive's one transport.
     doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::background; }

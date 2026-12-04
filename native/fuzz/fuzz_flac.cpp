@@ -24,6 +24,23 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         if (!(point->sample <= target && target < point->sample + point->frame_samples)) __builtin_trap();
         if (points.empty() || points.back().sample < point->sample) points.push_back(*point);
     }
+    // Passive learning over the same bytes in uneven pieces: every learned point is a frame
+    // header at its offset with the point's first sample.
+    doujin::flac::PassiveLearner learner(*metadata, 1 + size / 7, {metadata->total_samples / 3});
+    std::size_t at = 0;
+    std::size_t step = 1 + (size ? data[size - 1] : 0);
+    while (at < size) {
+        const auto n = std::min(step, size - at);
+        learner.observe(at, bytes.subspan(at, n));
+        at += n;
+        step = step * 3 % 4093 + 1;
+    }
+    for (const auto& learned : learner.points()) {
+        const auto offset = metadata->audio_offset + learned.offset;
+        if (offset >= size) __builtin_trap();
+        const auto header = doujin::flac::parse_header(bytes.subspan(offset), metadata->shape);
+        if (!header || header->first_sample != learned.sample) __builtin_trap();
+    }
     if (metadata->padding && !points.empty()) {
         const auto overlay = doujin::flac::seektable_overlay(*metadata->padding, points);
         if (overlay && overlay->size() != 4 + metadata->padding->length) __builtin_trap();
