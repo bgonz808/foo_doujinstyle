@@ -108,8 +108,8 @@ private:
 };
 
 // Background readers of a member being played (waveform seekbars, analysis) follow the
-// playback reader instead of racing ahead of it: they may read what playback has fetched plus
-// a short lead, and wait for the rest, so the bytes are fetched once and reused from the
+// playback reader instead of racing ahead of it: nothing before playback's own first read,
+// then what playback has fetched plus a short lead; they wait for the rest, so the bytes are fetched once and reused from the
 // shared cache. Reads outside every playback run are "unfollowed" (no playback to follow).
 // Coordinates are those of the owner: archive offsets for stored members, uncompressed member
 // offsets for a shared inflater.
@@ -123,7 +123,7 @@ public:
     Reader join(std::uint64_t begin, std::uint64_t end) {
         std::lock_guard lock(mutex_);
         const auto id = next_++;
-        readers_.emplace(id, Run{begin, end, begin, begin});
+        readers_.emplace(id, Run{begin, end, begin, begin, false});
         ++version_;
         return id;
     }
@@ -145,11 +145,12 @@ public:
             const auto found = readers_.find(id);
             if (found == readers_.end()) return;
             auto& run = found->second;
-            if (at >= run.start && at <= run.high) {
+            if (run.started && at >= run.start && at <= run.high) {
                 run.high = std::max(run.high, end);
             } else {
                 run.start = at;
                 run.high = end;
+                run.started = true;
             }
             ++version_;
         }
@@ -182,13 +183,19 @@ private:
     struct Run {
         std::uint64_t begin, end;  // the playback reader's member
         std::uint64_t start, high; // current contiguous run of playback reads
+        bool started;              // no frontier until playback's own first read
     };
 
     Decision decide_locked(std::uint64_t at, std::uint64_t end) const {
         auto decision = Decision::unfollowed;
         for (const auto& item : readers_) {
             const auto& run = item.second;
-            if (at < run.start || at < run.begin || at >= run.end) continue;
+            if (at < run.begin || at >= run.end) continue;
+            if (!run.started) {  // playback has not fetched yet: let it go first
+                decision = Decision::wait;
+                continue;
+            }
+            if (at < run.start) continue;
             if (end <= run.high + lead) return Decision::allow;
             decision = Decision::wait;
         }
