@@ -195,9 +195,10 @@ inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, 
     return thinned;
 }
 
-// Seek points learned from bytes playback reads anyway (no extra requests): sparse points about
-// one per `spacing` bytes, plus the exact frame holding each target sample (a CUE track's end,
-// where the next track starts). A frame is accepted only when a later header in the same
+// Seek points learned from bytes playback reads anyway (no extra requests): sparse points on a
+// fixed grid (the first frame after each multiple of `spacing` from the audio start, learned only
+// when that boundary was observed, so every listen learns the same frames), plus the exact frame
+// holding each target sample (a CUE track's end, where the next track starts). A frame is accepted only when a later header in the same
 // contiguous bytes continues its samples, so a CRC-valid header-shaped run inside audio is never
 // learned. Memory is bounded: at most `max_frame` undecided bytes are carried; a jump clears them.
 class PassiveLearner {
@@ -205,17 +206,22 @@ public:
     static constexpr std::size_t max_frame = 128 * 1024;
 
     PassiveLearner(const Metadata& m, std::uint64_t spacing, std::vector<std::uint64_t> targets) :
-        meta_(m), spacing_(spacing), targets_(std::move(targets)), next_(m.audio_offset) {}
+        meta_(m), spacing_(std::max<std::uint64_t>(spacing, 1)), targets_(std::move(targets)),
+        next_(m.audio_offset) {}
 
     // `bytes` are the member's bytes at member offset `at`, as playback read them.
     void observe(std::uint64_t at, std::span<const std::uint8_t> bytes) {
         const auto end = at + bytes.size();
+        if (at != run_end_) {  // a new contiguous run (the first bytes, or a seek)
+            carry_.clear();
+            next_ = grid_at_or_after(std::max<std::uint64_t>(at, meta_.audio_offset));
+        }
+        run_end_ = end;
         if (end <= meta_.audio_offset) return;
         if (at < meta_.audio_offset) {
             bytes = bytes.subspan(static_cast<std::size_t>(meta_.audio_offset - at));
             at = meta_.audio_offset;
         }
-        if (!carry_.empty() && at != carry_at_ + carry_.size()) carry_.clear();
         if (carry_.empty()) {
             if (targets_.empty() && end <= next_) return;  // nothing to learn from these bytes
             carry_at_ = at;
@@ -281,10 +287,15 @@ private:
         });
         if (at >= next_) {
             wanted = true;
-            next_ = at + spacing_;
+            next_ = grid_at_or_after(at + 1);
         }
         if (wanted)
             points_.push_back({header.first_sample, at - meta_.audio_offset, static_cast<std::uint16_t>(header.block_size)});
+    }
+
+    std::uint64_t grid_at_or_after(std::uint64_t at) const {
+        const auto relative = at - meta_.audio_offset;
+        return meta_.audio_offset + (relative + spacing_ - 1) / spacing_ * spacing_;
     }
 
     Metadata meta_;
@@ -293,6 +304,7 @@ private:
     std::uint64_t next_;
     std::vector<std::uint8_t> carry_;
     std::uint64_t carry_at_ = 0;
+    std::uint64_t run_end_ = ~std::uint64_t{0};
     std::vector<SeekPoint> points_;
 };
 
