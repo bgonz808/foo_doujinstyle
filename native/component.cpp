@@ -19,6 +19,7 @@
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
+#include "session_linger.hpp"
 #include "art_sources.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
@@ -721,6 +722,15 @@ public:
     }
 
     std::uint64_t size() const { return size_; }
+    // For keeping the session between tracks: when it was last read, and dropping its bulk.
+    std::chrono::steady_clock::time_point last_used() const {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::steady_clock::duration(used_.load(std::memory_order_relaxed)));
+    }
+    void thin() {
+        std::lock_guard lock(cache_mutex_);
+        spans_.thin();
+    }
     // Playback runs over stored members (archive offsets), for background readers to follow.
     doujin::PlaybackFollow& follow() { return follow_; }
     std::uint64_t body_bytes() const { return body_bytes_.load(); }
@@ -772,6 +782,7 @@ public:
                         std::size_t read_ahead = block_size, std::uint64_t end_limit = UINT64_MAX,
                         std::size_t exact_range_limit = stream_block_size,
                         doujin::ReadClass klass = doujin::ReadClass::metadata) {
+        used_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         const auto limit = std::min(size_, end_limit);
         if (at >= limit) return 0;
         auto* dst = static_cast<unsigned char*>(output);
@@ -983,6 +994,7 @@ private:
 
     using Clock = std::chrono::steady_clock;
     const Clock::time_point started_ = Clock::now();
+    std::atomic<Clock::rep> used_{Clock::now().time_since_epoch().count()};
     Clock::time_point last_progress_ = started_;
     std::atomic<std::uint64_t> body_bytes_ = 0;
     std::atomic<unsigned> responses_ = 0;
@@ -1001,6 +1013,63 @@ private:
     doujin::SpanCache spans_{16, 16 * stream_block_size, 1024 * 1024};
 };
 
+// Archive sessions kept between tracks (session_linger.hpp): the next track of the same archive
+// reuses the connection, resolved link and cached header. The session in use stays whole until
+// idle 60 s; idle or superseded sessions keep only their run starts for 10 min (at most two).
+struct KeptSessions {
+    std::mutex mutex;
+    doujin::SessionLinger<RangeObject> linger{std::chrono::seconds(60), std::chrono::minutes(10), 2};
+    bool sweep_scheduled = false;
+};
+
+KeptSessions& kept_sessions() {
+    static KeptSessions kept;
+    return kept;
+}
+
+void sweep_kept_sessions();
+
+// With kept.mutex held: arm the main-thread timer for the next deadline, once.
+void schedule_session_sweep(KeptSessions& kept) {
+    if (kept.sweep_scheduled) return;
+    const auto next = kept.linger.next_deadline();
+    if (!next) return;
+    const auto wait = std::max<std::chrono::steady_clock::duration>(
+        *next - std::chrono::steady_clock::now(), std::chrono::seconds(1));
+    const double seconds = std::chrono::duration<double>(wait).count();
+    kept.sweep_scheduled = true;
+    fb2k::inMainThread([seconds] { fb2k::callLater(seconds, [] { sweep_kept_sessions(); }); });
+}
+
+void sweep_kept_sessions() {
+    auto& kept = kept_sessions();
+    std::lock_guard lock(kept.mutex);
+    kept.sweep_scheduled = false;
+    if (core_api::is_shutting_down()) {
+        kept.linger.clear();
+        return;
+    }
+    kept.linger.sweep(std::chrono::steady_clock::now());
+    schedule_session_sweep(kept);
+}
+
+void keep_session(const std::string& key, const std::shared_ptr<RangeObject>& session) {
+    auto& kept = kept_sessions();
+    std::lock_guard lock(kept.mutex);
+    kept.linger.retain(key, session, std::chrono::steady_clock::now());
+    schedule_session_sweep(kept);
+}
+
+class KeptSessionsQuit : public initquit {
+public:
+    void on_quit() override {
+        auto& kept = kept_sessions();
+        std::lock_guard lock(kept.mutex);
+        kept.linger.clear();
+    }
+};
+initquit_factory_t<KeptSessionsQuit> kept_sessions_quit;
+
 using OpeningWindow = std::optional<std::pair<std::uint64_t, std::size_t>>;
 
 // First window of a stored member addressed by published member data (no ZIP tail needed).
@@ -1011,8 +1080,10 @@ OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
     return std::pair{window->first, static_cast<std::size_t>(window->second)};
 }
 
+// `keep`: a playback open; the session is kept between tracks and becomes the active one. Other
+// opens (art, background readers) share a live session but never keep or demote one.
 std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const std::string& referrer, abort_callback& abort,
-                                                 OpeningWindow opening = std::nullopt) {
+                                                 OpeningWindow opening = std::nullopt, bool keep = false) {
     struct OpenSlot {
         std::timed_mutex open;
         std::weak_ptr<RangeObject> resource;
@@ -1042,6 +1113,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
     if (auto live = slot->resource.lock()) {
         console::print(("DoujinStyle: reusing archive session | waited " +
                         elapsed_text(queued) + " for archive open").c_str());
+        if (keep) keep_session(url + "\n" + referrer, live);
         return live;
     }
     if (slot->failure && std::chrono::steady_clock::now() < slot->retry_after)
@@ -1068,6 +1140,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
         }
         slot->resource = opened;
         slot->failure = {};
+        if (keep) keep_session(url + "\n" + referrer, opened);
         return opened;
     } catch (const exception_aborted&) {
         throw;
@@ -2493,7 +2566,7 @@ public:
             if (!descriptor_.referrer.empty()) locator += "." + doujin::encode_hex(descriptor_.referrer);
             playback_stage("ZIP member open", [&] {
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort,
-                                                        member_opening(descriptor_.member_data));
+                                                        member_opening(descriptor_.member_data), playback_);
                 const auto& resource = archive_resource_;
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data
