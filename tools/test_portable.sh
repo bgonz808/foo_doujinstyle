@@ -105,6 +105,8 @@ timed fetch_gate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthrea
 timed fetch_gate_run build-linux/test_fetch_gate
 timed span_cache_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_span_cache.cpp -o build-linux/test_span_cache
 timed span_cache_run build-linux/test_span_cache
+timed prefs_layout_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_prefs_layout.cpp -o build-linux/test_prefs_layout
+timed prefs_layout_run build-linux/test_prefs_layout
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
