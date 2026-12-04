@@ -20,6 +20,7 @@
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
 #include "session_linger.hpp"
+#include "link_reuse.hpp"
 #include "art_sources.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
@@ -106,7 +107,7 @@ constexpr std::size_t zip_tail_bytes = 22 + 65535;
 // Indexed outer archives and synthesized single-member envelopes are ZIP containers today.
 // Other adapters select their own registry entry instead of adding call-site literals.
 const doujin::content::ArchiveFormat& zip_container = *doujin::content::archive_format(doujin::content::Kind::zip);
-constexpr auto mediafire_link_lifetime = std::chrono::minutes(5);
+const auto mediafire_link_lifetime = doujin::links::policy(doujin::links::Host::mediafire).lifetime;
 constexpr GUID track_input_id = {0x0266a6db, 0x0172, 0x4c94, {0xb5,0x81,0x67,0x71,0x5c,0x29,0x14,0x31}};
 using Bytes = std::vector<unsigned char>;
 using PlaybackClock = std::chrono::steady_clock;
@@ -119,7 +120,7 @@ advconfig_checkbox_factory_cached disable_http3("Disable HTTP/3 for native reque
     {0x6cae6ca1, 0xbd30, 0x42fb, {0x85,0xbe,0x62,0x3b,0x67,0xf6,0x32,0x9b}}, http_diagnostics_id, 1, false);
 advconfig_checkbox_factory_cached reuse_mediafire_link("Reuse recent MediaFire download links (experimental)",
     "doujinstyle.reuse_mediafire_link",
-    {0xb293c23d, 0x3e76, 0x483d, {0x89,0xdf,0x32,0x49,0xa3,0x22,0xdb,0x27}}, http_diagnostics_id, 2, false);
+    {0xb293c23d, 0x3e76, 0x483d, {0x89,0xdf,0x32,0x49,0xa3,0x22,0xdb,0x27}}, http_diagnostics_id, 2, true);
 advconfig_checkbox_factory_cached trace_decoder_bitrate("Trace decoder bitrate events", "doujinstyle.trace_bitrate",
     {0x302dd57f, 0x8f8f, 0x4eca, {0x9b,0x92,0x87,0x29,0x1f,0x4d,0x3c,0x66}}, http_diagnostics_id, 3, false);
 advconfig_string_factory catalog_priority("Catalog Number source order", "doujinstyle.catalog_priority",
@@ -1067,6 +1068,34 @@ public:
 };
 initquit_factory_t<KeptSessionsQuit> kept_sessions_quit;
 
+// Per-host circuit breaker for reused resolved links (link_reuse.hpp), shared by every open.
+struct LinkBreakers {
+    std::mutex mutex;
+    doujin::links::LinkBreaker breaker;
+};
+
+LinkBreakers& link_breakers() {
+    static LinkBreakers breakers;
+    return breakers;
+}
+
+bool link_breaker_try_fast(doujin::links::Host host) {
+    auto& breakers = link_breakers();
+    std::lock_guard lock(breakers.mutex);
+    return breakers.breaker.try_fast(host, std::chrono::steady_clock::now());
+}
+
+void link_breaker_result(doujin::links::Host host, bool worked) {
+    auto& breakers = link_breakers();
+    std::lock_guard lock(breakers.mutex);
+    if (worked) {
+        breakers.breaker.succeeded(host);
+    } else {
+        breakers.breaker.failed(host, std::chrono::steady_clock::now());
+        console::print("DoujinStyle: reused download links rest on the safe path for a while (they will be tried again)");
+    }
+}
+
 using OpeningWindow = std::optional<std::pair<std::uint64_t, std::size_t>>;
 
 // First window of a stored member addressed by published member data (no ZIP tail needed).
@@ -1116,7 +1145,11 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
     if (slot->failure && std::chrono::steady_clock::now() < slot->retry_after)
         std::rethrow_exception(slot->failure);
     try {
-        const bool experiment = reuse_mediafire_link.get() && mediafire_share(url);
+        // Resolved links are reused per host policy (link_reuse.hpp); a host whose reused link
+        // failed rests on the safe path for a cool-down, then tries the fast path again.
+        const auto host = mediafire_share(url) ? doujin::links::Host::mediafire : doujin::links::Host::direct;
+        const bool experiment = reuse_mediafire_link.get() && doujin::links::policy(host).reusable &&
+                                link_breaker_try_fast(host);
         if (slot->download && (!experiment || PlaybackClock::now() >= slot->download->expires))
             slot->download.reset();
         std::shared_ptr<RangeObject> opened;
@@ -1125,10 +1158,12 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
             try {
                 opened = std::make_shared<RangeObject>(url, referrer, abort, &*slot->download, opening);
                 console::print("DoujinStyle: recent MediaFire CDN link passed suffix range validation");
+                link_breaker_result(host, true);
             } catch (const exception_io_data&) {
                 abort.check();
                 slot->download.reset();
                 console::print("DoujinStyle: recent MediaFire CDN link failed; resolving share page");
+                link_breaker_result(host, false);
             }
         }
         if (!opened) {
