@@ -94,9 +94,6 @@ inline std::string publishable_catalog_formats_json() { return detail::publishab
 inline std::string publishable_catalog_formats_sql() { return detail::publishable_list('(', '\'', ')'); }
 
 // Decoder startup policy by content kind; the I/O budget itself is generic (DecoderIoBudget).
-struct StartupPolicy { Kind kind; bool bounded_decoder_startup; };
-inline constexpr StartupPolicy startup_policies[] = {{Kind::mp3, true}};
-
 inline std::string_view name(Kind kind) {
     constexpr std::string_view names[] = {"unknown", "flac", "wave", "ogg", "mp4", "mp3", "aac_adts", "aiff", "ape",
         "wavpack", "tta", "zip", "rar4", "rar5", "7z", "gzip", "jpeg", "png"};
@@ -106,11 +103,6 @@ inline std::string_view name(Kind kind) {
 inline const ArchiveFormat* archive_format(Kind kind) {
     for (const auto& format : archive_formats) if (format.kind == kind) return &format;
     return nullptr;
-}
-
-inline bool bounded_decoder_startup(Kind kind) {
-    for (const auto& policy : startup_policies) if (policy.kind == kind) return policy.bounded_decoder_startup;
-    return false;
 }
 
 inline Kind kind_from_extension(std::string_view filename) {

@@ -1292,7 +1292,7 @@ private:
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {
                 budget->reject();
-                throw IoBudgetExceeded("MP3 startup compressed-input limit reached");
+                throw IoBudgetExceeded("Decoder startup compressed-input limit reached");
             }
             const auto wanted = static_cast<std::size_t>(std::min({input_window, entry_.packed_size - lane.fetched, available}));
             lane.input.resize(wanted);
@@ -1460,26 +1460,38 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
     }
 }
 
+// Bounded decoder startup over any archive member and any audio format: compressed members
+// read through the shared inflater (compressed input counted), stored members through an
+// exact-range cursor (a far seek is one small request). Limits follow the member's storage.
 class BudgetedMemberFile : public file_readonly {
 public:
-    BudgetedMemberFile(std::shared_ptr<DeflatedMember> member, bool seekable) :
-        member_(std::move(member)), seekable_(seekable) {}
+    BudgetedMemberFile(std::shared_ptr<RangeObject> resource, doujin::ZipMember entry,
+                       std::shared_ptr<DeflatedMember> member, bool seekable) :
+        resource_(std::move(resource)), entry_(std::move(entry)), member_(std::move(member)),
+        seekable_(seekable), budget_(doujin::startup_limits(storage())) {}
 
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
         if (buffered_.is_valid()) return buffered_->read(buffer, bytes, abort);
-        const auto requested = static_cast<t_size>(std::min<std::uint64_t>(bytes, member_->size() - position_));
+        const auto requested = static_cast<t_size>(std::min<std::uint64_t>(bytes, entry_.size - position_));
         if (!budget_.allow_read(position_, requested)) {
-            console::print(("DoujinStyle: MP3 startup blocked read at member byte " + std::to_string(position_) +
+            console::print(("DoujinStyle: decoder startup blocked read at member byte " + std::to_string(position_) +
                 " | requested " + std::to_string(requested) + " bytes").c_str());
-            throw IoBudgetExceeded("MP3 decoder startup read limit reached");
+            throw IoBudgetExceeded("Decoder startup read limit reached");
         }
-        const auto done = member_->read_at(position_, buffer, requested, abort, &budget_);
+        t_size done = 0;
+        if (member_) {
+            done = member_->read_at(position_, buffer, requested, abort, &budget_);
+        } else {
+            if (!stored_.is_valid()) stored_ = open_member_cursor(resource_, entry_, abort);
+            stored_->seek(position_, abort);
+            done = stored_->read(buffer, requested, abort);
+        }
         position_ += done;
         return done;
     }
 
-    t_filesize get_size(abort_callback&) override { return seekable_ ? member_->size() : filesize_invalid; }
+    t_filesize get_size(abort_callback&) override { return seekable_ ? entry_.size : filesize_invalid; }
     t_filesize get_position(abort_callback& abort) override {
         return buffered_.is_valid() ? buffered_->get_position(abort) : position_;
     }
@@ -1487,10 +1499,10 @@ public:
     void seek(t_filesize at, abort_callback& abort) override {
         abort.check();
         if (!seekable_) throw exception_io_object_not_seekable();
-        if (at > member_->size()) throw exception_io_seek_out_of_range();
+        if (at > entry_.size) throw exception_io_seek_out_of_range();
         if (!budget_.allow_seek(at)) {
-            console::print(("DoujinStyle: MP3 startup blocked seek to member byte " + std::to_string(at)).c_str());
-            throw IoBudgetExceeded("MP3 decoder startup sought outside the prefix");
+            console::print(("DoujinStyle: decoder startup blocked seek to member byte " + std::to_string(at)).c_str());
+            throw IoBudgetExceeded("Decoder startup sought outside the prefix");
         }
         if (buffered_.is_valid()) buffered_->seek(at, abort);
         else position_ = at;
@@ -1507,23 +1519,37 @@ public:
     bool get_content_type(pfc::string_base&) override { return false; }
     bool rejected() const { return budget_.rejected(); }
     void permit_playback_reads() { budget_.finish(); }
+    // The decoder's metadata query after first audio gets a fresh allowance of the same kind.
+    void arm_metadata_query() { budget_.rearm(doujin::startup_limits(storage())); }
 
     void install_buffering(abort_callback& abort) {
         if (const auto buffering = foobar2000_io::read_ahead_tools::tryGet()) {
-            auto cursor = fb2k::service_new<DeflateCursor>(member_);
-            cursor->start_coalescing();
-            file::ptr source = cursor;
+            file::ptr source;
+            if (member_) {
+                auto cursor = fb2k::service_new<DeflateCursor>(member_);
+                cursor->start_coalescing();
+                source = cursor;
+            } else {
+                source = stored_.is_valid() ? stored_ : open_member_cursor(resource_, entry_, abort);
+            }
             source->seek(position_, abort);
             buffering->open_file_helper(source, nullptr, abort);
             if (source.is_valid() && source->get_position(abort) == position_) {
                 buffered_ = std::move(source);
-                console::print("DoujinStyle: MP3 running with foobar2000 playback buffering");
+                console::print("DoujinStyle: bounded decoder running with foobar2000 playback buffering");
             }
         }
     }
 
 private:
-    std::shared_ptr<DeflatedMember> member_;
+    doujin::MemberStorage storage() const {
+        return member_ ? doujin::MemberStorage::compressed : doujin::MemberStorage::stored;
+    }
+
+    std::shared_ptr<RangeObject> resource_;
+    doujin::ZipMember entry_;
+    std::shared_ptr<DeflatedMember> member_;  // null for stored members
+    file::ptr stored_;
     bool seekable_;
     t_filesize position_ = 0;
     file::ptr buffered_;
@@ -2356,11 +2382,14 @@ public:
                     path = std::string(member_prefix) + locator + "/" + descriptor_.filename;
                     if (entry->method == 8 && playback_)
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
-                    // Bounded decoder startup is chosen by sniffed member content (policy registry),
-                    // not by filename; the extension is only a tie-breaker for inconclusive bytes.
-                    if (metadata_pending_ && !descriptor_.track_frames && entry->method == 8 &&
-                        entry->size > doujin::DecoderIoBudget::compressed_limit &&
-                        doujin::content::bounded_decoder_startup(sniff_member(abort).kind)) {
+                    // Bounded decoder startup for every audio format and member storage. CUE tracks
+                    // are excluded: their track-start seek is deliberate and bounded by seek points.
+                    const auto storage = entry->method == 0 ? doujin::MemberStorage::stored
+                                                            : doujin::MemberStorage::compressed;
+                    if (metadata_pending_ && !descriptor_.track_frames &&
+                        (entry->method == 0 || playback_member_) &&
+                        doujin::startup_budget_needed(storage, entry->packed_size)) {
+                        if (playback_member_) (void)sniff_member(abort);  // logs a content/name conflict
                         budgeted_member_ = *entry;
                         budgeted_path_ = path;
                         budgeted_flags_ = flags;
@@ -2394,12 +2423,7 @@ public:
         if (playback_) doujin::host_trace::emit("component.track.open.end");
         if (budgeted_member_) {
             if (playback_) doujin::host_trace::emit("component.decoder.initialize.begin");
-            try { open_decoder_with_policy(true, abort); }
-            catch (const exception_aborted&) { throw; }
-            catch (...) {
-                if (!budgeted_source_.is_valid() || !budgeted_source_->rejected()) throw;
-                open_decoder_with_policy(false, abort);
-            }
+            open_decoder_from(doujin::StartupMode::bounded, abort);
             if (playback_) doujin::host_trace::emit("component.decoder.initialize.end");
             return;
         }
@@ -2458,16 +2482,19 @@ public:
         auto run = [&] {
             const auto result = playback_stage("audio decode", [&] { return decoder_->run(chunk, abort); });
             if (first_audio_ && budgeted_source_.is_valid() && budgeted_source_->rejected())
-                throw IoBudgetExceeded("MP3 startup reached its probe limit");
+                throw IoBudgetExceeded("Decoder startup reached its probe limit");
             return result;
         };
-        bool result;
-        try { result = run(); }
-        catch (const exception_aborted&) { throw; }
-        catch (...) {
-            if (!first_audio_ || !budgeted_source_.is_valid() || !budgeted_source_->can_seek() || !budgeted_source_->rejected()) throw;
-            open_decoder_with_policy(false, abort);
-            result = run();
+        bool result = false;
+        for (;;) {
+            try { result = run(); break; }
+            catch (const exception_aborted&) { throw; }
+            catch (...) {
+                if (!first_audio_ || !budgeted_source_.is_valid() || !budgeted_source_->rejected()) throw;
+                const auto next = doujin::next_startup_mode(startup_mode_);
+                if (!next) throw;
+                open_decoder_from(*next, abort);
+            }
         }
         if (result) sampled_legacy_info_ = false;
         if (result) {
@@ -2521,10 +2548,16 @@ public:
         } else if (!first_audio_ && metadata_pending_) {
             metadata_pending_ = false;
             if (budgeted_source_.is_valid()) {
-                // Querying the decoder for tags here can trigger another deep scan.
+                // The metadata query runs under a fresh allowance: a cheap tail read (stored
+                // member) succeeds; a deep scan is refused and the query skipped.
+                budgeted_source_->arm_metadata_query();
+                publish_metadata(decoder_, decoder_subsong_, abort);
+                if (budgeted_source_->rejected())
+                    console::print("DoujinStyle: decoder metadata query skipped (beyond the startup limit)");
+                budgeted_source_->permit_playback_reads();
                 try { budgeted_source_->install_buffering(abort); }
                 catch (const exception_aborted&) { throw; }
-                catch (...) { console::print("DoujinStyle: MP3 playback read-ahead unavailable"); }
+                catch (...) { console::print("DoujinStyle: bounded decoder read-ahead unavailable"); }
             } else {
                 publish_metadata(decoder_, decoder_subsong_, abort);
             }
@@ -2612,21 +2645,55 @@ private:
         return sniffed;
     }
 
-    void open_decoder_with_policy(bool seekable, abort_callback& abort) {
+    // Opens the decoder at `mode`, escalating (sequential, then unbounded) while the budget trips.
+    void open_decoder_from(doujin::StartupMode mode, abort_callback& abort) {
+        for (std::optional<doujin::StartupMode> step = mode; step; step = doujin::next_startup_mode(*step)) {
+            try {
+                open_decoder_with_policy(*step, abort);
+                return;
+            } catch (const exception_aborted&) {
+                throw;
+            } catch (...) {
+                if (*step == doujin::StartupMode::unbounded || !budgeted_source_.is_valid() ||
+                    !budgeted_source_->rejected()) throw;
+            }
+        }
+    }
+
+    void open_decoder_with_policy(doujin::StartupMode mode, abort_callback& abort) {
         decoder_.reset();
-        budgeted_source_ = fb2k::service_new<BudgetedMemberFile>(playback_member_, seekable);
-        console::print(seekable ? "DoujinStyle: bounded MP3 decoder startup" :
-            "DoujinStyle: MP3 startup probe exceeded its limit; retrying as a sequential stream");
+        startup_mode_ = mode;
+        file::ptr source;
+        if (mode == doujin::StartupMode::unbounded) {
+            // Every format's ordinary open: the bounded attempts' bytes stay in the shared cache.
+            budgeted_source_.reset();
+            console::print("DoujinStyle: decoder startup exceeded its limit as a stream too; opening unbounded");
+            if (playback_member_) {
+                playback_deflate_ = fb2k::service_new<DeflateCursor>(playback_member_);
+                source = playback_deflate_;
+            } else {
+                source = open_member_cursor(archive_resource_, *budgeted_member_, abort);
+            }
+        } else {
+            const bool seekable = mode == doujin::StartupMode::bounded;
+            budgeted_source_ = fb2k::service_new<BudgetedMemberFile>(archive_resource_, *budgeted_member_,
+                                                                     playback_member_, seekable);
+            source = budgeted_source_;
+            console::print(seekable ? "DoujinStyle: bounded decoder startup" :
+                "DoujinStyle: decoder startup probe exceeded its limit; retrying as a sequential stream");
+        }
+        const bool seekable = mode != doujin::StartupMode::sequential;
         input_decoder::ptr decoder;
-        playback_stage("MP3 audio decoder open", [&] {
-            input_entry::g_open_for_decoding(decoder, budgeted_source_, budgeted_path_.c_str(), abort, true);
+        playback_stage("audio decoder open", [&] {
+            input_entry::g_open_for_decoding(decoder, source, budgeted_path_.c_str(), abort, true);
         });
-        if (!decoder->get_subsong_count()) throw exception_io_data("Remote MP3 contains no playable track");
+        if (!decoder->get_subsong_count()) throw exception_io_data("Remote audio contains no playable track");
         decoder_subsong_ = decoder->get_subsong(0);
-        playback_stage("MP3 decoder initialization", [&] {
+        playback_stage("decoder initialization", [&] {
             decoder->initialize(decoder_subsong_, budgeted_flags_ | (seekable ? 0u : input_flag_no_seeking), abort);
         });
-        if (budgeted_source_->rejected()) throw IoBudgetExceeded("MP3 startup reached its probe limit");
+        if (budgeted_source_.is_valid() && budgeted_source_->rejected())
+            throw IoBudgetExceeded("Decoder startup reached its probe limit");
         decoder_ = std::move(decoder);
     }
 
@@ -2738,6 +2805,7 @@ private:
     std::shared_ptr<DeflatedMember> playback_member_;
     service_ptr_t<DeflateCursor> playback_deflate_;
     service_ptr_t<BudgetedMemberFile> budgeted_source_;
+    doujin::StartupMode startup_mode_ = doujin::StartupMode::bounded;
     std::string budgeted_path_;
     unsigned budgeted_flags_ = 0;
     bool first_audio_ = true, metadata_pending_ = false, playback_ = false;
