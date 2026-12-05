@@ -34,7 +34,7 @@ struct Axis {
     double low, high, low_log, high_log;
     bool bytes;
 };
-inline constexpr Axis time_axis{100, 1e8, 2, 8, false};  // 100 us - 100 s
+inline constexpr Axis time_axis{100, 1e9, 2, 9, false};  // 100 us - 1000 s (a MEGA start took 103 s)
 inline constexpr Axis bytes_axis{1024, 4294967296.0, 3.0102999566398120, 9.6329598612473980, true};  // 1 KiB - 4 GiB
 
 // A byte count in IEC units: 512 B, 1 KiB, 64 KiB, 1 MiB, 4 GiB (whole at powers of two).

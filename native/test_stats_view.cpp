@@ -44,7 +44,7 @@ int main() {
     assert(charts::pan(in, 10).high == 1e9 && near(decades(charts::pan(in, 10)), 3.5));
 
     // Resolution: the finest of 10/20/40/80 per decade keeping bars >= 6 px.
-    assert(charts::per_decade(full, 600) == 10);   // 60 bars of 10 px (20/decade would be 5 px)
+    assert(charts::per_decade(full, 600) == 10);   // 70 bars of 8.6 px (20/decade would be 4.3 px)
     assert(charts::per_decade(fitted, 500) == 80); // one decade, 80 bars of 6.25 px
     assert(charts::per_decade(charts::View{1e5, 1e7}, 500) == 40);
     assert(charts::per_decade(full, 100) == 10);   // never coarser than 10
@@ -55,7 +55,7 @@ int main() {
     for (int i = 0; i < 2; ++i) samples.push_back({1'100'000, Prior::warm_session});
     samples.push_back({4'000'000, Prior::known_start});
     samples.push_back({900, Prior::cached});          // 900 us: before the view
-    samples.push_back({200'000'000, Prior::nothing}); // 200 s: after the view (and the axis)
+    samples.push_back({2'000'000'000, Prior::nothing}); // 2000 s: after the view (and the axis)
     const auto binned = bin_samples(samples);
     const auto measure = [](std::string_view text) { return static_cast<int>(text.size()) * 6; };
     const auto plot = charts::lay_out(binned, fitted, 0, 800, 0, 100, measure, 4);
