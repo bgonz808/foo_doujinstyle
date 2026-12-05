@@ -27,6 +27,7 @@
 #include "archive_playback_stats.hpp"
 #include "connection_reuse.hpp"
 #include "link_estimate.hpp"
+#include "stream_policy.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "start_timeline.hpp"
@@ -54,6 +55,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <deque>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -153,6 +155,16 @@ advconfig_integer_factory_cached window_max_kib("Read window maximum (KiB)", "do
     {0xf7ef7039, 0x3f8c, 0x431c, {0xbb,0xdc,0x5a,0xea,0x65,0x74,0x2e,0xd6}}, http_diagnostics_id, 10, 2048, 256, 16384);
 advconfig_integer_factory_cached link_weight_percent("Link estimate weight of each new request (%)", "doujinstyle.link_weight",
     {0x3ec09b00, 0xd4a6, 0x4a76, {0x87,0x8d,0xe4,0x84,0x70,0xe7,0x90,0x77}}, http_diagnostics_id, 11, 25, 5, 100);
+advconfig_checkbox_factory_cached stream_reads("Stream sequential reads as one request", "doujinstyle.stream_reads",
+    {0xe47249a6, 0x5f5d, 0x432d, {0x89,0x36,0x2c,0xb2,0x79,0x6c,0xae,0x27}}, http_diagnostics_id, 12, true);
+advconfig_integer_factory_cached stream_start_kib("Stream after reading in order (KiB)", "doujinstyle.stream_start_kib",
+    {0x4f00db54, 0x7c39, 0x4ad2, {0x9e,0xaf,0x9e,0x7f,0xe3,0x5a,0x7f,0xe0}}, http_diagnostics_id, 13, 4096, 256, 65536);
+advconfig_integer_factory_cached stream_lead_mib("Stream at most this far ahead of its reader (MiB)", "doujinstyle.stream_lead_mib",
+    {0x3750b385, 0xcf4f, 0x4df3, {0xb1,0x00,0x8f,0x08,0x7b,0xc4,0x9a,0x48}}, http_diagnostics_id, 14, 8, 1, 256);
+advconfig_integer_factory_cached stream_idle_seconds("Stop a stream whose reader is quiet (s)", "doujinstyle.stream_idle_s",
+    {0xda3cf96e, 0x73de, 0x4dab, {0xb9,0xd1,0x9d,0xbd,0x1c,0xa4,0x05,0x4d}}, http_diagnostics_id, 15, 60, 1, 3600);
+advconfig_integer_factory_cached stream_max("Streams per archive", "doujinstyle.stream_max",
+    {0xdd6edcc3, 0xedd3, 0x4d6b, {0x88,0x17,0x99,0xe4,0x94,0xf2,0xdf,0x5d}}, http_diagnostics_id, 16, 3, 0, 8);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -1038,6 +1050,106 @@ public:
         stats_format_.store(static_cast<std::uint8_t>(format), std::memory_order_relaxed);
     }
 
+private:
+    struct Stream {
+        const void* reader = nullptr;
+        std::uint64_t origin = 0, start = 0, received = 0, end = 0, reader_at = 0;
+        std::chrono::steady_clock::time_point touched{};
+        std::deque<Span> chunks;  // [chunks.front().first, received)
+        std::pair<std::uint64_t, std::uint64_t> zone{1, 0};
+        bool ending = false, finished = false;
+        abort_callback_impl abort;
+        std::thread thread;
+    };
+
+public:
+    ~RangeObject() {
+        std::list<Stream> ending;
+        {
+            std::lock_guard lock(cache_mutex_);
+            for (auto& stream : streams_) stream.abort.abort();
+            ending.splice(ending.end(), streams_);
+        }
+        for (auto& stream : ending)
+            if (stream.thread.joinable()) stream.thread.join();
+    }
+
+    // A sequential reader that has read far enough in order gets one long request (hosts that close
+    // every connection make each window pay connect, TLS and slow start). Every read reports here.
+    void stream_reader(const void* reader, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
+                       std::uint64_t end) {
+        const auto settings = stream_settings();
+        std::list<Stream> finished;
+        {
+            std::lock_guard lock(cache_mutex_);
+            for (auto it = streams_.begin(); it != streams_.end();) {
+                const auto next = std::next(it);
+                if (it->finished && (it->ending || it->chunks.empty())) finished.splice(finished.end(), streams_, it);
+                it = next;
+            }
+            const auto found = std::find_if(streams_.begin(), streams_.end(),
+                                            [&](const Stream& stream) { return stream.reader == reader && !stream.ending; });
+            if (found != streams_.end()) {
+                found->reader_at = at;
+                found->touched = std::chrono::steady_clock::now();
+                if (found->finished) {
+                    if (doujin::stream::stop_reason(settings, at, found->origin, found->received, 0) !=
+                        doujin::stream::Stop::none)
+                        found->chunks.clear();
+                    while (!found->chunks.empty() &&
+                           doujin::stream::releasable(settings, found->chunks.front().first + found->chunks.front().data.size(), at))
+                        found->chunks.pop_front();
+                }
+            } else if (size_ && stats_host_ != doujin::stats::Host::mega && stream_failures_ < 3 &&
+                       doujin::stream::should_start(settings, klass, sequential) &&
+                       doujin::stream::room_for(settings, streams_.size())) {
+                end = std::min(end, size_);
+                const auto from = spans_.covered_until(at);
+                if (from < end) {
+                    auto& stream = streams_.emplace_back();
+                    stream.reader = reader;
+                    stream.origin = stream.reader_at = at;
+                    stream.start = stream.received = from;
+                    stream.end = end;
+                    stream.touched = std::chrono::steady_clock::now();
+                    stream.zone = doujin::stream::wait_zone(from, end, stream_window());
+                    in_flight_.push_back(stream.zone);
+                    try {
+                        stream.thread = std::thread([this, &stream, settings] { run_stream(stream, settings); });
+                    } catch (...) {
+                        in_flight_.pop_back();
+                        streams_.pop_back();
+                    }
+                }
+            }
+        }
+        for (auto& stream : finished) stream.thread.join();
+    }
+
+    // The reader is gone or has moved on; its stream stops after the read in progress.
+    void end_stream(const void* reader) noexcept {
+        std::lock_guard lock(cache_mutex_);
+        for (auto& stream : streams_)
+            if (stream.reader == reader && !stream.ending) {
+                stream.ending = true;
+                stream.chunks.clear();
+                stream.abort.abort();
+            }
+    }
+
+    static doujin::stream::Settings stream_settings() {
+        doujin::stream::Settings settings;
+        settings.enabled = stream_reads.get();
+        settings.start_after = static_cast<std::uint64_t>(stream_start_kib.get()) * 1024;
+        settings.max_lead = static_cast<std::uint64_t>(stream_lead_mib.get()) * 1024 * 1024;
+        settings.idle_seconds = static_cast<double>(stream_idle_seconds.get());
+        settings.max_streams = static_cast<std::size_t>(stream_max.get());
+        settings.max_lead = std::max(settings.max_lead, 2 * stream_window());  // a read never waits on its own stream's pause
+        return settings;
+    }
+
+    static std::uint64_t stream_window() { return static_cast<std::uint64_t>(window_max_kib.get()) * 1024; }
+
     std::size_t sized_window(std::size_t base, doujin::ReadClass klass) {
         if (!base || klass == doujin::ReadClass::interactive || klass == doujin::ReadClass::metadata) return base;
         doujin::link::Policy policy;
@@ -1121,6 +1233,172 @@ public:
     }
 
 private:
+    // Checks a range response against the archive as first seen; returns its Content-Range.
+    doujin::ContentRange checked_range(const HttpResponse& response, std::uint64_t byte_limit) {
+        const auto request = response.request.value;
+        const auto status = response.status;
+        const auto encoding = query_header(request, WINHTTP_QUERY_CONTENT_ENCODING);
+        if (!encoding.empty() && _wcsicmp(encoding.c_str(), L"identity") != 0)
+            throw exception_io_data("Archive response has unexpected Content-Encoding");
+        const auto range_header = query_header(request, WINHTTP_QUERY_CONTENT_RANGE);
+        const auto range = response.mega_range ? *response.mega_range : as_io([&] {
+            // Content-Range is an ASCII grammar. Reject non-ASCII bytes
+            // rather than truncating wchar_t values under Windows.
+            std::string ascii;
+            ascii.reserve(range_header.size());
+            for (const wchar_t unit : range_header) {
+                if (unit < 0x20 || unit > 0x7E)
+                    throw exception_io_data("Archive Content-Range is not ASCII");
+                ascii.push_back(static_cast<char>(unit));
+            }
+            return doujin::parse_content_range(ascii);
+        });
+        if (response.mega_range && status == 206 && range_header != L"bytes " + std::to_wstring(range.first) +
+            L"-" + std::to_wstring(range.last) + L"/" + std::to_wstring(range.size))
+            throw exception_io_data("MEGA storage returned a mismatched Content-Range");
+        const auto etag = response.mega_range ? std::wstring{} : query_header(request, WINHTTP_QUERY_ETAG);
+        const auto modified = response.mega_range ? std::wstring{} : query_header(request, WINHTTP_QUERY_LAST_MODIFIED);
+        const auto length = range.last - range.first + 1;
+        if (length > byte_limit) throw exception_io_data("Unexpectedly large HTTP range");
+        const auto content_length = query_header(request, WINHTTP_QUERY_CONTENT_LENGTH);
+        if (!content_length.empty() && content_length != std::to_wstring(length))
+            throw exception_io_data("Archive Content-Length disagrees with Content-Range");
+        if (size_ == 0) {
+            size_ = range.size;
+            if (!etag.starts_with(L"W/")) etag_ = etag;
+            modified_ = modified;
+        } else if (size_ != range.size || (!etag_.empty() && !etag.empty() && etag != etag_) ||
+                   (etag_.empty() && !modified_.empty() && !modified.empty() && modified != modified_)) {
+            throw exception_io_data("Archive changed while reading");
+        }
+        return range;
+    }
+
+    void run_stream(Stream& stream, doujin::stream::Settings settings) noexcept {
+        using SteadyClock = std::chrono::steady_clock;
+        const auto began = SteadyClock::now();
+        const auto start = stream.start, end = stream.end, origin = stream.origin;
+        const auto window = stream_window();
+        std::uint64_t received = start;
+        const char* reason = "finished";
+        bool failed = false;
+        try {
+            timeline_event(began, {}, reuse_key() + " stream from byte " + std::to_string(start));
+            HttpResponse response;
+            response.reuse_key = reuse_key();
+            const auto& validator = etag_.empty() ? modified_ : etag_;
+            transport_.begin("bytes=" + std::to_string(start) + "-" + std::to_string(end - 1), validator, false,
+                             stream.abort, response);
+            if (response.status != 206) {
+                reason = "refused";
+                failed = true;
+            } else {
+                const auto range = checked_range(response, end - start);
+                if (range.first != start || range.last != end - 1)
+                    throw exception_io_data("Archive host returned a mismatched byte range");
+                if (response.headers_at != PlaybackClock::time_point{} && response.headers_at > response.started)
+                    record_value(doujin::stats::Kind::first_byte, response.new_connection ? 0 : 1,
+                                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     response.headers_at - response.started).count()), 0);
+                PlaybackClock::time_point first_body{};
+                Bytes piece(block_size);
+                constexpr std::uint64_t sample_bytes = 4 * 1024 * 1024;  // one Throughput sample per 4 MiB read
+                std::uint64_t sample_received = 0;
+                SteadyClock::duration sample_time{};
+                while (received < end) {
+                    for (;;) {
+                        std::uint64_t reader_at;
+                        SteadyClock::time_point touched;
+                        {
+                            std::lock_guard lock(cache_mutex_);
+                            reader_at = stream.reader_at;
+                            touched = stream.touched;
+                        }
+                        const auto idle = std::chrono::duration<double>(SteadyClock::now() - touched).count();
+                        const auto stop = doujin::stream::stop_reason(settings, reader_at, origin, received, idle);
+                        if (stop != doujin::stream::Stop::none) {
+                            reason = stop == doujin::stream::Stop::jumped ? "reader moved away" : "reader idle";
+                            break;
+                        }
+                        if (!doujin::stream::should_pause(settings, received, reader_at)) break;
+                        stream.abort.check();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                    }
+                    if (std::string_view(reason) != "finished") break;
+                    stream.abort.check();
+                    const auto asked = SteadyClock::now();
+                    DWORD count = 0;
+                    const auto wanted = static_cast<DWORD>(std::min<std::uint64_t>(piece.size(), end - received));
+                    if (!response.read(piece.data(), wanted, &count) || !count) {
+                        reason = "connection ended";
+                        failed = received - start < window;
+                        break;
+                    }
+                    if (first_body == PlaybackClock::time_point{}) first_body = PlaybackClock::now();
+                    {
+                        std::lock_guard lock(cache_mutex_);
+                        auto& chunks = stream.chunks;
+                        if (!chunks.empty() && chunks.back().data.size() + count <= block_size)
+                            chunks.back().data.insert(chunks.back().data.end(), piece.begin(), piece.begin() + count);
+                        else
+                            chunks.push_back({received, Bytes(piece.begin(), piece.begin() + count)});
+                        received += count;
+                        stream.received = received;
+                        while (!chunks.empty() && doujin::stream::releasable(
+                                   settings, chunks.front().first + chunks.front().data.size(), stream.reader_at))
+                            chunks.pop_front();
+                        const auto zone = std::find(in_flight_.begin(), in_flight_.end(), stream.zone);
+                        stream.zone = doujin::stream::wait_zone(received, end, window);
+                        if (zone != in_flight_.end()) *zone = stream.zone;
+                    }
+                    in_flight_done_.notify_all();
+                    body_bytes_.fetch_add(count, std::memory_order_relaxed);
+                    sample_received += count;
+                    sample_time += SteadyClock::now() - asked;
+                    if (sample_received >= sample_bytes || received == end) {
+                        const auto seconds = std::chrono::duration<double>(sample_time).count();
+                        if (sample_received >= doujin::link::Estimate::throughput_floor && seconds > 0)
+                            record_value(doujin::stats::Kind::throughput, 2,
+                                         static_cast<std::uint64_t>(static_cast<double>(sample_received) / seconds),
+                                         sample_received);
+                        sample_received = 0;
+                        sample_time = {};
+                    }
+                }
+                report_http_body(response, static_cast<std::size_t>(received - start), first_body);
+            }
+        } catch (const exception_aborted&) {
+            reason = "stopped";
+        } catch (const std::exception& error) {
+            reason = "failed";
+            failed = true;
+            try {
+                console::print(("DoujinStyle: " + reuse_key() + " stream failed: " + error.what()).c_str());
+            } catch (...) {
+            }
+        } catch (...) {
+            reason = "failed";
+            failed = true;
+        }
+        if (failed) ++stream_failures_;
+        const auto took = SteadyClock::now() - began;
+        const auto bytes = received - start;
+        try {
+            timeline_event(began, took, reuse_key() + " stream " + std::to_string(bytes / 1024) + " KiB (" + reason + ")");
+            if (!core_api::is_shutting_down())
+                console::print(("DoujinStyle: " + reuse_key() + " streamed " + std::to_string(bytes / 1024) + " KiB from byte " +
+                                std::to_string(start) + " in " + elapsed_text(began) + " (" + reason + ")").c_str());
+            record(doujin::stats::Kind::request, 4, began, failed, bytes);
+        } catch (...) {
+        }
+        std::lock_guard lock(cache_mutex_);
+        if (std::string_view(reason) != "finished" && std::string_view(reason) != "connection ended") stream.chunks.clear();
+        const auto zone = std::find(in_flight_.begin(), in_flight_.end(), stream.zone);
+        if (zone != in_flight_.end()) in_flight_.erase(zone);
+        stream.finished = true;
+        in_flight_done_.notify_all();
+    }
+
     std::size_t copy_cached(std::uint64_t at, unsigned char* out, std::size_t wanted, bool consumed = false) {
         const auto copy = [&](const Span& span) -> std::size_t {
             if (at < span.first || at - span.first >= span.data.size()) return 0;
@@ -1132,7 +1410,11 @@ private:
         // The archive tail is immutable after opening and survives audio cache eviction.
         if (const auto count = copy(tail_)) return count;
         std::lock_guard lock(cache_mutex_);
-        return spans_.copy(at, out, wanted, consumed);
+        if (const auto count = spans_.copy(at, out, wanted, consumed)) return count;
+        for (const auto& stream : streams_)
+            for (const auto& chunk : stream.chunks)
+                if (const auto count = copy(chunk)) return count;
+        return 0;
     }
 
     std::size_t fetch_and_copy(std::uint64_t at, std::uint64_t limit, std::size_t read_ahead, std::size_t exact_range_limit,
@@ -1283,40 +1565,9 @@ private:
             throw exception_io_data(("MEGA archive range returned HTTP " + std::to_string(status)).c_str());
         if (!valid_status)
             throw exception_io_data(("Archive range returned HTTP " + std::to_string(status) + ", expected 206").c_str());
-        const auto encoding = query_header(request, WINHTTP_QUERY_CONTENT_ENCODING);
-        if (!encoding.empty() && _wcsicmp(encoding.c_str(), L"identity") != 0)
-            throw exception_io_data("Archive response has unexpected Content-Encoding");
-        const auto range_header = query_header(request, WINHTTP_QUERY_CONTENT_RANGE);
-        const auto range = response.mega_range ? *response.mega_range : as_io([&] {
-            // Content-Range is an ASCII grammar. Reject non-ASCII bytes
-            // rather than truncating wchar_t values under Windows.
-            std::string ascii;
-            ascii.reserve(range_header.size());
-            for (const wchar_t unit : range_header) {
-                if (unit < 0x20 || unit > 0x7E)
-                    throw exception_io_data("Archive Content-Range is not ASCII");
-                ascii.push_back(static_cast<char>(unit));
-            }
-            return doujin::parse_content_range(ascii);
-        });
-        if (response.mega_range && status == 206 && range_header != L"bytes " + std::to_wstring(range.first) +
-            L"-" + std::to_wstring(range.last) + L"/" + std::to_wstring(range.size))
-            throw exception_io_data("MEGA storage returned a mismatched Content-Range");
-        const auto etag = response.mega_range ? std::wstring{} : query_header(request, WINHTTP_QUERY_ETAG);
-        const auto modified = response.mega_range ? std::wstring{} : query_header(request, WINHTTP_QUERY_LAST_MODIFIED);
+        const auto range = checked_range(response, byte_limit);
         const auto length = range.last - range.first + 1;
-        if (length > byte_limit) throw exception_io_data("Unexpectedly large HTTP range");
         const auto content_length = query_header(request, WINHTTP_QUERY_CONTENT_LENGTH);
-        if (!content_length.empty() && content_length != std::to_wstring(length))
-            throw exception_io_data("Archive Content-Length disagrees with Content-Range");
-        if (size_ == 0) {
-            size_ = range.size;
-            if (!etag.starts_with(L"W/")) etag_ = etag;
-            modified_ = modified;
-        } else if (size_ != range.size || (!etag_.empty() && !etag.empty() && etag != etag_) ||
-                   (etag_.empty() && !modified_.empty() && !modified.empty() && modified != modified_)) {
-            throw exception_io_data("Archive changed while reading");
-        }
         Bytes bytes(static_cast<std::size_t>(length));
         Clock::time_point first;
         std::size_t offset = 0;
@@ -1433,6 +1684,8 @@ private:
     std::mutex cache_mutex_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> in_flight_;  // inclusive byte ranges being fetched
     std::condition_variable in_flight_done_;
+    std::list<Stream> streams_;  // fields under cache_mutex_, except abort and thread
+    std::atomic<unsigned> stream_failures_{0};
 
     // Waits while another request is fetching `at`; true when it waited.
     bool await_in_flight(std::uint64_t at, abort_callback& abort) {
@@ -1665,6 +1918,7 @@ public:
         if (role_ == doujin::ReaderRole::playback)
             membership_.emplace(resource_->follow(), start_, start_ + length_);
     }
+    ~RangeCursor() { if (resource_) resource_->end_stream(this); }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
         auto* output = static_cast<unsigned char*>(buffer);
@@ -1697,6 +1951,8 @@ public:
                 const int move = !last_end_ ? 3 : at == *last_end_ ? 0 : at > *last_end_ ? 1 : 2;
                 const auto distance = !last_end_ ? 0 : at > *last_end_ ? at - *last_end_ : *last_end_ - at;
                 const auto window = static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential));
+                if (role_ == doujin::ReaderRole::playback || role_ == doujin::ReaderRole::bulk)
+                    resource_->stream_reader(this, at, sequential, klass, start_ + length_);
                 if (resource_->read_at(at, output + written, count, abort, window,
                                        start_ + length_, stream_block_size, klass) != count)
                     throw exception_io_data("Short read from remote ZIP member");
@@ -1813,6 +2069,10 @@ public:
                      "-" + std::to_string(GetCurrentProcessId()), &seek_cache_budget,
                      doujin::normalize_checkpoint_mib(checkpoint_spacing.get()) * doujin::checkpoint_mib),
         prefix_(api, entry, nullptr, abort) {}
+    ~DeflatedMember() {
+        resource_->end_stream(&prefix_);
+        if (resumed_) resource_->end_stream(resumed_.get());
+    }
 
     std::uint64_t size() const { return entry_.size; }
     // Playback runs over this member (uncompressed offsets), for background readers to follow.
@@ -1889,6 +2149,7 @@ private:
             const auto* point = checkpoints_.at_or_before(at);
             if (point && point->output > lane->ready + block_size) {
                 const auto prior_input = lane->fetched;
+                if (resumed_) resource_->end_stream(resumed_.get());
                 resumed_ = as_io([&] { return std::make_unique<Lane>(api_, entry_, point, abort); });
                 if (point->input > prior_input) compressed_advance_.fetch_add(point->input - prior_input);
                 ++restore_count_;
@@ -1908,6 +2169,9 @@ private:
             auto input_window = doujin::deflate_input_window(need, playback, sequential, lane.fetched - lane.opened);
             if (klass == doujin::ReadClass::background) input_window = std::min(input_window, doujin::background_window);
             input_window = resource_->sized_window(static_cast<std::size_t>(input_window), klass);
+            if (playback || klass == doujin::ReadClass::bulk)
+                resource_->stream_reader(&lane, entry_.offset + lane.fetched, lane.fetched - lane.opened, klass,
+                                         entry_.offset + entry_.packed_size);
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {
                 budget->reject();

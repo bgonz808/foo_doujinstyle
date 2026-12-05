@@ -13,7 +13,7 @@ struct Settings {
     bool enabled = true;
     std::uint64_t start_after = 4 * 1024 * 1024;  // bytes read in order before a stream starts
     std::uint64_t max_lead = 8 * 1024 * 1024;     // how far the stream may run ahead of the reader
-    double idle_seconds = 10;                     // a reader quiet this long ends its stream
+    double idle_seconds = 60;                     // a reader quiet this long ends its stream
     std::size_t max_streams = 3;                  // per archive
     std::uint64_t keep_behind = 1024 * 1024;      // kept for small backward reads
 };
