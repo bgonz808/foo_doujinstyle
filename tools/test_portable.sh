@@ -141,6 +141,8 @@ timed start_timeline_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pt
 timed start_timeline_run build-linux/test_start_timeline
 timed art_queue_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_art_queue.cpp -o build-linux/test_art_queue
 timed art_queue_run build-linux/test_art_queue
+timed cover_fit_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_cover_fit.cpp -o build-linux/test_cover_fit
+timed cover_fit_run build-linux/test_cover_fit
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
