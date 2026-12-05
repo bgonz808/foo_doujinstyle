@@ -274,6 +274,232 @@ std::wstring catalog_order_text() {
 void open_index_status(HWND owner);
 void configure_catalog_queue();
 
+// The starts in a picked bin (owner decision 2026-12-04): one row each - time, what was known,
+// host, archive, format, kind, release > track, requests, bytes. Ctrl+C copies the selected rows
+// (all when none are selected) as tab-separated text for bug reports; Enter or a double-click
+// shows the track in its playlist; "Open release page" opens it on DoujinStyle. One window,
+// refilled by each pick; it follows dark mode.
+class StartsPopup : private message_filter {
+public:
+    static StartsPopup& get() {
+        static StartsPopup popup;
+        return popup;
+    }
+
+    void show(HWND owner, const std::wstring& title, std::vector<doujin::stats::Detail> rows) {
+        rows_ = std::move(rows);
+        if (!window_) {
+            const DialogTemplate spec{{WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER | DS_SETFONT,
+                                       0, 0, 0, 0, 470, 170}};
+            if (!CreateDialogIndirectParamW(core_api::get_my_instance(), &spec.dialog, owner, dispatch,
+                                            reinterpret_cast<LPARAM>(this)) || !window_)
+                return;
+            message_loop::get()->add_message_filter(this);
+        }
+        SetWindowTextW(window_, title.c_str());
+        fill();
+        ShowWindow(window_, SW_SHOWNORMAL);
+        SetForegroundWindow(window_);
+        SetFocus(GetDlgItem(window_, list_id));
+    }
+
+private:
+    static constexpr int list_id = 201, show_id = 202, release_id = 203, copy_id = 204, status_id = 205;
+
+    static INT_PTR CALLBACK dispatch(HWND window, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+        auto* self = reinterpret_cast<StartsPopup*>(GetWindowLongPtrW(window, DWLP_USER));
+        if (msg == WM_INITDIALOG) {
+            self = reinterpret_cast<StartsPopup*>(lp);
+            SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(self));
+            self->window_ = window;
+        }
+        if (!self) return FALSE;
+        try {
+            switch (msg) {
+            case WM_INITDIALOG: self->create(); return TRUE;
+            case WM_SIZE: self->layout(); return TRUE;
+            case WM_COMMAND:
+                if (LOWORD(wp) == IDCANCEL) DestroyWindow(window);
+                if (LOWORD(wp) == show_id) self->show_in_playlist();
+                if (LOWORD(wp) == release_id) self->open_release();
+                if (LOWORD(wp) == copy_id) self->copy();
+                return TRUE;
+            case WM_NOTIFY: {
+                const auto* header = reinterpret_cast<const NMHDR*>(lp);
+                if (header->idFrom == list_id && (header->code == NM_DBLCLK || header->code == NM_RETURN))
+                    self->show_in_playlist();
+                return TRUE;
+            }
+            case WM_NCDESTROY:
+                message_loop::get()->remove_message_filter(self);
+                self->window_ = nullptr;
+                self->hooks_.reset();
+                return FALSE;
+            default: return FALSE;
+            }
+        } catch (...) {
+            return FALSE;
+        }
+    }
+
+    bool pretranslate_message(MSG* msg) override {
+        if (!window_ || (msg->hwnd != window_ && !IsChild(window_, msg->hwnd))) return false;
+        if (msg->message == WM_KEYDOWN && msg->wParam == 'C' && GetKeyState(VK_CONTROL) < 0) {
+            copy();
+            return true;
+        }
+        return IsDialogMessageW(window_, msg) != FALSE;
+    }
+
+    void create() {
+        const auto add = [&](const wchar_t* klass, const wchar_t* text, DWORD style, int id, DWORD ex = 0) {
+            const auto child = make_control(window_, klass, text, style, id, {0, 0, 10, 10}, ex);
+            SendMessageW(child, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), TRUE);
+            return child;
+        };
+        const auto list = add(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS, list_id, WS_EX_CLIENTEDGE);
+        ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        constexpr std::array<const wchar_t*, 9> columns{L"Time", L"Known before", L"Host", L"Archive", L"Format",
+                                                        L"Kind", L"Release \x203a track", L"Requests", L"Bytes"};
+        for (int column = 0; column < static_cast<int>(columns.size()); ++column) {
+            LVCOLUMNW spec{};
+            spec.mask = LVCF_TEXT | LVCF_FMT;
+            spec.fmt = column >= 7 || column == 0 ? LVCFMT_RIGHT : LVCFMT_LEFT;
+            spec.pszText = const_cast<wchar_t*>(columns[static_cast<std::size_t>(column)]);
+            ListView_InsertColumn(list, column, &spec);
+        }
+        add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, status_id);
+        add(L"BUTTON", L"&Show in playlist", WS_TABSTOP | BS_DEFPUSHBUTTON, show_id);
+        add(L"BUTTON", L"Open &release page", WS_TABSTOP, release_id);
+        add(L"BUTTON", L"&Copy", WS_TABSTOP, copy_id);
+        add(L"BUTTON", L"Close", WS_TABSTOP, IDCANCEL);
+        hooks_ = std::make_unique<fb2k::CCoreDarkModeHooks>();
+        hooks_->AddDialogWithControls(window_);
+        layout();
+    }
+
+    void layout() {
+        RECT client{}, units{0, 0, 4, 8};
+        if (!GetClientRect(window_, &client) || !MapDialogRect(window_, &units) || !units.right) return;
+        const auto w = static_cast<int>(client.right * 4 / units.right), h = static_cast<int>(client.bottom * 8 / units.bottom);
+        const auto place = [&](int id, int left, int top, int right, int bottom) {
+            RECT box{left, top, right, bottom};
+            MapDialogRect(window_, &box);
+            MoveWindow(GetDlgItem(window_, id), box.left, box.top, std::max<LONG>(0, box.right - box.left),
+                       std::max<LONG>(0, box.bottom - box.top), TRUE);
+        };
+        const int row = h - 6 - 14;
+        place(list_id, 6, 6, w - 6, row - 4);
+        place(IDCANCEL, w - 6 - 40, row, w - 6, row + 14);
+        place(copy_id, w - 6 - 84, row, w - 6 - 44, row + 14);
+        place(release_id, w - 6 - 160, row, w - 6 - 88, row + 14);
+        place(show_id, w - 6 - 228, row, w - 6 - 164, row + 14);
+        place(status_id, 6, row + 3, std::max(6, w - 6 - 232), row + 14);
+    }
+
+    void fill() {
+        const auto list = GetDlgItem(window_, list_id);
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+        ListView_DeleteAllItems(list);
+        const auto name = [](const auto& names, auto value) { return wide(names[static_cast<std::size_t>(value)]); };
+        for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
+            const auto& row = rows_[static_cast<std::size_t>(index)];
+            const std::wstring what = wide(row.track.album.empty() ? row.track.title
+                                                                   : row.track.album + " \xe2\x80\xba " + row.track.title);
+            const std::array<std::wstring, 9> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
+                name(doujin::stats::prior_names, row.prior), name(doujin::stats::host_names, row.host),
+                name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
+                name(doujin::stats::kind_names, row.kind), what, std::to_wstring(row.requests), std::to_wstring(row.bytes)};
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.iItem = index;
+            item.pszText = const_cast<wchar_t*>(cells[0].c_str());
+            ListView_InsertItem(list, &item);
+            for (int column = 1; column < static_cast<int>(cells.size()); ++column)
+                ListView_SetItemText(list, index, column, const_cast<wchar_t*>(cells[static_cast<std::size_t>(column)].c_str()));
+        }
+        for (int column = 0; column < 9; ++column) ListView_SetColumnWidth(list, column, LVSCW_AUTOSIZE_USEHEADER);
+        if (!rows_.empty()) ListView_SetItemState(list, 0, LVIS_FOCUSED | LVIS_SELECTED, LVIS_FOCUSED | LVIS_SELECTED);
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        status(std::to_wstring(rows_.size()) + (rows_.size() == 1 ? L" start" : L" starts"));
+    }
+
+    void status(const std::wstring& text) { SetDlgItemTextW(window_, status_id, text.c_str()); }
+
+    int current() const {
+        return ListView_GetNextItem(GetDlgItem(window_, list_id), -1, LVNI_FOCUSED);
+    }
+
+    void show_in_playlist() {
+        const auto index = current();
+        if (index < 0 || index >= static_cast<int>(rows_.size())) return;
+        const auto& wanted = rows_[static_cast<std::size_t>(index)].track.path;
+        const auto manager = playlist_manager::get();
+        const auto count = manager->get_playlist_count();
+        const auto active = manager->get_active_playlist();
+        // The active playlist first, then the others.
+        for (t_size step = 0; step < count; ++step) {
+            const auto playlist = active < count ? (active + step) % count : step;
+            const auto items = manager->playlist_get_item_count(playlist);
+            for (t_size item = 0; item < items; ++item) {
+                const auto handle = manager->playlist_get_item_handle(playlist, item);
+                if (!handle.is_valid() || pfc::stricmp_ascii(handle->get_path(), wanted.c_str()) != 0) continue;
+                manager->set_active_playlist(playlist);
+                manager->playlist_clear_selection(playlist);
+                manager->playlist_set_selection_single(playlist, item, true);
+                manager->playlist_set_focus_item(playlist, item);
+                manager->playlist_ensure_visible(playlist, item);
+                status(L"Shown in playlist");
+                return;
+            }
+        }
+        status(L"Not in any playlist");
+    }
+
+    void open_release() {
+        const auto index = current();
+        if (index < 0 || index >= static_cast<int>(rows_.size())) return;
+        const auto& id = rows_[static_cast<std::size_t>(index)].track.release_id;
+        if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos) {
+            status(L"No release page for this track");
+            return;
+        }
+        const auto url = L"https://doujinstyle.com/?p=page&type=1&id=" + wide(id);
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+            status(L"Could not open the release page");
+    }
+
+    void copy() {
+        const auto list = GetDlgItem(window_, list_id);
+        std::wstring text = L"Time\tKnown before\tHost\tArchive\tFormat\tKind\tRelease \x203a track\tRequests\tBytes\tReference\r\n";
+        std::size_t copied = 0;
+        const bool any_selected = ListView_GetSelectedCount(list) > 0;
+        for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
+            if (any_selected && !(ListView_GetItemState(list, index, LVIS_SELECTED) & LVIS_SELECTED)) continue;
+            text += wide(doujin::stats::row_text(rows_[static_cast<std::size_t>(index)])) + L"\r\n";
+            ++copied;
+        }
+        if (!OpenClipboard(window_)) return;
+        EmptyClipboard();
+        const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+        if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+            if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
+                std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
+                GlobalUnlock(memory);
+                if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+            } else {
+                GlobalFree(memory);
+            }
+        }
+        CloseClipboard();
+        status(L"Copied " + std::to_wstring(copied) + (copied == 1 ? L" row" : L" rows"));
+    }
+
+    HWND window_ = nullptr;
+    std::vector<doujin::stats::Detail> rows_;
+    std::unique_ptr<fb2k::CCoreDarkModeHooks> hooks_;  // fresh for each window
+};
+
 // The preferences page's session histogram (owner requests 2026-12-04): time to first audio or to
 // a seek's first audio, stacked by what was known beforehand, drawn from every start's exact time
 // (stats_view.hpp computes every position). The first view fits the data's decades; the scroll
@@ -326,6 +552,7 @@ public:
     void reset_view() {
         view_.reset();
         full_ = false;
+        selected_bar_ = -1;
     }
 
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
@@ -450,8 +677,88 @@ private:
                 {RGB(0x25, 0x7d, 0xe0), RGB(0xf4, 0x72, 0x30), RGB(0x00, 0xb8, 0x94), RGB(0xf2, 0xa6, 0x00)}, false};
     }
 
+    // What a click at (x, y) picks: an end bin, or a bar (and the segment under the pointer).
+    bool pick(int x, int y) {
+        selected_prior_.reset();
+        for (int which = 0; which < 2; ++which)
+            if (x >= end_left_[which] && x < end_left_[which] + end_width) {
+                selected_end_ = which + 1;
+                selected_bar_ = -1;
+                return true;
+            }
+        for (std::size_t index = 0; index < plot_.bars.size(); ++index) {
+            const auto& bar = plot_.bars[index];
+            if (x < bar.left || x >= bar.right + 2) continue;
+            std::uint64_t total = 0;
+            for (const auto count : bar.counts) total += count;
+            if (!total) return false;
+            int top = plot_bottom_;
+            for (std::size_t prior = 0; prior < bar.heights.size(); ++prior) {
+                const int height = bar.heights[prior];
+                if (height && y < top && y >= top - height) selected_prior_ = prior;
+                top -= height;
+            }
+            selected_bar_ = static_cast<int>(index);
+            selected_end_ = 0;
+            return true;
+        }
+        return false;
+    }
+
+    // Left/Right: the previous or next bar that has starts.
+    void step_selection(HWND window, int direction) {
+        const auto count = static_cast<int>(plot_.bars.size());
+        int at = selected_bar_ >= 0 ? selected_bar_ : (direction > 0 ? -1 : count);
+        for (at += direction; at >= 0 && at < count; at += direction) {
+            std::uint64_t total = 0;
+            for (const auto value : plot_.bars[static_cast<std::size_t>(at)].counts) total += value;
+            if (!total) continue;
+            selected_bar_ = at;
+            selected_end_ = 0;
+            selected_prior_.reset();
+            InvalidateRect(window, nullptr, FALSE);
+            return;
+        }
+    }
+
+    // The picked starts in the popup list (owner decision 2026-12-04).
+    void open_selected(HWND window) {
+        using namespace doujin::stats;
+        Pick wanted;
+        wanted.prior = selected_prior_ ? std::optional<Prior>(static_cast<Prior>(*selected_prior_)) : std::nullopt;
+        std::wstring title;
+        if (selected_end_ > 0) {
+            wanted.outcome = selected_end_ == 1 ? Outcome::cancelled : Outcome::failed;
+            title = selected_end_ == 1 ? L"Cancelled before first audio" : L"Failed before first audio";
+        } else if (selected_bar_ >= 0 && selected_bar_ < static_cast<int>(plot_.bars.size())) {
+            const auto& bar = plot_.bars[static_cast<std::size_t>(selected_bar_)];
+            wanted.low_us = bar.low_us;
+            wanted.high_us = bar.high_us;
+            title = time(bar.low_us) + L"\x2013" + time(bar.high_us);
+        } else {
+            return;
+        }
+        if (wanted.prior) title += L" \x00b7 " + wide(prior_names[static_cast<std::size_t>(*wanted.prior)]);
+        auto filter = slice;
+        const auto one = [&](Kind kind) {
+            filter.kind = kind;
+            return doujin::start_log.details(filter, wanted);
+        };
+        std::vector<Detail> rows;
+        if (what == What::seeks) rows = one(Kind::seek);
+        else if (what == What::file_starts) rows = one(Kind::file_start);
+        else if (what == What::cue_starts) rows = one(Kind::cue_track);
+        else {
+            rows = one(Kind::file_start);
+            const auto cue = one(Kind::cue_track);
+            rows.insert(rows.end(), cue.begin(), cue.end());
+        }
+        StartsPopup::get().show(GetAncestor(window, GA_ROOT), title, std::move(rows));
+    }
+
     void change_view(HWND window, doujin::charts::View next) {
         view_ = next;
+        selected_bar_ = -1;
         InvalidateRect(window, nullptr, FALSE);
     }
 
@@ -466,7 +773,13 @@ private:
         } catch (...) {
         }
         if (msg == WM_ERASEBKGND) return 1;
-        if (msg == WM_GETDLGCODE) return DLGC_WANTARROWS | DLGC_WANTCHARS;
+        if (msg == WM_GETDLGCODE) {
+            const auto* key = reinterpret_cast<const MSG*>(lp);
+            const bool selected = self && (self->selected_bar_ >= 0 || self->selected_end_ > 0);
+            const bool wanted = key && key->message == WM_KEYDOWN &&
+                                (key->wParam == VK_RETURN || (key->wParam == VK_ESCAPE && selected));
+            return DLGC_WANTARROWS | DLGC_WANTCHARS | (wanted ? DLGC_WANTMESSAGE : 0);
+        }
         return DefWindowProcW(window, msg, wp, lp);
     }
 
@@ -501,10 +814,16 @@ private:
             drag_x_ = static_cast<short>(LOWORD(lp));
             drag_view_ = current(samples_);
             return true;
-        case WM_LBUTTONUP:
+        case WM_LBUTTONUP: {
+            const bool clicked = dragging_ && !moved_;
             if (dragging_) ReleaseCapture();
             dragging_ = false;
+            if (clicked && pick(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)))) {
+                InvalidateRect(window, nullptr, FALSE);
+                open_selected(window);
+            }
             return true;
+        }
         case WM_CAPTURECHANGED: dragging_ = false; return false;
         case WM_CONTEXTMENU: {
             POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
@@ -544,6 +863,14 @@ private:
             else if (wp == '0' || wp == VK_NUMPAD0) { reset_view(); InvalidateRect(window, nullptr, FALSE); }
             else if (control && (wp == VK_LEFT || wp == VK_RIGHT))
                 change_view(window, pan(current(samples_), wp == VK_LEFT ? -0.1 : 0.1));
+            else if (wp == VK_LEFT || wp == VK_RIGHT) step_selection(window, wp == VK_LEFT ? -1 : 1);
+            else if (wp == VK_RETURN && (selected_bar_ >= 0 || selected_end_ > 0)) open_selected(window);
+            else if (wp == VK_ESCAPE && (selected_bar_ >= 0 || selected_end_ > 0)) {
+                selected_bar_ = -1;
+                selected_end_ = 0;
+                selected_prior_.reset();
+                InvalidateRect(window, nullptr, FALSE);
+            }
             else return false;
             return true;
         }
@@ -671,6 +998,7 @@ private:
             finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
             return;
         }
+        plot_bottom_ = bottom;
         const auto view = current(samples_);
         plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
                                         [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
@@ -723,6 +1051,10 @@ private:
                 y -= bar.censored_height;
             }
             if (index == hover_ && y < bottom) outline(bar.left - 1, y - 1, bar.right + 1, bottom + 1, palette.text);
+            if (index == selected_bar_ && y < bottom) {
+                outline(bar.left - 2, y - 2, bar.right + 2, bottom + 2, palette.text);
+                outline(bar.left - 1, y - 1, bar.right + 1, bottom + 1, palette.text);
+            }
         }
         // The end bins: cancelled (x) then failed (!), outlined, stacked by prior, on the same scale.
         int end_x = right_ + 8;
@@ -740,7 +1072,9 @@ private:
                 outline(end_x, y - height, end_x + end_width, y + 1, palette.series[prior]);
                 y -= height;
             }
-            if (hover_end_ == which + 1) outline(end_x - 1, y - 1, end_x + end_width + 1, bottom + 2, palette.text);
+            if (hover_end_ == which + 1 || selected_end_ == which + 1)
+                outline(end_x - 1, y - 1, end_x + end_width + 1, bottom + 2, palette.text);
+            if (selected_end_ == which + 1) outline(end_x - 2, y - 2, end_x + end_width + 2, bottom + 3, palette.text);
             const std::wstring mark = which == 0 ? L"\x00d7" : L"!";
             write(end_x + (end_width - extent(mark).cx) / 2, bottom + 2, mark, palette.text);
             end_x += end_width + 4;
@@ -826,6 +1160,9 @@ private:
     bool cancelled_at_time_ = false;            // the context menu's toggle
     int end_left_[2]{-1000, -1000};             // the cancelled and failed bins' left edges
     int hover_end_ = 0;                         // 1: over the cancelled bin, 2: the failed bin
+    int selected_bar_ = -1, selected_end_ = 0;  // the picked bar, or end bin (1 cancelled, 2 failed)
+    std::optional<std::size_t> selected_prior_; // one coloured segment of it
+    int plot_bottom_ = 0;
     bool full_ = false;                         // double-click: the full axis instead of the fitted view
     bool dragging_ = false, moved_ = false;
     int drag_x_ = 0;
