@@ -28,6 +28,7 @@
 #include "connection_reuse.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
+#include "start_timeline.hpp"
 #include "zip_member_cache.hpp"
 #include "decoder_io_budget.hpp"
 #include "content_kind.hpp"
@@ -236,8 +237,25 @@ private:
 struct StageTrace {
     std::array<std::uint64_t, doujin::stats::priors> own{};  // microseconds
     std::vector<std::chrono::steady_clock::duration> nested;   // children's time, per open stage
+    std::chrono::steady_clock::time_point began{};             // when playback asked for the start
+    doujin::timeline::Trace events;                             // its timeline (start_timeline.hpp)
 };
 thread_local StageTrace* g_stage_trace = nullptr;
+
+// One event in the pending start's timeline on this thread (none outside a start).
+void timeline_event(std::chrono::steady_clock::time_point at, std::chrono::steady_clock::duration took,
+                    std::string what) noexcept {
+    auto* trace = g_stage_trace;
+    if (!trace || trace->began == std::chrono::steady_clock::time_point{}) return;
+    try {
+        const auto us = [](auto span) {
+            return static_cast<std::uint64_t>(std::max<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(span).count(), 0));
+        };
+        trace->events.add(us(at - trace->began), us(took), std::move(what));
+    } catch (...) {
+    }
+}
 
 // Which stage a named operation is (none: not a start stage).
 std::optional<std::size_t> stage_index(std::string_view stage) {
@@ -258,12 +276,14 @@ auto playback_stage(const char* stage, Fn&& fn) {
     // A start stage: its own time goes to the trace, its whole time to the stage around it.
     struct Timing {
         StageTrace* trace;
+        const char* name;
         std::optional<std::size_t> index;
         std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
-        explicit Timing(const char* name) : trace(g_stage_trace), index(stage_index(name)) {
+        explicit Timing(const char* stage) : trace(g_stage_trace), name(stage), index(stage_index(stage)) {
             if (trace && index) trace->nested.push_back({});
         }
         ~Timing() {
+            if (trace) timeline_event(began, std::chrono::steady_clock::now() - began, name);
             if (!trace || !index || trace->nested.empty()) return;
             const auto whole = std::chrono::steady_clock::now() - began;
             const auto children = trace->nested.back();
@@ -1031,9 +1051,12 @@ public:
                 // Who fetches next is decided by reader class (playback start/seek first, background last).
                 const auto queued = Clock::now();
                 const doujin::FetchTurn turn(gate_, klass, [&] { abort.check(); });
-                if (const auto now = Clock::now(); now - queued >= std::chrono::milliseconds(250))
+                if (const auto now = Clock::now(); now - queued >= std::chrono::milliseconds(250)) {
+                    timeline_event(queued, now - queued, "waited for another read's request (byte " +
+                                                         std::to_string(at) + ")");
                     console::print(("DoujinStyle: archive range waited " + elapsed_text(queued, now) +
                                     " for byte " + std::to_string(at) + " (" + doujin::read_class_name(klass) + ")").c_str());
+                }
                 abort.check();
                 count = copy_cached(at, dst + written, wanted - written, consumed);
                 if (count) g_read_effort = std::max(g_read_effort, 1);  // another read fetched it meanwhile
@@ -1122,6 +1145,7 @@ private:
             RangeObject& owner;
             Clock::time_point asked = Clock::now();
             const HttpResponse* response = nullptr;
+            const std::string* range = nullptr;
             std::uint64_t bytes = 0;
             int exceptions = std::uncaught_exceptions();
             ~RequestSample() {
@@ -1134,6 +1158,7 @@ private:
                 try {
                     const auto seconds = std::chrono::duration<double>(Clock::now() - asked).count();
                     const auto& key = response->reuse_key;
+                    std::string phases;
                     if (doujin::connection_reuse::registry().record(key, fresh, seconds)) {
                         const auto health = doujin::connection_reuse::registry().health(key);
                         char text[160];
@@ -1143,7 +1168,6 @@ private:
                         console::print(("DoujinStyle: " + key + ": " + text).c_str());
                     }
                     if (seconds >= 2.0) {
-                        std::string phases;
 #ifdef WINHTTP_OPTION_REQUEST_TIMES
                         WINHTTP_REQUEST_TIMES times{};
                         times.cTimes = WinHttpRequestTimeLast;
@@ -1156,10 +1180,18 @@ private:
                                         " (" + (fresh ? "new" : "reused") + " connection, " + response->protocol +
                                         ", " + std::to_string(bytes) + " bytes)" + phases).c_str());
                     }
+                    if (g_stage_trace)
+                        timeline_event(asked, Clock::now() - asked,
+                                       key + " request " + (range ? *range : std::string{}) + " \xc2\xb7 " +
+                                       std::to_string(bytes) + " B \xc2\xb7 " + (fresh ? "new" : "reused") +
+                                       " connection \xc2\xb7 " + response->protocol +
+                                       (retried ? " \xc2\xb7 retry" : "") +
+                                       (std::uncaught_exceptions() > exceptions ? " \xc2\xb7 failed" : "") + phases);
                 } catch (...) {}
             }
         } sample{*this};
         sample.response = &response;
+        sample.range = &header;
         transport_.begin(header, validator, responses_.load() < 4, abort, response);
         const auto request = response.request.value;
         const auto status = response.status;
@@ -2923,6 +2955,7 @@ public:
         finish_unfinished(doujin::stats::Outcome::cancelled);
         start_failed_ = false;
         stage_trace_ = {};
+        stage_trace_.began = std::chrono::steady_clock::now();
         const StageScope tracing(&stage_trace_);
         try {
             initialize_decoder(flags, abort);
@@ -3530,6 +3563,13 @@ private:
                 accounted += stage_trace_.own[stage];
             }
             start.stages[doujin::stats::priors - 1] = static_cast<std::uint32_t>(std::min(us > accounted ? us - accounted : 0, most));
+        }
+        if ((kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) &&
+            !stage_trace_.events.empty()) {
+            auto events = stage_trace_.events;
+            events.add(us, 0, outcome == doujin::stats::Outcome::completed ? "first audio"
+                            : outcome == doujin::stats::Outcome::cancelled ? "cancelled" : "failed");
+            start.timeline = doujin::timeline::book().keep(std::move(events));
         }
         doujin::start_log.record(start);
         if (outcome == doujin::stats::Outcome::completed &&

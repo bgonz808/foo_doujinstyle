@@ -7,6 +7,7 @@
 #include "archive_playback_stats.hpp"
 #include "prefs_layout.hpp"
 #include "search_layout.hpp"
+#include "start_timeline.hpp"
 #include "stats_view.hpp"
 #include "trace_time.hpp"
 #include "user_paths.hpp"
@@ -449,7 +450,7 @@ public:
         for (const auto& row : rows_) shown_.push_back(look_up(row.path));
         if (!window_) {
             const DialogTemplate spec{{WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER | DS_SETFONT,
-                                       0, 0, 0, 0, 470, 170}};
+                                       0, 0, 0, 0, 470, 280}};
             if (!CreateDialogIndirectParamW(core_api::get_my_instance(), &spec.dialog, owner, dispatch,
                                             reinterpret_cast<LPARAM>(this)) || !window_)
                 return;
@@ -464,7 +465,7 @@ public:
 
 private:
     static constexpr int list_id = 201, show_id = 202, release_id = 203, copy_id = 204, status_id = 205,
-                         select_all_id = 206;
+                         select_all_id = 206, timeline_id = 207;
 
     static INT_PTR CALLBACK dispatch(HWND window, UINT msg, WPARAM wp, LPARAM lp) noexcept {
         auto* self = reinterpret_cast<StartsPopup*>(GetWindowLongPtrW(window, DWLP_USER));
@@ -486,6 +487,12 @@ private:
                 return TRUE;
             case WM_NOTIFY: {
                 const auto* header = reinterpret_cast<const NMHDR*>(lp);
+                if (header->idFrom == list_id && header->code == LVN_ITEMCHANGED) {
+                    const auto* change = reinterpret_cast<const NMLISTVIEW*>(lp);
+                    if ((change->uChanged & LVIF_STATE) && ((change->uNewState ^ change->uOldState) & LVIS_FOCUSED))
+                        self->show_timeline();
+                    return FALSE;
+                }
                 if (header->idFrom != list_id || (header->code != NM_DBLCLK && header->code != NM_RETURN)) return FALSE;
                 self->show_in_playlist();
                 return TRUE;
@@ -510,6 +517,12 @@ private:
 
     bool pretranslate_message(MSG* msg) override {
         if (!window_ || (msg->hwnd != window_ && !IsChild(window_, msg->hwnd))) return false;
+        if (msg->hwnd == GetDlgItem(window_, timeline_id) && msg->message == WM_KEYDOWN &&
+            GetKeyState(VK_CONTROL) < 0 && (msg->wParam == 'A' || msg->wParam == 'C')) {
+            if (msg->wParam == 'A') SendMessageW(msg->hwnd, EM_SETSEL, 0, -1);
+            else SendMessageW(msg->hwnd, WM_COPY, 0, 0);
+            return true;
+        }
         if (msg->message == WM_KEYDOWN && msg->wParam == 'C' && GetKeyState(VK_CONTROL) < 0) {
             copy();
             return true;
@@ -561,7 +574,7 @@ private:
         const auto configured = ui_ ? ui_->query_font(ui_font_default) : nullptr;
         const auto listed = ui_ ? ui_->query_font(ui_font_lists) : nullptr;
         const auto body = configured ? configured : standard;
-        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL)})
+        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL), timeline_id})
             SendDlgItemMessageW(window_, id, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
         SendDlgItemMessageW(window_, list_id, WM_SETFONT, reinterpret_cast<WPARAM>(listed ? listed : body), TRUE);
         autosize();
@@ -619,6 +632,11 @@ private:
             ListView_InsertColumn(list, column, &spec);
         }
         add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, status_id);
+        // The focused start's timeline (owner decisions 2026-12-05): selectable and copyable text.
+        const auto timeline = add(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
+                                  ES_AUTOVSCROLL | ES_AUTOHSCROLL, timeline_id, WS_EX_CLIENTEDGE);
+        const std::array<int, 2> stops{44, 84};
+        SendMessageW(timeline, EM_SETTABSTOPS, stops.size(), reinterpret_cast<LPARAM>(stops.data()));
         add(L"BUTTON", L"&Show in playlist", WS_TABSTOP | BS_DEFPUSHBUTTON, show_id);
         add(L"BUTTON", L"Open &release page", WS_TABSTOP, release_id);
         add(L"BUTTON", L"&Copy", WS_TABSTOP, copy_id);
@@ -626,7 +644,7 @@ private:
         // The dialog and its buttons through the core's dark-mode hooks; the list by hand (above).
         hooks_ = std::make_unique<fb2k::CCoreDarkModeHooks>();
         hooks_->AddDialog(window_);
-        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL)})
+        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL), timeline_id})
             hooks_->AddCtrlAuto(GetDlgItem(window_, id));
         SetWindowSubclass(list, list_input, 1, reinterpret_cast<DWORD_PTR>(this));
         ui_ = ui_config_manager::tryGet();
@@ -648,7 +666,9 @@ private:
                        std::max<LONG>(0, box.bottom - box.top), TRUE);
         };
         const int row = h - 6 - 14;
-        place(list_id, 6, 6, w - 6, row - 4);
+        const int split = 6 + (row - 10) * 11 / 20;  // the list above, the focused start's timeline below
+        place(list_id, 6, 6, w - 6, split);
+        place(timeline_id, 6, split + 4, w - 6, row - 4);
         place(IDCANCEL, w - 6 - 40, row, w - 6, row + 14);
         place(copy_id, w - 6 - 84, row, w - 6 - 44, row + 14);
         place(release_id, w - 6 - 160, row, w - 6 - 88, row + 14);
@@ -697,6 +717,27 @@ private:
 
     int current() const {
         return ListView_GetNextItem(GetDlgItem(window_, list_id), -1, LVNI_FOCUSED);
+    }
+
+    // A row's timeline as the edit control's text (CRLF lines); empty when none was kept.
+    std::wstring timeline_text(int index) const {
+        if (index < 0 || static_cast<std::size_t>(index) >= rows_.size()) return {};
+        const auto id = rows_[static_cast<std::size_t>(index)].timeline;
+        const auto trace = id ? doujin::timeline::book().find(id) : std::nullopt;
+        if (!trace) return {};
+        std::wstring text;
+        for (const auto c : wide(trace->text())) {
+            if (c == L'\n') text += L'\r';
+            text += c;
+        }
+        return text;
+    }
+
+    void show_timeline() {
+        const auto text = timeline_text(current());
+        SetDlgItemTextW(window_, timeline_id, !text.empty() ? text.c_str()
+            : current() < 0 ? L""
+            : L"No timeline for this row: file and CUE starts keep one (the latest 64 this session).");
     }
 
     void show_in_playlist() {
@@ -748,6 +789,10 @@ private:
             const auto& about = shown_[static_cast<std::size_t>(index)];
             text += wide(doujin::stats::row_text(rows_[static_cast<std::size_t>(index)], about.title, about.album)) + L"\r\n";
             ++copied;
+        }
+        if (copied == 1 && any_selected) {
+            const auto shown = timeline_text(ListView_GetNextItem(list, -1, LVNI_SELECTED));
+            if (!shown.empty()) text += L"\r\nTimeline\r\n" + shown;
         }
         if (!OpenClipboard(window_)) return;
         EmptyClipboard();
