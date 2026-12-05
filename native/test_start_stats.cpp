@@ -138,6 +138,12 @@ int main() {
         assert(emptied.size() == 0 && emptied.generation() > recorded);
     }
 
+    // Up to eight categories a kind (owner decisions 2026-12-05: each stage of a start will be one,
+    // on a validated 8-slot palette); starts, next chunks and requests use four.
+    static_assert(categories == 8 && priors == categories);
+    assert(category_count(Kind::file_start) == 4 && category_count(Kind::seek) == 4);
+    assert(category_count(Kind::chunk) == 4 && category_count(Kind::request) == 4);
+
     // Beyond starts (owner decisions 2026-12-05): each playback read that waited on the network (the
     // next chunk) and each archive request is recorded too - in a log of its own, so steady playback
     // never pushes starts out - each kind naming its own four categories (labels PROPOSAL).

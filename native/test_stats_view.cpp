@@ -101,6 +101,13 @@ int main() {
            known->q3 <= known->high);
     assert(plot.boxes[static_cast<std::size_t>(Prior::nothing)]);  // the 200 s start has a box (at the edge)
     assert(plot.boxes[stats::priors]);                                      // all shown
+    // Any of eight categories draws: a sample in the seventh is counted, stacked and boxed.
+    const std::vector<Timed> seventh{{1'100'000, static_cast<Prior>(6)}, {1'200'000, Prior::cached}};
+    const auto eight = charts::lay_out(bin_samples(seventh), fitted, 0, 800, 0, 100, measure, 4);
+    std::uint64_t in_seventh = 0;
+    for (const auto& bar : eight.bars) in_seventh += bar.counts[6];
+    assert(in_seventh == 1 && eight.boxes[6] && eight.boxes[stats::priors]);
+
     // One category with data: its own row says it all, so no "All shown" row (owner request
     // 2026-12-04); the median and p95 markers stay.
     const std::vector<Timed> lone{{1'000'000, Prior::cached}, {2'000'000, Prior::cached}};
