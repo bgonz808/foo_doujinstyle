@@ -168,6 +168,20 @@ int main() {
         assert(staged.details({.kind = Kind::file_start}, {0, 1e18}).at(0).stages[0] == 2'000'000);
     }
 
+    // Cursors (owner decisions 2026-12-05): each network fetch a playback cursor makes - the window it
+    // asked for, in bytes - coloured by how the cursor moved; the jump distance travels in `bytes`.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::cursor)]) == "Cursor");
+    assert(category_count(Kind::cursor) == 4);
+    assert(std::string_view(category_names(Kind::cursor)[0]) == "Sequential");
+    assert(std::string_view(category_names(Kind::cursor)[3]) == "New cursor");
+    assert(measures_bytes(Kind::cursor) && !measures_bytes(Kind::chunk) && !measures_bytes(Kind::file_start));
+    {
+        StartLog moves;
+        moves.record({1'048'576, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::cursor,
+                      Outcome::completed, no_track, 1, 33'554'432});
+        assert(moves.binned({.kind = Kind::cursor}).completed[1].total() == 1);
+    }
+
     // Beyond starts (owner decisions 2026-12-05): each playback read that waited on the network (the
     // next chunk) and each archive request is recorded too - in a log of its own, so steady playback
     // never pushes starts out - each kind naming its own four categories (labels PROPOSAL).
