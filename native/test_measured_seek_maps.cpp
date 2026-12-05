@@ -58,7 +58,15 @@ constexpr std::string_view share = "https://www.mediafire.com/file/abc/Album (Di
 
 const doujin::Json no_tracklists = doujin::Json::array();
 
-std::vector<std::string> bitrates(const doujin::measured::Members& members) {
+std::string field(const std::string& text, const std::string& key) {
+    const auto at = text.find("\n" + key + "=");
+    if (at == std::string::npos) return "";
+    const auto start = at + key.size() + 2;
+    return text.substr(start, text.find('\n', start) - start);
+}
+
+// Each CUE track's field `key` as projected with `members` measured.
+std::vector<std::string> projected(const doujin::measured::Members& members, const std::string& key) {
     // The projection holds its inputs by reference: all of them outlive it here.
     doujin::projection::ReleaseProjection projection(release, archive, no_tracklists);
     projection.measured(members);
@@ -67,11 +75,16 @@ std::vector<std::string> bitrates(const doujin::measured::Members& members) {
     for (const auto& track : projection.cue_tracks("a/Disc.flac")) {
         const auto text = projection.descriptor(item, share, &track);
         assert(text.find("\nURL=" + doujin::projection::reference_url(share) + "\n") != std::string::npos);
-        const auto at = text.find("\nBITRATE_KBPS=");
-        out.push_back(at == std::string::npos ? "" : text.substr(at + 14, text.find('\n', at + 1) - at - 14));
+        out.push_back(field(text, key));
     }
     return out;
 }
+
+std::vector<std::string> bitrates(const doujin::measured::Members& members) { return projected(members, "BITRATE_KBPS"); }
+
+// Owner request (2026-12-04): whether a CUE track's bitrate is its own ("track") or the disc
+// image's average ("disc"), so healing can be seen; PROPOSAL name and values.
+std::vector<std::string> sources(const doujin::measured::Members& members) { return projected(members, "BITRATE_SOURCE"); }
 }  // namespace
 
 int main() {
@@ -107,6 +120,9 @@ int main() {
     auto partial = all;
     partial.at(member).map.points = {start1, start2};
     assert(bitrates(partial) == std::vector<std::string>({"500", "900", "900"}));
+    assert(sources({}) == std::vector<std::string>({"disc", "disc", "disc"}));
+    assert(sources(all) == std::vector<std::string>({"track", "track", "track"}));
+    assert(sources(partial) == std::vector<std::string>({"track", "disc", "disc"}));
     // Only while the member is the one measured (CRC, size) and the stream agrees.
     auto changed = all;
     changed.at(member).crc ^= 1;
