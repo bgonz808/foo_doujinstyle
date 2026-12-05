@@ -2598,7 +2598,36 @@ public:
         return descriptor_file_->get_stats2_(flags, abort);
     }
 
+    // Every playback open and seek lands in the start log once: at its first audio, or when it ends
+    // without any (owner decision 2026-12-04: cancelled or failed, right-censored).
+    TrackInput() = default;
+    TrackInput(const TrackInput&) = delete;
+    TrackInput& operator=(const TrackInput&) = delete;
+    TrackInput(TrackInput&&) = delete;
+    TrackInput& operator=(TrackInput&&) = delete;
+    ~TrackInput() {
+        try {
+            finish_unfinished_seek();
+            finish_unfinished(start_failed_ ? doujin::stats::Outcome::failed : doujin::stats::Outcome::cancelled);
+        } catch (...) {
+        }
+    }
+
     void decode_initialize(unsigned flags, abort_callback& abort) {
+        finish_unfinished_seek();
+        finish_unfinished(doujin::stats::Outcome::cancelled);
+        start_failed_ = false;
+        try {
+            initialize_decoder(flags, abort);
+        } catch (const exception_aborted&) {
+            throw;
+        } catch (...) {
+            start_failed_ = true;
+            throw;
+        }
+    }
+
+    void initialize_decoder(unsigned flags, abort_callback& abort) {
         decode_started_ = PlaybackClock::now();
         seek_trace_.reset();
         decoder_.reset();
@@ -2621,6 +2650,7 @@ public:
         legacy_live_info_.reset();
         have_legacy_live_baseline_ = false;
         playback_ = metadata_pending_ = (flags & input_flag_playback) != 0;
+        start_pending_ = playback_;
         if (playback_) doujin::host_trace::emit("component.track.open.begin");
         file::ptr source;
         std::string path = descriptor_.filename;
@@ -2775,6 +2805,17 @@ public:
     }
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
+        try {
+            return run_decoder(chunk, abort);
+        } catch (const exception_aborted&) {
+            throw;
+        } catch (...) {
+            if (start_pending_) start_failed_ = true;
+            throw;
+        }
+    }
+
+    bool run_decoder(audio_chunk& chunk, abort_callback& abort) {
         if (range_.ended()) return false;
         auto run = [&] {
             const auto result = playback_stage("audio decode", [&] { return decoder_->run(chunk, abort); });
@@ -2832,6 +2873,7 @@ public:
         if (first_audio_ && result && chunk.get_sample_count() != 0) {
             if (playback_) doujin::host_trace::emit("component.decoder.first_pcm", chunk.get_sample_count());
             first_audio_ = false;
+            start_pending_ = false;  // recorded below as completed
             if (playback_deflate_.is_valid()) playback_deflate_->start_coalescing();
             if (budgeted_source_.is_valid()) budgeted_source_->permit_playback_reads();
             if (archive_resource_ && metadata_pending_) archive_resource_->report("first decoded audio");
@@ -2880,6 +2922,7 @@ public:
     }
     void decode_seek(double seconds, abort_callback& abort) {
         if (budgeted_source_.is_valid() && budgeted_source_->can_seek()) budgeted_source_->permit_playback_reads();
+        finish_unfinished_seek();
         seek_trace_.reset();
         const auto started = PlaybackClock::now();
         if (playback_) doujin::host_trace::emit("component.decoder.seek.begin");
@@ -3132,7 +3175,8 @@ private:
     std::shared_ptr<SeekLearning> seek_learning_;  // saved into the image's seek map when released
     std::optional<std::uint32_t> track_kbps_;      // CUE track's own average bitrate, when resolved
     // One start or seek in the session's start log, with this reference's host, storage and format.
-    void record_start(std::uint64_t us, doujin::stats::Prior prior, doujin::stats::Kind kind) const {
+    void record_start(std::uint64_t us, doujin::stats::Prior prior, doujin::stats::Kind kind,
+                      doujin::stats::Outcome outcome = doujin::stats::Outcome::completed) const {
         const auto host = mediafire_share(descriptor_.url) ? doujin::stats::Host::mediafire
                         : mega_share(descriptor_.url)      ? doujin::stats::Host::mega
                                                            : doujin::stats::Host::direct;
@@ -3140,11 +3184,34 @@ private:
         doujin::start_log.record({us, prior, host, storage_,
                                   doujin::stats::format_of(codec == descriptor_.technical_text.end()
                                                                ? std::string_view{} : std::string_view(codec->second)),
-                                  kind});
+                                  kind, outcome});
+    }
+
+    // A playback open that ended before its first audio: cancelled or failed, at its elapsed time.
+    void finish_unfinished(doujin::stats::Outcome outcome) {
+        if (!start_pending_) return;
+        start_pending_ = false;
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - decode_started_).count();
+        const bool cached = archive_resource_ && archive_resource_->range_count() == ranges_at_open_;
+        std::error_code error;
+        const bool known = descriptor_.track_frames ? start_known_ : std::filesystem::is_regular_file(metadata_path_, error);
+        record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, known, session_reused_),
+                     descriptor_.track_frames ? doujin::stats::Kind::cue_track : doujin::stats::Kind::file_start, outcome);
+    }
+
+    // A seek superseded (or closed) before its first audio: cancelled, at its elapsed time.
+    void finish_unfinished_seek() {
+        if (!seek_trace_ || !playback_) return;
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - seek_trace_->started).count();
+        const bool cached = archive_resource_ && archive_resource_->range_count() == seek_trace_->ranges;
+        seek_trace_.reset();
+        record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, false, true), doujin::stats::Kind::seek,
+                     doujin::stats::Outcome::cancelled);
     }
 
     // For the start log (start_stats.hpp): what was known before this start.
     bool session_reused_ = false, start_known_ = false;
+    bool start_pending_ = false, start_failed_ = false;  // a playback open not yet at its first audio
     unsigned ranges_at_open_ = 0;
     doujin::stats::Storage storage_ = doujin::stats::Storage::plain;
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never

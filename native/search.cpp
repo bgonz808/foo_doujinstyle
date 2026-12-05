@@ -331,12 +331,36 @@ public:
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
     void describe() const {
         if (!summary) return;
-        const auto sorted = by_series(query());
+        const auto samples = query();
+        const auto sorted = by_series(samples);
         const auto& all = sorted[doujin::stats::priors];
+        std::vector<std::uint64_t> cancelled;
+        std::size_t failed = 0;
+        for (const auto& sample : samples) {
+            if (sample.outcome == doujin::stats::Outcome::cancelled) cancelled.push_back(sample.us);
+            if (sample.outcome == doujin::stats::Outcome::failed) ++failed;
+        }
+        std::sort(cancelled.begin(), cancelled.end());
         const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
-        const std::wstring text = all.empty() ? L"No" + noun + L" yet this session"
-            : std::to_wstring(all.size()) + noun + L" \x00b7 median " + time(doujin::charts::quantile(all, 0.5)) +
-              L" \x00b7 p95 " + time(doujin::charts::quantile(all, 0.95));
+        std::wstring text;
+        if (all.empty() && cancelled.empty() && !failed) {
+            text = L"No" + noun + L" yet this session";
+        } else {
+            text = std::to_wstring(all.size()) + noun;
+            if (!all.empty()) {
+                text += L" \x00b7 median " + time(doujin::charts::quantile(all, 0.5));
+                // Kaplan-Meier: cancellations as "at least this long" (owner decision 2026-12-04).
+                if (!cancelled.empty()) {
+                    const auto corrected = doujin::charts::km_quantile(all, cancelled, 0.5);
+                    text += L" (" + (corrected ? time(*corrected) : std::wstring(L"\x2014")) + L" \x00b7 " +
+                            std::to_wstring(cancelled.size()) + L" cancelled)";
+                }
+                text += L" \x00b7 p95 " + time(doujin::charts::quantile(all, 0.95));
+            } else if (!cancelled.empty()) {
+                text += L" \x00b7 " + std::to_wstring(cancelled.size()) + L" cancelled";
+            }
+            if (failed) text += L" \x00b7 " + std::to_wstring(failed) + L" failed";
+        }
         SetWindowTextW(summary, text.c_str());
     }
 
@@ -355,10 +379,11 @@ private:
 
     static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
 
-    // Each prior's times, then all shown, sorted (exact quantiles).
+    // Each prior's completed times, then all shown, sorted (exact quantiles).
     static Sorted by_series(const std::vector<doujin::stats::Timed>& samples) {
         Sorted sorted;
         for (const auto& sample : samples) {
+            if (sample.outcome != doujin::stats::Outcome::completed) continue;
             sorted[static_cast<std::size_t>(sample.prior)].push_back(sample.us);
             sorted[doujin::stats::priors].push_back(sample.us);
         }
@@ -384,15 +409,29 @@ private:
                    L"\nmiddle half " + time(quantile(values, 0.25)) + L"\x2013" + time(quantile(values, 0.75)) +
                    L"\np5\x2013p95 " + time(quantile(values, 0.05)) + L"\x2013" + time(quantile(values, 0.95));
         }
+        if (hover_end_ > 0) {
+            const auto& counts = hover_end_ == 1 ? plot_.cancelled : plot_.failed;
+            std::uint64_t total = 0;
+            for (const auto count : counts) total += count;
+            std::wstring text = std::wstring(hover_end_ == 1 ? L"Cancelled before first audio: "
+                                                             : L"Failed before first audio: ") +
+                                std::to_wstring(total);
+            for (std::size_t prior = 0; prior < counts.size(); ++prior)
+                if (counts[prior]) text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(counts[prior]);
+            return text;
+        }
         if (hover_ < 0 || hover_ >= static_cast<int>(plot_.bars.size())) return {};
         const auto& bar = plot_.bars[static_cast<std::size_t>(hover_)];
         std::uint64_t total = 0;
+        std::uint64_t censored = 0;
         for (const auto count : bar.counts) total += count;
-        if (!total) return {};
+        for (const auto count : bar.censored) censored += count;
+        if (!total && !censored) return {};
         std::wstring text = time(bar.low_us) + L"\x2013" + time(bar.high_us) + L": " + std::to_wstring(total) +
                             (what == What::seeks ? L" seeks" : L" starts");
         for (std::size_t prior = 0; prior < bar.counts.size(); ++prior)
             if (bar.counts[prior]) text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(bar.counts[prior]);
+        if (censored) text += L"\n" + std::to_wstring(censored) + L" cancelled at this time";
         return text;
     }
 
@@ -467,6 +506,31 @@ private:
             dragging_ = false;
             return true;
         case WM_CAPTURECHANGED: dragging_ = false; return false;
+        case WM_CONTEXTMENU: {
+            POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            if (point.x == -1 && point.y == -1) {  // from the keyboard: at the chart
+                RECT box{};
+                GetWindowRect(window, &box);
+                point = {box.left + 8, box.top + 8};
+            }
+            const auto menu = CreatePopupMenu();
+            if (!menu) return true;
+            AppendMenuW(menu, MF_STRING | (cancelled_at_time_ ? MF_CHECKED : 0U), 1,
+                        L"Show cancelled at their cancel time");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, 2, L"Fit to data\t0");
+            AppendMenuW(menu, MF_STRING, 3, L"Full axis (100 \x00b5s\x2013" L"100 s)");
+            const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
+            DestroyMenu(menu);
+            if (choice == 1) cancelled_at_time_ = !cancelled_at_time_;
+            if (choice == 2) reset_view();
+            if (choice == 3) {
+                view_.reset();
+                full_ = true;
+            }
+            if (choice) InvalidateRect(window, nullptr, FALSE);
+            return true;
+        }
         case WM_LBUTTONDBLCLK:
             // Back to the fitted view; from the fitted view, the full axis (and back).
             if (view_) reset_view();
@@ -492,13 +556,17 @@ private:
             int row = -1;
             for (const auto& band : rows_)
                 if (y >= band.top - 1 && y <= band.bottom + 1) row = band.series;
-            int bar = -1;
-            if (row < 0)
+            int bar = -1, end = 0;
+            if (row < 0) {
                 for (std::size_t i = 0; i < plot_.bars.size(); ++i)
                     if (x >= plot_.bars[i].left && x < plot_.bars[i].right + 2) bar = static_cast<int>(i);
-            if (bar != hover_ || row != hover_row_) {
+                for (int which = 0; which < 2; ++which)
+                    if (x >= end_left_[which] && x < end_left_[which] + end_width) end = which + 1;
+            }
+            if (bar != hover_ || row != hover_row_ || end != hover_end_) {
                 hover_ = bar;
                 hover_row_ = row;
+                hover_end_ = end;
                 TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
                 TrackMouseEvent(&track);
                 InvalidateRect(window, nullptr, FALSE);
@@ -509,6 +577,7 @@ private:
         }
         case WM_MOUSELEAVE:
             hover_ = hover_row_ = -1;
+            hover_end_ = 0;
             InvalidateRect(window, nullptr, FALSE);
             update_tip(window);
             return true;
@@ -581,8 +650,16 @@ private:
             write(x + swatch + 4, legend_top, label, palette.text);
             x += width + 12;
         }
+        // Cancelled and failed starts get their own outlined bins at the right edge, when present.
+        std::size_t unfinished[2]{};
+        for (const auto& sample : samples_) {
+            if (sample.outcome == doujin::stats::Outcome::cancelled) ++unfinished[0];
+            if (sample.outcome == doujin::stats::Outcome::failed) ++unfinished[1];
+        }
+        const int ends = (unfinished[0] ? 1 : 0) + (unfinished[1] ? 1 : 0);
         left_ = 0;
-        right_ = client.right;
+        right_ = client.right - ends * (end_width + 4) - (ends ? 4 : 0);
+        end_left_[0] = end_left_[1] = -1000;
         const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
         int rows = 0;
         for (const auto& values : sorted_) rows += values.empty() ? 0 : 1;
@@ -596,7 +673,8 @@ private:
         }
         const auto view = current(samples_);
         plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
-                                        [&](std::string_view label) { return extent(wide(label)).cx; }, 6);
+                                        [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
+                                        cancelled_at_time_);
         // Box and whiskers on the same axis: one row per category with data, then all shown.
         int band = band_top;
         for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
@@ -634,7 +712,38 @@ private:
                 for (auto next = prior + 1; next < bar.heights.size(); ++next) more = more || bar.heights[next] > 0;
                 if (more && height >= 3) line(bar.left, y, bar.right, y, palette.surface);
             }
+            if (bar.censored_height) {  // cancelled at this time: hollow, dotted (incomplete)
+                const auto pen = CreatePen(PS_DOT, 1, palette.text);
+                const auto old_pen = SelectObject(canvas, pen);
+                const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+                Rectangle(canvas, bar.left, y - bar.censored_height, bar.right, y + 1);
+                SelectObject(canvas, old_brush);
+                SelectObject(canvas, old_pen);
+                DeleteObject(pen);
+                y -= bar.censored_height;
+            }
             if (index == hover_ && y < bottom) outline(bar.left - 1, y - 1, bar.right + 1, bottom + 1, palette.text);
+        }
+        // The end bins: cancelled (x) then failed (!), outlined, stacked by prior, on the same scale.
+        int end_x = right_ + 8;
+        for (int which = 0; which < 2; ++which) {
+            const auto& counts = which == 0 ? plot_.cancelled : plot_.failed;
+            if (!unfinished[which]) continue;
+            end_left_[which] = end_x;
+            const auto peak = std::max<std::uint64_t>(plot_.peak, 1);
+            int y = bottom;
+            for (std::size_t prior = 0; prior < counts.size(); ++prior) {
+                if (!counts[prior]) continue;
+                const int height = std::clamp(static_cast<int>(std::lround(static_cast<double>(counts[prior]) *
+                                                                            (bottom - top) / static_cast<double>(peak))),
+                                              1, std::max(y - top, 1));
+                outline(end_x, y - height, end_x + end_width, y + 1, palette.series[prior]);
+                y -= height;
+            }
+            if (hover_end_ == which + 1) outline(end_x - 1, y - 1, end_x + end_width + 1, bottom + 2, palette.text);
+            const std::wstring mark = which == 0 ? L"\x00d7" : L"!";
+            write(end_x + (end_width - extent(mark).cx) / 2, bottom + 2, mark, palette.text);
+            end_x += end_width + 4;
         }
         if (plot_.median_x) line(*plot_.median_x, top, *plot_.median_x, bottom, palette.text);
         if (plot_.p95_x) line(*plot_.p95_x, top, *plot_.p95_x, bottom, palette.text, PS_DOT);
@@ -645,7 +754,7 @@ private:
             const auto text = std::to_wstring(plot_.after) + L" \x203a";
             write(right_ - extent(text).cx - 2, bottom - text_height - 1, text, palette.text);
         }
-        if (samples_.empty()) {
+        if (sorted_[doujin::stats::priors].empty() && !ends) {
             const std::wstring empty = what == What::seeks ? L"No seeks yet this session" : L"No starts yet this session";
             const auto size = extent(empty);
             write((client.right - size.cx) / 2, top + (bottom - top - size.cy) / 2, empty, palette.muted);
@@ -712,7 +821,11 @@ private:
         EndPaint(window, &ps);
     }
 
+    static constexpr int end_width = 10;
     std::optional<doujin::charts::View> view_;  // set by zooming or panning
+    bool cancelled_at_time_ = false;            // the context menu's toggle
+    int end_left_[2]{-1000, -1000};             // the cancelled and failed bins' left edges
+    int hover_end_ = 0;                         // 1: over the cancelled bin, 2: the failed bin
     bool full_ = false;                         // double-click: the full axis instead of the fitted view
     bool dragging_ = false, moved_ = false;
     int drag_x_ = 0;
