@@ -101,6 +101,12 @@ int main() {
            known->q3 <= known->high);
     assert(plot.boxes[static_cast<std::size_t>(Prior::nothing)]);  // the 200 s start has a box (at the edge)
     assert(plot.boxes[stats::priors]);                                      // all shown
+    // One category with data: its own row says it all, so no "All shown" row (owner request
+    // 2026-12-04); the median and p95 markers stay.
+    const std::vector<Timed> lone{{1'000'000, Prior::cached}, {2'000'000, Prior::cached}};
+    const auto single = charts::lay_out(bin_samples(lone), fitted, 0, 800, 0, 100, measure, 4);
+    assert(single.boxes[static_cast<std::size_t>(Prior::cached)] && !single.boxes[stats::priors]);
+    assert(single.median_x && single.p95_x);
 
     // Cancelled and failed starts (owner decision 2026-12-04): never in the bars or the plain
     // quantiles; counted per prior for their own bins; optionally drawn at their cancel time; and
