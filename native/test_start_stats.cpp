@@ -52,14 +52,15 @@ int main() {
         const auto same = bin_samples(censored.samples({}));  // raw samples bin the same way
         assert(same.total() == 3 && same.cancelled[nothing].count(same.cancelled[nothing].index_of(7'000)) == 1);
     }
-    // Picking a bin (owner decision 2026-12-04): each start names its track (one shared entry per
-    // reference), with the requests and bytes it took, so a bin lists what is in it.
+    // Picking a bin (owner decision 2026-12-04): each start names its reference - one shared path
+    // per reference; title and album come from foobar2000, the release from the file name, when a
+    // bin is listed - with the requests and bytes it took, so a bin lists what is in it.
     {
         StartLog picked;
-        const auto album = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
-        const auto again = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
-        const auto other = picked.track({"C:\\refs\\7-bb.djt", "Closing", "Other album", "7"});
-        assert(album == again && album != other && picked.track_ref(other).title == "Closing");
+        const auto album = picked.track("C:\\refs\\5-aa.djt");
+        const auto again = picked.track("C:\\refs\\5-aa.djt");
+        const auto other = picked.track("C:\\refs\\7-bb.djt");
+        assert(album == again && album != other && picked.track_path(other) == "C:\\refs\\7-bb.djt");
         picked.record({1'200'000, Prior::known_start, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
                        Outcome::completed, album, 3, 196'608});
         picked.record({1'300'000, Prior::warm_session, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
@@ -70,15 +71,36 @@ int main() {
                        Outcome::cancelled, album, 2, 131'072});
         // A bar: completed starts in [low, high); optionally one prior (a clicked segment).
         const auto bar = picked.details({}, {1'000'000, 1'500'000});
-        assert(bar.size() == 2 && bar[0].track.title == "Opening" && bar[0].requests == 3 && bar[1].track.release_id == "7");
+        assert(bar.size() == 2 && bar[0].path == "C:\\refs\\5-aa.djt" && bar[0].requests == 3 &&
+               bar[1].path == "C:\\refs\\7-bb.djt");
         assert(picked.details({}, {1'000'000, 1'500'000, Prior::warm_session}).size() == 1);
         // The cancelled bin: its own outcome.
         const auto cancelled = picked.details({}, {0, 1e18, std::nullopt, Outcome::cancelled});
         assert(cancelled.size() == 1 && cancelled[0].us == 2'000'000);
         // A row for the clipboard: tab-separated, the time first, the reference path last.
-        const auto row = row_text(bar[0]);
+        const auto row = row_text(bar[0], "Opening", "Album");
         assert(row.starts_with("1.20 s\tStart known\tMediaFire\tZIP stored\tFLAC\tCUE track\tAlbum \xe2\x80\xba Opening\t3\t196608\t"));
         assert(row.ends_with("C:\\refs\\5-aa.djt"));
+        assert(row_text(bar[1], "Closing", "").find("\tClosing\t") != std::string::npos);  // no album: the title
+    }
+    // The track table keeps a path only while a start refers to it (owner 2026-12-04: no text kept
+    // for starts the log has let go); a freed id is reused, and a start without a track names none.
+    {
+        StartLog small(1, 2);
+        const auto first = small.track("C:\\refs\\1-a.djt");
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                      Outcome::completed, first, 1, 1});
+        const auto second = small.track("C:\\refs\\2-b.djt");
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                      Outcome::completed, second, 1, 1});
+        assert(small.tracks_held() == 2);
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                      Outcome::completed, second, 1, 1});  // cap 2: the first start goes, and its path
+        assert(small.tracks_held() == 1 && small.track_path(first).empty());
+        const auto third = small.track("C:\\refs\\3-c.djt");
+        assert(third == first && small.tracks_held() == 2 && small.track_path(third) == "C:\\refs\\3-c.djt");
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start});
+        assert(small.details({}, {0, 1e18}).back().path.empty() && small.tracks_held() == 2);
     }
     // Raw samples for the zoomable chart: each matching start's exact time and prior, in order.
     const auto mediafire = log.samples({.host = Host::mediafire});
