@@ -5,6 +5,8 @@
 // Network workers never own a writer or call the UI. The selected release IDs
 // are derived from current DB links, never accepted from a remote response.
 #include "catalog_ingest.hpp"
+#include "thread_name.hpp"
+#include "content_kind.hpp"
 #include "catalog_index_plan.hpp"
 #include <algorithm>
 #include <atomic>
@@ -131,8 +133,8 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
             !http.is_object() || !http.contains("body_bytes") ||
             !(http.at("body_bytes").is_number_unsigned() || http.at("body_bytes").is_number_integer()) ||
             http.at("body_bytes") < 0 ||
-            (kind == "zip" && (!archive.value("audio_members", Json()).is_number_integer() ||
-                archive.at("audio_members") < 0)))
+            ((kind == "zip" || archive.contains("audio_members")) &&
+                (!archive.value("audio_members", Json()).is_number_integer() || archive.at("audio_members") < 0)))
             throw std::runtime_error("Malformed native archive inspection statistics");
     }
     // A current URL must still match the network snapshot. Never attach the
@@ -147,7 +149,8 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
         if (!next(association.get()))
             throw std::runtime_error("Archive copy was unlinked while probing");
     }
-    if (archive.is_object() && finished.task.cover && archive.value("format", Json()) == "zip")
+    if (archive.is_object() && finished.task.cover && archive.value("format", Json()).is_string() &&
+        content::publishable_catalog_format(archive.at("format").get<std::string>()))
         archive["cover_probe_attempted"] = true;
     ingest(db, "archive", {{"id", finished.task.id}, {"now", now},
         {"archive", archive}, {"error", error}});
@@ -182,6 +185,7 @@ Json run(sqlite3* db, const Json& jobs, const Json& ids, int workers, std::int64
     std::condition_variable cv;
     std::deque<Completed> completed;
     const auto worker = [&] {
+        thread_name::set("archive-probe");
         while (!halt.load() && !stop.stop_requested()) {
             const auto at = next.fetch_add(1);
             if (at >= tasks.size()) break;

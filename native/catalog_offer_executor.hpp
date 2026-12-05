@@ -3,6 +3,7 @@
 // Shared bounded foreground/idle offer worker. Only the coordinator thread
 // owns SQLite and emits progress. Network tasks never hold a writer lock.
 #include "catalog_ingest.hpp"
+#include "thread_name.hpp"
 #include "catalog_index_plan.hpp"
 #include "site_offers.hpp"
 #include "reference_projection.hpp"
@@ -189,6 +190,7 @@ Json run(sqlite3* db, const Json& ids, int workers, std::int64_t now,
     std::condition_variable ready;
     std::deque<Completed> finished;
     const auto work = [&] {
+        thread_name::set("offer-probe");
         while (!halt.load() && !stop.stop_requested()) {
             const auto at = next.fetch_add(1);
             if (at >= tasks.size()) break;

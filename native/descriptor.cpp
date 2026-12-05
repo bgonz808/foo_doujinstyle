@@ -208,6 +208,53 @@ std::string format_zip_locator(const ZipLocator& locator) {
     return encode_hex(locator.raw_name) + ":" + std::to_string(locator.local_header) + ":" + std::to_string(locator.crc);
 }
 
+MemberData parse_member_data(std::string_view text) {
+    std::array<std::uint64_t, 4> fields{};
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const auto colon = text.find(':');
+        if ((i + 1 < fields.size()) == (colon == text.npos)) throw std::runtime_error("invalid member data");
+        fields[i] = number(text.substr(0, colon));
+        text = colon == text.npos ? std::string_view{} : text.substr(colon + 1);
+    }
+    const auto [offset, packed, size, crc] = fields;
+    // Stored members only: packed bytes are the member bytes.
+    if (packed > UINT32_MAX || size > UINT32_MAX || crc > UINT32_MAX || packed != size)
+        throw std::runtime_error("invalid member data");
+    return {offset, static_cast<std::uint32_t>(packed), static_cast<std::uint32_t>(size),
+            static_cast<std::uint32_t>(crc)};
+}
+
+std::string format_member_data(const MemberData& data) {
+    return std::to_string(data.offset) + ":" + std::to_string(data.packed_size) + ":" +
+           std::to_string(data.size) + ":" + std::to_string(data.crc);
+}
+
+TrackFrames parse_track_frames(std::string_view text) {
+    const auto colon = text.find(':');
+    if (colon == text.npos || colon == 0) throw std::runtime_error("invalid CUE track frames");
+    TrackFrames frames{number(text.substr(0, colon)), std::nullopt};
+    if (colon + 1 < text.size()) {
+        frames.end = number(text.substr(colon + 1));
+        if (*frames.end <= frames.start) throw std::runtime_error("invalid CUE track frames");
+    }
+    return frames;
+}
+
+std::string format_track_frames(const TrackFrames& frames) {
+    return std::to_string(frames.start) + ":" + (frames.end ? std::to_string(*frames.end) : std::string());
+}
+
+std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size) {
+    if (data.offset > archive_size || data.packed_size > archive_size - data.offset) return {};
+    return ZipMember{data.offset, data.packed_size, data.size, data.crc, 0};
+}
+
+std::optional<ZipMember> resolve_member(const Descriptor& descriptor, std::uint64_t size, const ZipReadAt& read) {
+    if (descriptor.member_data) return member_from_data(*descriptor.member_data, size);
+    return descriptor.zip_locator ? find_zip_member(size, *descriptor.zip_locator, read)
+                                  : find_zip_member(size, descriptor.member, read);
+}
+
 std::vector<std::string> find_zip_artwork(std::uint64_t size, std::string_view track, std::string_view album,
                                          ArtworkType type, std::uint32_t limit, const ZipReadAt& read) {
     const auto track_path = matching_name(track);
@@ -542,6 +589,18 @@ Descriptor parse_descriptor(std::string_view text) {
             if (result.zip_locator) throw std::runtime_error("duplicate ZIP member locator");
             result.zip_locator = parse_zip_locator(value);
         }
+        else if (key == "ARCHIVE_CONTAINER") {
+            if (!result.container.empty() || value != "rar") throw std::runtime_error("unsupported archive container");
+            result.container = value;
+        }
+        else if (key == "MEMBER_DATA") {
+            if (result.member_data) throw std::runtime_error("duplicate member data");
+            result.member_data = parse_member_data(value);
+        }
+        else if (key == "CUE_FRAMES") {
+            if (result.track_frames) throw std::runtime_error("duplicate CUE track frames");
+            result.track_frames = parse_track_frames(value);
+        }
         else if (key == "FILENAME") result.filename = value;
         else if (key == "RELEASE_ID") {
             if (!is_release_id(value)) throw std::runtime_error("invalid DoujinStyle release ID");
@@ -558,6 +617,10 @@ Descriptor parse_descriptor(std::string_view text) {
         else if (is_field(key, tech_text)) result.technical_text[std::string(key)] = value;
     }
     if (result.zip_locator && result.member.empty()) throw std::runtime_error("ZIP locator requires a member");
+    if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
+        (result.member_data && result.zip_locator))
+        throw std::runtime_error("archive container requires member data and a member");
+    if (result.track_frames && result.member.empty()) throw std::runtime_error("CUE track frames require an archive member");
     if (result.member.empty()) validate_url(result.url);
     else validate_archive_url(result.url);
     if (!result.referrer.empty()) validate_url(result.referrer);

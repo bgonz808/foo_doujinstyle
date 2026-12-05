@@ -261,7 +261,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
                     totals.archive_body_bytes += bytes;
                     ++totals.archives_indexed;
                     const auto format = event.at("format").template get<std::string>();
-                    if (format == "zip") {
+                    if (event.value("audio_members", Json()).is_number_integer()) {
                         const auto members = event.at("audio_members").template get<std::int64_t>();
                         if (members < 0) throw std::runtime_error("Invalid archive member count");
                         emit("  " + labels + "   native archive committed  •  " +

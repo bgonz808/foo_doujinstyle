@@ -3,6 +3,8 @@
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
 #include "catalog_status.hpp"
+#include "thread_name.hpp"
+#include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
 #include "descriptor.hpp"
 #include "host_zlib.hpp"
@@ -520,6 +522,31 @@ void launch_process(const fs::path& launcher, const fs::path& profile, std::wstr
         throw std::runtime_error("Could not start the DoujinStyle search worker.");
 }
 
+// Attribution step 1: this plugin's worker tree totals, read before the job (and with it the
+// KILL_ON_JOB_CLOSE tree) is released. Best effort; never throws.
+void report_job(const Handle& job, std::string_view role) noexcept {
+    try {
+        if (!job.value) return;
+        JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION usage{};
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        if (!QueryInformationJobObject(job.value, JobObjectBasicAndIoAccountingInformation, &usage, sizeof usage, nullptr) ||
+            !QueryInformationJobObject(job.value, JobObjectExtendedLimitInformation, &limits, sizeof limits, nullptr))
+            return;
+        doujin::job_accounting::Counters counters;
+        counters.user_100ns = static_cast<std::uint64_t>(usage.BasicInfo.TotalUserTime.QuadPart);
+        counters.kernel_100ns = static_cast<std::uint64_t>(usage.BasicInfo.TotalKernelTime.QuadPart);
+        counters.page_faults = usage.BasicInfo.TotalPageFaultCount;
+        counters.processes = usage.BasicInfo.TotalProcesses;
+        counters.peak_process_bytes = limits.PeakProcessMemoryUsed;
+        counters.read_bytes = usage.IoInfo.ReadTransferCount;
+        counters.read_ops = usage.IoInfo.ReadOperationCount;
+        counters.write_bytes = usage.IoInfo.WriteTransferCount;
+        counters.write_ops = usage.IoInfo.WriteOperationCount;
+        console::print(doujin::job_accounting::summary(role, counters).c_str());
+    } catch (...) {
+    }
+}
+
 void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& job, Handle& running,
                   Handle& reader, fs::path& worker, bool background = false) {
     // The entire idle job is a native executable, not a Python entrypoint.
@@ -701,6 +728,7 @@ private:
     }
 
     void clear_child() {
+        report_job(job_, "lookup");
         job_.reset();
         if (process_.value) WaitForSingleObject(process_.value, 100);
         process_.reset();
@@ -1873,6 +1901,7 @@ private:
             if (!cache.is_absolute() || !fs::is_regular_file(cache)) return;
             tags_ready_.store(false);
             tags_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+                doujin::thread_name::set("catalog-tags");
                 try { tags_native_ = doujin::catalog_tags(filename, stop); } catch (const std::exception&) {}
                 tags_ready_.store(true);
             });
@@ -2064,6 +2093,7 @@ private:
         if (index_text_.empty()) SetDlgItemTextW(window_, id_index_contents, L"Reading catalog coverage…");
         index_ready_.store(false);
         index_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+            doujin::thread_name::set("catalog-status");
             try { index_native_ = doujin::catalog_status(filename, stop); } catch (const std::exception&) {}
             index_ready_.store(true);
         });
@@ -2186,6 +2216,7 @@ private:
     }
 
     void clear_charts_worker() {
+        report_job(charts_job_, "charts");
         charts_job_.reset();
         charts_process_.reset();
         charts_read_.reset();
@@ -2298,6 +2329,7 @@ private:
     }
 
     void clear_worker() {
+        report_job(job_, "search");
         job_.reset();
         if (process_.value) WaitForSingleObject(process_.value, 200);
         process_.reset();

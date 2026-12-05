@@ -1,4 +1,5 @@
 #include "descriptor.hpp"
+#include "rar_catalog.hpp"
 #include "trace_time.hpp"
 #include "zip_catalog.hpp"
 #include "mediafire_http.hpp"
@@ -49,11 +50,14 @@ void verify_published_reference(const char* reference, const char* archive) {
             throw std::runtime_error("Fixture attempted to read past the archive");
         std::memcpy(buffer.data(), bytes.data() + offset, buffer.size());
     };
-    const auto member = track.zip_locator ? doujin::find_zip_member(bytes.size(), *track.zip_locator, read)
-                                        : doujin::find_zip_member(bytes.size(), track.member, read);
+    const auto member = doujin::resolve_member(track, bytes.size(), read);
     if (!member || member->size != track.technical.at("SOURCE_BYTES") ||
         member->packed_size != track.technical.at("ZIP_MEMBER_COMPRESSED_BYTES"))
-        throw std::runtime_error("The published reference does not resolve to its original ZIP member");
+        throw std::runtime_error("The published reference does not resolve to its original archive member");
+    // Container member data addresses stored bytes directly: prove the slice is the member.
+    if (track.member_data &&
+        doujin::rar::crc32(std::string_view(bytes).substr(static_cast<std::size_t>(member->offset), member->size)) != member->crc)
+        throw std::runtime_error("The published container member data does not address the member bytes");
 }
 
 int main(int argc, char** argv) {
@@ -201,6 +205,23 @@ int main(int argc, char** argv) {
         "MEMBER_LOCATOR=955c8e862e6d7033:65:16\n");
     assert(from_descriptor.zip_locator && from_descriptor.zip_locator->raw_name ==
         std::string("\x95\x5c\x8e\x86.mp3", 8));
+    // RAR stored member data and CUE track ranges (CD frames, 1/75 s; open end = to member end).
+    const auto rar_track = doujin::parse_descriptor(
+        "DOUJIN-TRACK 1\nURL=https://download.example/a.rar\nMEMBER=Disc-1.flac\n"
+        "ARCHIVE_CONTAINER=rar\nMEMBER_DATA=154022:408975157:408975157:3735928559\nCUE_FRAMES=14430:31574\n");
+    assert(rar_track.member_data && rar_track.member_data->offset == 154022 && rar_track.member_data->crc == 3735928559u);
+    assert(doujin::format_member_data(*rar_track.member_data) == "154022:408975157:408975157:3735928559");
+    assert(rar_track.track_frames && rar_track.track_frames->start == 14430 && rar_track.track_frames->end == 31574u);
+    assert(doujin::format_track_frames(*rar_track.track_frames) == "14430:31574");
+    const auto last_track = doujin::parse_descriptor(
+        "DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=Disc-1.flac\nCUE_FRAMES=31574:\n");
+    assert(last_track.track_frames && last_track.track_frames->start == 31574 && !last_track.track_frames->end);
+    assert(doujin::format_track_frames(*last_track.track_frames) == "31574:");
+    for (const char* bad : {"CUE_FRAMES=5:5\n", "CUE_FRAMES=9:3\n", "CUE_FRAMES=x:\n", "CUE_FRAMES=1\n",
+                            "MEMBER_DATA=1:2:3:4\nARCHIVE_CONTAINER=rar\n", "ARCHIVE_CONTAINER=7z\nMEMBER_DATA=1:2:2:4\n"})
+        expect_error([bad] { doujin::parse_descriptor(std::string("DOUJIN-TRACK 1\nURL=https://download.example/a.rar\n"
+                                                                  "MEMBER=a.flac\n") + bad); });
+    expect_error([] { doujin::parse_descriptor("DOUJIN-TRACK 1\nURL=https://download.example/a.flac\nCUE_FRAMES=0:\n"); });
     assert(doujin::zip_filename_crc("123456789") == 0xcbf43926u);
     auto japanese_zip = doujin::make_single_member_zip({0, 3, 3, 0x8c736521, 0}, "xxxx.mp3");
     const auto& raw = from_descriptor.zip_locator->raw_name;

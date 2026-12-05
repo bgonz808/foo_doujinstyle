@@ -1,6 +1,7 @@
 #pragma once
 
 #include "archive_job_plan.hpp"
+#include "content_kind.hpp"
 #include "catalog_sqlite.hpp"
 #include "third_party/json.hpp"
 #include <algorithm>
@@ -79,7 +80,7 @@ inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_
             OR (c.archive_error IS NOT NULL AND c.archive_checked < ?)
             OR (c.archive_error IS NULL AND (
                 c.archive_checked < ? OR CASE WHEN json_valid(c.archive) THEN
-                   (json_extract(c.archive,'$.format')='zip' AND (
+                   (json_extract(c.archive,'$.format') IN )SQL" + content::publishable_catalog_formats_sql() + R"SQL( AND (
                        json_extract(c.archive,'$.header_probe_pass_complete') IS NOT 1
                        OR json_type(c.archive,'$.audio_probes') IS NULL
                        OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS member
@@ -88,6 +89,17 @@ inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_
                              AND json_extract(member.value,'$.zip_method') IN (0,8)
                              AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.audio_probes') AS probe
                                              WHERE probe.key=json_extract(member.value,'$.path')))
+                       OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS cue
+                           WHERE json_extract(cue.value,'$.suffix')='.cue'
+                             AND json_extract(cue.value,'$.encrypted') IS NOT 1
+                             -- Image+CUE layout only: a track-per-file album has nothing to split.
+                             AND EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS image
+                                 WHERE json_extract(image.value,'$.kind')='audio_candidate'
+                                   AND lower(substr(json_extract(image.value,'$.path'), 1, length(json_extract(image.value,'$.path'))
+                                                    - length(json_extract(image.value,'$.suffix'))))
+                                     = lower(substr(json_extract(cue.value,'$.path'), 1, length(json_extract(cue.value,'$.path')) - 4)))
+                             AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
+                                             WHERE sheet.key=json_extract(cue.value,'$.path')))
                    )) ELSE c.archive IS NOT NULL END)))
           AND c.host IN ('mediafire.com','mega.nz')
           AND EXISTS (SELECT 1 FROM release_copies rc

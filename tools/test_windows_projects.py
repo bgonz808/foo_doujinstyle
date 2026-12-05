@@ -48,6 +48,38 @@ class WindowsProjectLayoutTests(unittest.TestCase):
             self.assertEqual(refs[0].find(NS + "Project").text, guid)
             self.assertEqual(refs[0].find(NS + "LinkLibraryDependencies").text, "true")
 
+    def test_unrar_subset_is_a_worker_only_static_library(self):
+        # Vendored UnRAR decompression units compile once, with the shared mitigation baseline,
+        # and link only into the worker (the component DLL never parses archives itself).
+        import sys
+        sys.path.insert(0, str(ROOT))
+        import unrar_source
+        shared = ET.parse(ROOT / "unrar_shared.vcxproj").getroot()
+        units = [Path(n.get("Include").replace("\\", "/")).name for n in shared.findall(".//" + NS + "ClCompile") if n.get("Include")]
+        self.assertEqual(units, list(unrar_source.COMPILE))
+        self.assertEqual(shared.find(".//" + NS + "ConfigurationType").text, "StaticLibrary")
+        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreadedDLL")
+        self.assertEqual(shared.find(".//" + NS + "ControlFlowGuard").text, "Guard")
+        self.assertEqual(shared.find(".//" + NS + "SDLCheck").text, "true")
+        self.assertEqual(shared.find(".//" + NS + "BufferSecurityCheck").text, "true")
+        self.assertTrue(any("/Qspectre" in (n.text or "") for n in shared.findall(".//" + NS + "AdditionalOptions")))
+        self.assertTrue(any("-mspeculative-load-hardening" in (n.text or "") for n in shared.findall(".//" + NS + "AdditionalOptions")))
+        self.assertTrue(any(n.get("Name") == "PrepareSharedUnrar" for n in shared.findall(NS + "Target")))
+        guid = shared.find(".//" + NS + "ProjectGuid").text
+        worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
+        refs = [n for n in worker.findall(".//" + NS + "ProjectReference") if n.get("Include") == "unrar_shared.vcxproj"]
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0].find(NS + "Project").text, guid)
+        bridge = [n for n in worker.findall(".//" + NS + "ClCompile") if n.get("Include") == "rar_unpack.cpp"]
+        self.assertEqual(len(bridge), 1)
+        self.assertIn("/external:W0", bridge[0].find(NS + "AdditionalOptions").text)
+        # The packaged license notice is the pinned archive's own license.txt, byte for byte.
+        notice = dict(unrar_source.members())["license.txt"]
+        self.assertEqual((ROOT / "third_party/unrar/license.txt").read_bytes(), notice)
+        component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
+        self.assertFalse(any(n.get("Include") == "unrar_shared.vcxproj"
+                             for n in component.findall(".//" + NS + "ProjectReference")))
+
     def test_msvc_tu_concurrency_retains_debug_info_and_mitigations(self):
         for name in ("foo_doujinstyle.vcxproj", "publish_references.vcxproj"):
             root = ET.parse(ROOT / name).getroot()

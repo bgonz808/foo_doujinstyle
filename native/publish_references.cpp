@@ -1,4 +1,5 @@
 #include "worker_build_identity.hpp"
+#include "thread_name.hpp"
 #include "catalog_ingest.hpp"
 #include "audio_prefix.hpp"
 #include "bangumi.hpp"
@@ -548,7 +549,8 @@ public:
                 throw std::runtime_error("Invalid native archive inspection budget");
             Json args = {{"url", url}, {"budget", size}, {"requests", ranges},
                          {"suffix", request.value("suffix", std::size_t{65557})},
-                         {"host_zlib", request.at("host_zlib")}};
+                         {"host_zlib", request.at("host_zlib")},
+                         {"headers", request.value("headers", false)}, {"cover", request.value("cover", false)}};
             Json opened;
             bool mega = false;
             if ((url.starts_with("https://mega.nz/") || url.starts_with("https://www.mega.nz/") ||
@@ -570,17 +572,34 @@ public:
                 opened = open_mediafire_zip(args);
             }
             if (opened.is_null()) throw std::runtime_error("Native archive reader unavailable");
+            Json report;
             if (!zip_ || opened.value("format", "") != "zip") {
-                Json report = {{"format", opened.value("format", "unknown")},
-                               {"archive_bytes", opened.at("size")},
-                               {"inspection", "No ZIP directory available"}};
-                report["archive_http"] = {{"requests", opened.at("requests")},
-                                         {"body_bytes", opened.at("fetched")}};
-                if (mega) report["archive_http"]["mega_mac"] = "not_verified_for_range_probes";
-                return report;
+                if (!opened.contains("inventory")) {
+                    report = {{"format", opened.value("format", "unknown")},
+                              {"archive_bytes", opened.at("size")},
+                              {"inspection", "No ZIP directory available"}};
+                    for (const auto* key : {"container", "rar", "rar_error"})
+                        if (opened.contains(key)) report[key] = opened.at(key);
+                    report["archive_http"] = {{"requests", opened.at("requests")},
+                                             {"body_bytes", opened.at("fetched")}};
+                    if (mega) report["archive_http"]["mega_mac"] = "not_verified_for_range_probes";
+                    return report;
+                }
+                // Member inventory without a ZIP directory (RAR): same report shape as ZIP.
+                report = Json::object();
+                for (auto it = opened.begin(); it != opened.end(); ++it) {
+                    const auto& key = it.key();
+                    if (key == "size" || key == "fetched" || key == "requests" || key == "etag" ||
+                        key == "modified" || key == "disposition" || key == "filename") continue;
+                    report[key] = it.value();
+                }
+                report["sidecar_candidates"] = Json::array();
+                report["sidecars"] = Json::array();
+                report["catalog_id_candidate_evidence"] = Json::object();
+            } else {
+                report = doujin::archive_inspection::inspect(*zip_,
+                    {request.value("headers", false), request.value("cover", false), ranges, 96 * 1024});
             }
-            auto report = doujin::archive_inspection::inspect(*zip_,
-                {request.value("headers", false), request.value("cover", false), ranges, 96 * 1024});
             report["response_filename"] = opened.value("filename", "");
             const auto filename = opened.value("filename", std::string{});
             const auto name = filename.substr(filename.find_last_of("/\\") == filename.npos
@@ -1016,7 +1035,8 @@ private:
         if (!reader->open(suffix)) {
             // No ZIP directory: classify by head bytes and walk RAR headers within this budget.
             if (filename.empty()) filename = doujin::archive_inspection::filename_from_disposition(reader->disposition);
-            const auto probe = doujin::archive_inspection::head_probe(*reader, filename);
+            const auto probe = doujin::archive_inspection::head_probe(*reader, filename,
+                {args.value("headers", false), args.value("cover", false), requests, 96 * 1024});
             auto result = archive_counts(*reader);
             for (auto it = probe.begin(); it != probe.end(); ++it) result[it.key()] = Json(it.value());
             if (!filename.empty()) result["filename"] = std::move(filename);
@@ -1127,11 +1147,12 @@ private:
             JOIN copies AS c ON c.id=rc.copy_id
             WHERE r.id=?1 AND (?2 IS NULL OR c.id=?2)
               AND COALESCE(c.archive_error,'')=''
-              AND json_extract(NULLIF(c.archive,''),'$.format')='zip'
+              AND json_extract(NULLIF(c.archive,''),'$.format') IN (SELECT value FROM json_each(?3))
             ORDER BY (rc.source='doujinstyle' AND rc.current=1) DESC,
                      rc.current DESC, rc.last_seen DESC, c.id
             LIMIT 1
-        )sql", {request.at("id"), request.value("copy_id", Json{})});
+        )sql", {request.at("id"), request.value("copy_id", Json{}),
+                doujin::content::publishable_catalog_formats_json()});
         if (!doujin::next(row.get())) return nullptr;
         const auto url = doujin::string_column(row.get(), 1);
         if (!url.starts_with("http://") && !url.starts_with("https://")) return nullptr;
@@ -1195,6 +1216,17 @@ private:
             using doujin::projection::text;
             const auto kind = item.find("kind");
             if ((kind != item.end() && *kind != "audio_candidate") || doujin::truthy(get(item, "encrypted"))) continue;
+            // A disc image described by a CUE sheet publishes one reference per sheet track.
+            if (const auto& cue = projection.cue_tracks(text(get(item, "path"))); !cue.empty()) {
+                const auto image = std::string(text(get(item, "path")));
+                for (const auto& track : cue) {
+                    auto descriptor = projection.descriptor(item, url, &track);
+                    if (descriptor.empty()) continue;
+                    references.push_back({file_name(image + "\ncue " + std::to_string(track.disc) + "." +
+                                                    std::to_string(track.number)), std::move(descriptor), {}});
+                }
+                continue;
+            }
             auto descriptor = projection.descriptor(item, url);
             if (descriptor.empty()) continue;
             const auto member = text(get(item, "path"));
@@ -1367,6 +1399,7 @@ private:
     bool closing_ = false;
 
     void consume() noexcept {
+        doujin::thread_name::set("artwork");
         Publisher fetcher;
         for (;;) {
             Task item{};

@@ -9,6 +9,8 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include "descriptor.hpp"
+#include "track_range.hpp"
+#include "range_retry.hpp"
 #include "http_user_agent.hpp"
 #include "mega_cng.hpp"
 #include "sha256.hpp"
@@ -30,6 +32,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -287,7 +290,11 @@ void report_http_body(const HttpResponse& response, std::size_t bytes, PlaybackC
     console::print(line.c_str());
 }
 
+// Set where a range failure is raised: true only for conditions range_retry deems transient.
+thread_local bool g_range_transient = false;
+
 [[noreturn]] void range_error(const char* operation, DWORD error = GetLastError()) {
+    g_range_transient = doujin::range_retry::retryable_winhttp(error);
     const auto message = std::string("DoujinStyle: WinHTTP ") + operation + " failed (" + std::to_string(error) + ")";
     console::print(message.c_str());
     throw exception_io_data(message.c_str());
@@ -809,7 +816,28 @@ private:
                 if (cached.first > at) end = std::min(end, cached.first - 1);
             }
         }
-        auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
+        // Healing: transient failures (timeouts, resets, 429/5xx, truncated bodies) get bounded,
+        // abortable retries; changed, forbidden or missing archives stay fatal.
+        std::pair<doujin::ContentRange, Bytes> fetched;
+        for (unsigned attempt = 1;; ++attempt) {
+            g_range_transient = false;
+            try {
+                fetched = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
+                break;
+            } catch (const exception_aborted&) {
+                throw;
+            } catch (const exception_io_data& error) {
+                if (!g_range_transient || attempt >= doujin::range_retry::max_attempts) throw;
+                console::print(("DoujinStyle: archive range retry " + std::to_string(attempt) + " of " +
+                                std::to_string(doujin::range_retry::max_attempts - 1) + " after: " + error.what()).c_str());
+                const auto until = std::chrono::steady_clock::now() + doujin::range_retry::delay(attempt);
+                while (std::chrono::steady_clock::now() < until) {
+                    abort.check();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                }
+            }
+        }
+        auto& [range, bytes] = fetched;
         if (range.first != start || range.last != end)
             throw exception_io_data("Archive host returned a mismatched byte range");
         const auto offset = static_cast<std::size_t>(at - start);
@@ -838,6 +866,7 @@ private:
                             " via " + response.protocol).c_str());
             last_protocol_ = response.protocol;
         }
+        if (!valid_status) g_range_transient = doujin::range_retry::retryable_status(status);
         if (!valid_status && response.mega_range)
             throw exception_io_data(("MEGA archive range returned HTTP " + std::to_string(status)).c_str());
         if (!valid_status)
@@ -891,7 +920,10 @@ private:
                                 std::to_string(offset) + " bytes").c_str());
                 range_error("range read", error);
             }
-            if (!count) throw exception_io_data("Archive range body is shorter than Content-Range");
+            if (!count) {
+                g_range_transient = true;  // connection dropped mid-body
+                throw exception_io_data("Archive range body is shorter than Content-Range");
+            }
             if (offset == 0 && response.trace) first = Clock::now();
             offset += count;
             body_bytes_.fetch_add(count, std::memory_order_relaxed);
@@ -1401,7 +1433,7 @@ public:
     void open(file::ptr& out, const char* path, t_open_mode mode, abort_callback& abort) override {
         if ((mode & open_mode_mask) != open_mode_read) throw exception_io_denied();
         const bool inner = std::string_view(path).starts_with(member_prefix);
-        const auto [url, referrer, member, zip_locator] = as_io([&] {
+        const auto [url, referrer, member, zip_locator, member_data] = as_io([&] {
             std::string_view locator(path);
             if (inner) {
                 locator.remove_prefix(member_prefix.size());
@@ -1418,12 +1450,16 @@ public:
             const auto member_separator = locator.find('~');
             const auto member_address = member_separator == locator.npos ? std::string_view{} :
                                         locator.substr(member_separator + 1);
-            const auto locator_separator = member_address.find('!');
+            // '!' = ZIP locator, '@' = published container member data (RAR stored member).
+            const auto locator_separator = member_address.find_first_of("!@");
             auto member = doujin::decode_hex(member_address.substr(0, locator_separator));
             std::optional<doujin::ZipLocator> zip_locator;
+            std::optional<doujin::MemberData> member_data;
             if (locator_separator != member_address.npos) {
                 if (member.empty()) throw std::runtime_error("missing remote audio member name");
-                zip_locator = doujin::parse_zip_locator(member_address.substr(locator_separator + 1));
+                const auto tail = member_address.substr(locator_separator + 1);
+                if (member_address[locator_separator] == '!') zip_locator = doujin::parse_zip_locator(tail);
+                else member_data = doujin::parse_member_data(tail);
             }
             locator = locator.substr(0, member_separator);
             const auto dot = locator.find('.');
@@ -1432,15 +1468,17 @@ public:
             doujin::validate_archive_url(value);
             if (!source.empty()) doujin::validate_url(source);
             if (inner && member.empty()) throw std::runtime_error("missing remote audio member name");
-            return std::tuple{std::move(value), std::move(source), std::move(member), std::move(zip_locator)};
+            return std::tuple{std::move(value), std::move(source), std::move(member), std::move(zip_locator),
+                              member_data};
         });
         auto resource = as_io([&] { return shared_range_object(url, referrer, abort); });
         if (member.empty()) {
             doujin::host_trace::emit("component.archive.whole_outer.open");
             out = fb2k::service_new<RangeCursor>(resource, 0, resource->size());
         } else {
-            const auto entry = locate_member(*resource, member, abort, zip_locator);
-            if (!entry) throw exception_io_data("ZIP member no longer matches the archive directory");
+            const auto entry = member_data ? doujin::member_from_data(*member_data, resource->size())
+                                           : locate_member(*resource, member, abort, zip_locator);
+            if (!entry) throw exception_io_data("Archive member no longer matches the archive");
             if (inner) {
                 out = open_member_cursor(resource, *entry, abort);
             } else {
@@ -2137,13 +2175,17 @@ public:
             playback_stage("ZIP member open", [&] {
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort);
                 const auto& resource = archive_resource_;
-                const auto entry = locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator);
-                if (!entry && descriptor_.zip_locator)
-                    throw exception_io_data("ZIP member locator no longer matches the archive. Reindex the release.");
+                // Containers without a central directory (RAR) carry the stored member's data location.
+                const auto entry = descriptor_.member_data
+                    ? doujin::member_from_data(*descriptor_.member_data, resource->size())
+                    : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator);
+                if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
+                    throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
                 const bool streaming = entry && (entry->method == 0 || host_deflate_api());
                 if (entry) {
                     locator += "~" + doujin::encode_hex(descriptor_.member);
                     if (descriptor_.zip_locator) locator += "!" + doujin::format_zip_locator(*descriptor_.zip_locator);
+                    else if (descriptor_.member_data) locator += "@" + doujin::format_member_data(*descriptor_.member_data);
                     const auto detail = entry->method == 0 ? "stored slice" :
                         (streaming ? "streaming DEFLATE" : "deflate member only (host reader fallback)");
                     console::print((std::string("DoujinStyle: ZIP ") + detail +
@@ -2158,7 +2200,8 @@ public:
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
                     // Bounded decoder startup is chosen by sniffed member content (policy registry),
                     // not by filename; the extension is only a tie-breaker for inconclusive bytes.
-                    if (metadata_pending_ && entry->method == 8 && entry->size > doujin::DecoderIoBudget::compressed_limit &&
+                    if (metadata_pending_ && !descriptor_.track_frames && entry->method == 8 &&
+                        entry->size > doujin::DecoderIoBudget::compressed_limit &&
                         doujin::content::bounded_decoder_startup(sniff_member(abort).kind)) {
                         budgeted_member_ = *entry;
                         budgeted_path_ = path;
@@ -2231,6 +2274,9 @@ public:
         }
         if (archive_resource_) archive_resource_->report("decoder ready");
         decoder_ = decoder;
+        range_ = doujin::track_range::Window(descriptor_.track_frames);
+        if (descriptor_.track_frames && descriptor_.track_frames->start)
+            playback_stage("CUE track start", [&] { decoder_->seek(range_.start_seconds(), abort); });
         if (trace_bitrate_) {
             try {
                 t_int32 rate = 0;
@@ -2243,6 +2289,7 @@ public:
     }
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
+        if (range_.ended()) return false;
         auto run = [&] {
             const auto result = playback_stage("audio decode", [&] { return decoder_->run(chunk, abort); });
             if (first_audio_ && budgeted_source_.is_valid() && budgeted_source_->rejected())
@@ -2258,6 +2305,13 @@ public:
             result = run();
         }
         if (result) sampled_legacy_info_ = false;
+        if (result) {
+            // CUE track window: truncate the chunk that crosses the track end, then end the stream.
+            const auto count = chunk.get_sample_count();
+            const auto kept = range_.keep(count, chunk.get_sample_rate());
+            if (kept == 0 && range_.ended()) return false;
+            if (kept < count) chunk.set_sample_count(static_cast<t_size>(kept));
+        }
         if (seek_trace_) {
             if (result && chunk.get_sample_count() != 0) {
                 if (playback_) doujin::host_trace::emit("component.decoder.seek.first_pcm", chunk.get_sample_count());
@@ -2320,7 +2374,8 @@ public:
         const auto bytes = archive_resource_ ? archive_resource_->body_bytes() : 0;
         const auto ranges = archive_resource_ ? archive_resource_->range_count() : 0;
         const auto restores = playback_member_ ? playback_member_->restores() : DeflatedMember::Restores{};
-        playback_stage("audio seek", [&] { decoder_->seek(seconds, abort); });
+        playback_stage("audio seek", [&] { decoder_->seek(range_.seek_target(seconds), abort); });
+        range_.on_seek(seconds);
         sampled_legacy_info_ = false;
         legacy_live_info_.copy(legacy_live_baseline_);
         if (playback_ && archive_resource_) seek_trace_ = SeekTrace{started, seconds, bytes, ranges, restores};
@@ -2434,6 +2489,10 @@ private:
                     stricmp_utf8(name, "RELEASE GENRE") == 0 || stricmp_utf8(name, "RELEASE EVENT") == 0 ||
                     stricmp_utf8(name, "BANGUMI URL") == 0 || stricmp_utf8(name, "DATE SOURCE") == 0) continue;
                 if (stricmp_utf8(name, "RELEASE YEAR") == 0 && combined.meta_exists("DATE")) continue;
+                if (descriptor_.track_frames && (stricmp_utf8(name, "TITLE") == 0 || stricmp_utf8(name, "ARTIST") == 0 ||
+                    stricmp_utf8(name, "TRACKNUMBER") == 0 || stricmp_utf8(name, "TOTALTRACKS") == 0 ||
+                    stricmp_utf8(name, "DISCNUMBER") == 0 || stricmp_utf8(name, "TOTALDISCS") == 0 ||
+                    stricmp_utf8(name, "ISRC") == 0 || stricmp_utf8(name, "COMPOSER") == 0)) continue;
                 const auto destination = stricmp_utf8(name, "ALBUMARTIST") == 0 ? "ALBUM ARTIST" : name;
                 const auto count = actual.meta_enum_value_count(field);
                 if (!count || !*actual.meta_enum_value(field, 0)) continue;
@@ -2444,7 +2503,7 @@ private:
             }
             for (t_size field = 0; field < actual.info_get_count(); ++field)
                 combined.info_set(actual.info_enum_name(field), actual.info_enum_value(field));
-            if (actual.get_length() > 0) combined.set_length(actual.get_length());
+            if (actual.get_length() > 0 && !descriptor_.track_frames) combined.set_length(actual.get_length());
             auto replaygain = combined.get_replaygain();
             replaygain.overwrite(actual.get_replaygain());
             combined.set_replaygain(replaygain);
@@ -2517,6 +2576,7 @@ private:
     std::string budgeted_path_;
     unsigned budgeted_flags_ = 0;
     bool first_audio_ = true, metadata_pending_ = false, playback_ = false;
+    doujin::track_range::Window range_{std::nullopt};  // CUE track window (whole member when absent)
     bool trace_bitrate_ = false, reported_native_live_ = false;
     bool sampled_legacy_info_ = false, have_legacy_live_baseline_ = false;
     file_info_impl legacy_live_baseline_, legacy_live_info_;

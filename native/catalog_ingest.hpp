@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catalog_schema.hpp"
+#include "content_kind.hpp"
 #include "post_attempt_ledger.hpp"
 #include "catalog_sqlite.hpp"
 #include "third_party/json.hpp"
@@ -189,6 +190,13 @@ inline Json combine_archive(Json archive, const Json& old) {
         std::all_of(candidates.begin(), candidates.end(), [&](const auto& path) { return samples.contains(path); }))
         archive["header_probe_pass_complete"] = true;
     if (!samples.empty()) archive["audio_probes"] = std::move(samples);
+    // A directory-only pass keeps indexed CUE sheets whose member bytes did not change.
+    if (!archive.contains("cue_sheets") && old.value("cue_sheets", Json()).is_object()) {
+        auto sheets = Json::object();
+        for (const auto& [path, sheet] : old.at("cue_sheets").items())
+            if (unchanged.contains(path)) sheets[path] = sheet;
+        archive["cue_sheets"] = std::move(sheets);
+    }
     const auto cover = old.value("cached_front_cover", Json());
     if (!archive.contains("cached_front_cover") && cover.is_string() && unchanged.contains(cover.get<std::string>()))
         archive["cached_front_cover"] = cover;
@@ -198,7 +206,8 @@ inline Json combine_archive(Json archive, const Json& old) {
 inline void save_archive(sqlite3* db, const Json& request) {
     const auto& id = request.at("id");
     auto archive = request.at("archive");
-    if (archive.is_object() && archive.value("format", Json()) == "zip") {
+    if (archive.is_object() && archive.value("format", Json()).is_string() &&
+        content::publishable_catalog_format(archive.at("format").get<std::string>())) {
         const auto old = document(db, "SELECT archive FROM copies WHERE id=?", id);
         if (old.is_object()) archive = combine_archive(std::move(archive), old);
     }

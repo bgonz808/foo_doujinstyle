@@ -108,7 +108,7 @@ def audit(sdk=None, xwin=None, llvm_bin=None, architectures=('x86', 'x64'),
     if 'clang-tidy' in tools and 'clang-cl' in tools:
         checks.append({'item': 'clang-tidy / clang-cl major match', 'path': 'tool versions',
                        'ok': major('clang-tidy') is not None and major('clang-tidy') == major('clang-cl')})
-    for relative in ('sqlite-amalgamation-3540100.zip', 'third_party/json.hpp',
+    for relative in ('sqlite-amalgamation-3540100.zip', 'unrarsrc-7.3.2.tar.gz', 'third_party/json.hpp',
                      'third_party/utf8proc/utf8proc.c', 'foo_doujinstyle.vcxproj'):
         check('source ' + relative, HERE / relative, fingerprint=True)
     base_version = (HERE.parent / 'VERSION').read_text(encoding='utf-8').strip()

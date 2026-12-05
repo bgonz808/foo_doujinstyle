@@ -33,10 +33,10 @@ inline Json select(sqlite3* db, int layers) {
         }
     }
     if (!(layers & (zip | tags | covers))) return result;
-    auto rows = doujin::prepare(db, R"SQL(
+    const auto rows_sql = std::string(R"SQL(
         SELECT c.id,c.share_url,c.host,c.offer,c.archive,c.archive_checked,
           CASE WHEN json_valid(c.archive) THEN
-            (json_extract(c.archive,'$.format')='zip' AND (
+            (json_extract(c.archive,'$.format') IN )SQL" + content::publishable_catalog_formats_sql() + R"SQL( AND (
                  json_extract(c.archive,'$.header_probe_pass_complete') IS NOT 1
                  OR json_type(c.archive,'$.audio_probes') IS NULL
                  OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') member
@@ -44,13 +44,25 @@ inline Json select(sqlite3* db, int layers) {
                        AND json_extract(member.value,'$.encrypted') IS NOT 1
                        AND json_extract(member.value,'$.zip_method') IN (0,8)
                        AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.audio_probes') probe
-                                       WHERE probe.key=json_extract(member.value,'$.path')))))
+                                       WHERE probe.key=json_extract(member.value,'$.path')))
+                 OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS cue
+                     WHERE json_extract(cue.value,'$.suffix')='.cue'
+                       AND json_extract(cue.value,'$.encrypted') IS NOT 1
+                       -- Image+CUE layout only: a track-per-file album has nothing to split.
+                       AND EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') AS image
+                           WHERE json_extract(image.value,'$.kind')='audio_candidate'
+                             AND lower(substr(json_extract(image.value,'$.path'), 1, length(json_extract(image.value,'$.path'))
+                                              - length(json_extract(image.value,'$.suffix'))))
+                               = lower(substr(json_extract(cue.value,'$.path'), 1, length(json_extract(cue.value,'$.path')) - 4)))
+                       AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
+                                       WHERE sheet.key=json_extract(cue.value,'$.path')))))
                ELSE 0 END AS needs_headers
         FROM copies c WHERE c.host IN ('mediafire.com','mega.nz')
           AND (c.archive_checked IS NULL OR c.archive_error IS NULL)
           AND EXISTS(SELECT 1 FROM release_copies rc WHERE rc.copy_id=c.id AND rc.current=1)
         ORDER BY c.id
     )SQL");
+    auto rows = doujin::prepare(db, rows_sql.c_str());
     while (doujin::next(rows.get()) && result["archives"].size() < max_jobs) {
         const auto id = sqlite3_column_int64(rows.get(), 0);
         const auto url = doujin::string_column(rows.get(), 1);
@@ -65,7 +77,7 @@ inline Json select(sqlite3* db, int layers) {
         }
         if (!archive.is_object()) archive = Json::object();
         const auto kind = archive.value("format", Json());
-        const bool indexed = kind.is_string() && kind.get<std::string>() == "zip";
+        const bool indexed = kind.is_string() && content::publishable_catalog_format(kind.get<std::string>());
         const bool new_directory = (layers & zip) && sqlite3_column_type(rows.get(), 5) == SQLITE_NULL;
         const bool headers = (layers & tags) && (new_directory || (indexed && sqlite3_column_int(rows.get(), 6)));
         const bool cover = (layers & covers) && (indexed || new_directory) &&

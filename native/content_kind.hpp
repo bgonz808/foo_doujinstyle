@@ -6,6 +6,7 @@
 // decoder startup policies are table data here, not call-site literals.
 #include "mp3_prefix.hpp"
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace doujin::content {
@@ -55,11 +56,42 @@ inline constexpr Extension extensions[] = {
     {".jpg", Kind::jpeg}, {".jpeg", Kind::jpeg}, {".png", Kind::png},
 };
 
-// Host archive reader type (archive_impl::g_make_unpack_path) and outer path suffix per container.
-struct ArchiveFormat { Kind kind; std::string_view unpack_type; std::string_view outer_suffix; };
-inline constexpr ArchiveFormat archive_formats[] = {
-    {Kind::zip, "zip", ".zip"}, {Kind::rar4, "rar", ".rar"}, {Kind::rar5, "rar", ".rar"}, {Kind::seven_zip, "7z", ".7z"},
+// Host archive reader type (archive_impl::g_make_unpack_path), outer path suffix, catalog
+// "format" vocabulary, and whether the catalog keeps a member inventory for the format
+// (header probes, covers, re-probe planning and publication of playable references).
+struct ArchiveFormat {
+    std::string_view unpack_type, outer_suffix, catalog_format;
+    Kind kind;
+    bool publishable;
 };
+inline constexpr ArchiveFormat archive_formats[] = {
+    {"zip", ".zip", "zip", Kind::zip, true}, {"rar", ".rar", "rar", Kind::rar4, true},
+    {"rar", ".rar", "rar", Kind::rar5, true}, {"7z", ".7z", "7z", Kind::seven_zip, false},
+};
+
+inline bool publishable_catalog_format(std::string_view format) {
+    for (const auto& entry : archive_formats) if (entry.publishable && entry.catalog_format == format) return true;
+    return false;
+}
+
+namespace detail {
+inline std::string publishable_list(char open, char quote, char close) {
+    std::string out(1, open);
+    for (const auto& format : archive_formats) {
+        if (!format.publishable) continue;
+        const auto quoted = std::string(1, quote) + std::string(format.catalog_format) + quote;
+        if (out.find(quoted) != std::string::npos) continue;
+        if (out.size() > 1) out += ",";
+        out += quoted;
+    }
+    return out + close;
+}
+}  // namespace detail
+
+// JSON array of catalog formats with member inventories, e.g. ["zip","rar"] (bound as a parameter).
+inline std::string publishable_catalog_formats_json() { return detail::publishable_list('[', '"', ']'); }
+// SQL list literal, e.g. ('zip','rar'); values are compile-time registry constants, never input.
+inline std::string publishable_catalog_formats_sql() { return detail::publishable_list('(', '\'', ')'); }
 
 // Decoder startup policy by content kind; the I/O budget itself is generic (DecoderIoBudget).
 struct StartupPolicy { Kind kind; bool bounded_decoder_startup; };
