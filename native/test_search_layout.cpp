@@ -46,8 +46,11 @@ int main() {
     assert(q[art_view].right == w - 6 && q[list_view].right + 4 == q[art_view].left);
     assert(q[release].right + 8 == q[list_view].left && q[ready_filter].right + 8 == q[release].left);
     assert(q[results].top == q[list_view].bottom + 3 && q[results].left == 6 && q[results].right == w - 6);
-    // Activity: its header with Stop, then the log down to the margin.
-    assert(q[stop].right == w - 6 && q[stop].top == q[activity_label].top - 2);
+    // Activity: its header with Stop, then the log down to the margin. The header is the panel's
+    // toggle (owner decision 2026-12-04: hidden by default, collapsible, with an activity light in
+    // words): a full row, wide enough for "Indexing activity" and its state.
+    assert(q[stop].right == w - 6 && q[stop].top == q[activity_label].top && q[stop].bottom == q[activity_label].bottom);
+    assert(q[activity_label].left == 6 && q[activity_label].right - q[activity_label].left >= 140);
     assert(q[results].bottom + 3 == q[stop].top && q[log].top == q[stop].bottom + 3 && q[log].bottom == h - 6);
     assert(q[log].bottom - q[log].top == 50);
     no_overlaps(q, {back, forward, search_view, month, all_time, index, query_label, query, pages_label, pages, go,
