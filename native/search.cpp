@@ -127,6 +127,7 @@ struct ReleaseRow {
     mutable std::shared_ptr<std::remove_pointer_t<HBITMAP>> list_cover{};
     mutable LONG list_cover_size = 0;
     int tile_image = I_IMAGENONE;
+    int cover_rank = 0;  // 3 the release page's cover, 2 the site's thumbnail, 1 the archive's, 0 none
     std::vector<std::wstring> tag_values{};
     bool changed = true;
 };
@@ -3145,11 +3146,27 @@ private:
     void accept_cover(std::string_view id) {
         if (!valid_id(id)) return;
         auto row = find_row(wide(id));
-        if (row == rows_.end() || row->cover || art_folder_.empty()) return;
-        row->cover = decode_bitmap(art_folder_ / (row->id + L".jpg"), cover_pixels_);
-        if (!row->cover) row->cover = decode_bitmap(art_folder_ / (row->id + L"-archive.img"), cover_pixels_);
+        if (row == rows_.end() || art_folder_.empty()) return;
+        // The best cover known, best first: the release page's own (about 400 px), the site's
+        // thumbnail (240 px), the archive's. A better one replaces a worse one as it arrives.
+        static constexpr std::array<const wchar_t*, 3> sources{L"-page.img", L".jpg", L"-archive.img"};
+        Bitmap better;
+        int rank = 0;
+        for (int at = 0; at < static_cast<int>(sources.size()) && 3 - at > row->cover_rank; ++at) {
+            better = decode_bitmap(art_folder_ / (row->id + sources[static_cast<std::size_t>(at)]), cover_pixels_);
+            if (better) {
+                rank = 3 - at;
+                break;
+            }
+        }
+        if (!better) return;
+        row->cover = std::move(better);
+        row->cover_rank = rank;
         row->list_cover.reset();
-        if (!row->cover) return;
+        // A tile showing a worse cover takes the better one in place.
+        if (row->tile_image >= 0 && tiles_)
+            if (const auto scaled = scaled_cover(row->cover.get(), cover_pixels_, tile_pixels_))
+                ImageList_Replace(tiles_, row->tile_image, scaled.get(), nullptr);
         row->changed = true;
         projection_dirty_ = true;
     }

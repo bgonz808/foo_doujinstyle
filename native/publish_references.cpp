@@ -1,6 +1,7 @@
 #include "worker_build_identity.hpp"
 #include "thread_name.hpp"
 #include "art_queue.hpp"
+#include "page_cover.hpp"
 #include "catalog_ingest.hpp"
 #include "audio_prefix.hpp"
 #include "bangumi.hpp"
@@ -451,7 +452,12 @@ public:
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const bool all_forms = request.value("all_forms", false);
-            const auto fetch = [all_forms, db_path](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
+            // The release page's own cover is saved beside the site's (<id>-page.img) when the caller
+            // keeps an artwork folder: the page is fetched anyway (owner, 2026-12-05).
+            const auto artwork = request.value("artwork", std::string{});
+            if (!artwork.empty() && !fs::path(std::u8string(artwork.begin(), artwork.end())).is_absolute())
+                throw std::runtime_error("Invalid native artwork folder");
+            const auto fetch = [all_forms, db_path, artwork](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
                 Json trace = Json::array();
                 doujin::CatalogHttpTraceScope trace_scope(trace);
                 std::string stage = "post-ledger";
@@ -488,6 +494,12 @@ public:
                             {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 if (document.status != 200)
                     throw std::runtime_error("DoujinStyle release returned HTTP " + std::to_string(document.status));
+                if (!artwork.empty())
+                    if (const auto cover = doujin::page_cover::cover(document.body)) {
+                        const auto name = std::to_string(task.id) + "-page.img";
+                        (void)write_reference(fs::path(std::u8string(artwork.begin(), artwork.end())) /
+                                                  fs::path(std::u8string(name.begin(), name.end())), *cover);
+                    }
                 stage = "form-discovery";
                 doujin::discovery::ReleaseOffers release(task.id, document);
                 stage = "offer-resolution";

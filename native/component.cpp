@@ -2650,6 +2650,8 @@ public:
         for (const auto& id : releases_) {
             abort.check();
             const auto name = id + ".jpg";
+            if (auto picture = cached_site_picture((id + "-page.img").c_str(), false, abort); picture.is_valid())
+                return picture;  // the release page's own cover (about 400 px)
             if (auto picture = cached_site_picture(name.c_str(), false, abort); picture.is_valid()) return picture;
             const auto referrer = release_url(id);
             if (auto picture = remote_site_picture("/thumbs/" + name, referrer, false, abort); picture.is_valid())

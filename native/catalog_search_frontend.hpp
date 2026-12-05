@@ -180,8 +180,10 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
              std::to_string(totals.references_written) + " written).");
     auto offered = Json::array();
     std::set<std::int64_t> offers_seen;
-    const auto dispatch = request({{"operation", "catalog_index_dispatch"},
-          {"ids", ids}, {"workers", options.workers}, {"stream_events", true}},
+    Json dispatch_request{{"operation", "catalog_index_dispatch"},
+          {"ids", ids}, {"workers", options.workers}, {"stream_events", true}};
+    if (!options.artwork.empty()) dispatch_request["artwork"] = options.artwork;  // release pages' own covers
+    const auto dispatch = request(dispatch_request,
         [&](const Json& event) {
             if (!event.is_object() || !event.contains("id") ||
                 !event.at("id").is_number_integer() ||
@@ -194,6 +196,8 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
                 throw std::runtime_error("Malformed native committed offer event");
             offered.push_back(event);
             emit("  " + event.at("id").dump() + "   Offer response committed");
+            // Its release page was read: the tile may now have the page's own cover.
+            if (!options.artwork.empty()) emit("\x1d" + event.at("id").dump());
         });
     if (!dispatch.is_object() || dispatch.value("cancelled", true) ||
         !dispatch.contains("events") || dispatch.at("events") != offered ||
