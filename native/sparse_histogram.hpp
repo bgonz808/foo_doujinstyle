@@ -65,9 +65,11 @@ class LogHistogram : private detail::FullStore<when_full> {
     static constexpr std::uint64_t full = std::numeric_limits<Count>::max();
 
 public:
+    // 80 per decade over [1, 10^10); values outside go to the exact below/above bins.
+    LogHistogram() = default;
     // Values in [low, high) are binned (0 < low < high); others go to the exact below/above bins.
     // `max_bins` > 0: halve the resolution while the run of counters is longer than that.
-    explicit LogHistogram(int per_decade = 80, double low = 1, double high = 1e10, std::size_t max_bins = 0)
+    explicit LogHistogram(int per_decade, double low = 1, double high = 1e10, std::size_t max_bins = 0)
         : per_decade_(per_decade), low_(low), high_(high), max_bins_(max_bins) {}
 
     int per_decade() const { return per_decade_; }
@@ -221,9 +223,9 @@ private:
         while (max_bins_ && counts_.size() > max_bins_ && per_decade_ % 2 == 0) downscale();
     }
 
-    int per_decade_;
-    double low_, high_;
-    std::size_t max_bins_;
+    int per_decade_ = 80;
+    double low_ = 1, high_ = 1e10;
+    std::size_t max_bins_ = 0;
     std::vector<Count> counts_;
     int first_ = 0;
     std::uint64_t total_ = 0, below_ = 0, above_ = 0, invalid_ = 0;

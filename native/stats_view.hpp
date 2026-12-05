@@ -1,11 +1,13 @@
 #pragma once
 
-// Zoomable time histogram (owner decisions 2026-12-04), as numbers only. Drawn from every start's
-// exact time, so a view can be any log range of 100 us-100 s: bins of 10, 20, 40 or 80 per decade
-// (the finest that keeps bars at least 6 px wide; the full view looks as before, zooming in reveals
-// up to 80); the initial view fits the data to whole decades; quantiles are exact; starts outside
-// the view are counted at its edges (which also marks the faster/slower overflow).
+// Zoomable time histogram (owner decisions 2026-12-04), as numbers only. Drawn from a slice's bins
+// (80 per decade, sparse_histogram.hpp), so a view can be any log range of 100 us-100 s: bars of 10,
+// 20, 40 or 80 per decade (the finest that keeps bars at least 6 px wide; the full view looks as
+// before, zooming in reveals up to 80), each an exact sum of bins; the initial view fits the data to
+// whole decades; quantiles within a bin; starts outside the view are counted at its edges (which also
+// marks the faster/slower overflow). A bin straddling a view edge counts inside the view.
 #include "log_histogram.hpp"
+#include "sparse_histogram.hpp"
 #include "start_stats.hpp"
 #include "stats_chart.hpp"
 #include <algorithm>
@@ -13,15 +15,13 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace doujin::charts {
-
-using Sample = stats::Timed;  // a start's exact time and prior (start_stats.hpp)
 
 struct View {
     double low, high;  // microseconds
@@ -53,15 +53,38 @@ inline View place(double low, double span) {
 
 inline View full_view() { return {detail::p10(detail::axis_low_log), detail::p10(detail::axis_high_log)}; }
 
-// The data's whole decades (a sample on a decade stays inside); the full axis when there is none.
-inline View fit_view(std::span<const Sample> samples) {
-    if (samples.empty()) return full_view();
-    auto [low, high] = std::minmax_element(samples.begin(), samples.end(),
-                                           [](const Sample& a, const Sample& b) { return a.us < b.us; });
-    const auto first = std::clamp(std::floor(detail::lg(static_cast<double>(low->us))), detail::axis_low_log,
-                                  detail::axis_high_log - 1);
-    const auto last = std::clamp(std::floor(detail::lg(static_cast<double>(high->us))) + 1, first + 1,
-                                 detail::axis_high_log);
+// Every prior's histograms of one outcome merged ("all shown").
+inline stats::Bins all_priors(const std::array<stats::Bins, stats::priors>& by_prior) {
+    stats::Bins all;
+    for (const auto& bins : by_prior) all.merge(bins);
+    return all;
+}
+
+// The data's whole decades (a start on a decade stays inside); the full axis when there is none.
+inline View fit_view(const stats::Binned& binned) {
+    std::optional<double> lowest, highest;  // lower edges of the lowest and highest bins with starts
+    const auto scan = [&](const stats::Bins& bins) {
+        if (bins.below()) lowest = 0;
+        if (bins.above()) highest = std::numeric_limits<double>::infinity();
+        for (int k = bins.first(); k < bins.last(); ++k)
+            if (bins.count(k)) {
+                lowest = std::min(lowest.value_or(bins.lower_edge(k)), bins.lower_edge(k));
+                break;
+            }
+        for (int k = bins.last() - 1; k >= bins.first(); --k)
+            if (bins.count(k)) {
+                highest = std::max(highest.value_or(bins.lower_edge(k)), bins.lower_edge(k));
+                break;
+            }
+    };
+    for (std::size_t prior = 0; prior < stats::priors; ++prior) {
+        scan(binned.completed[prior]);
+        scan(binned.cancelled[prior]);
+        scan(binned.failed[prior]);
+    }
+    if (!lowest || !highest) return full_view();
+    const auto first = std::clamp(std::floor(detail::lg(*lowest)), detail::axis_low_log, detail::axis_high_log - 1);
+    const auto last = std::clamp(std::floor(detail::lg(*highest)) + 1, first + 1, detail::axis_high_log);
     return detail::place(first, last - first);
 }
 
@@ -92,37 +115,6 @@ inline double x_at(double us, const View& view, int left, int right) {
     return left + (detail::lg(us) - low) / (high - low) * (right - left);
 }
 
-// Exact quantile of sorted values, linear between ranks.
-inline double quantile(std::span<const std::uint64_t> sorted, double q) {
-    if (sorted.empty()) return 0;
-    const auto at = std::clamp(q, 0.0, 1.0) * static_cast<double>(sorted.size() - 1);
-    const auto below = static_cast<std::size_t>(std::floor(at));
-    const auto above = std::min(below + 1, sorted.size() - 1);
-    return static_cast<double>(sorted[below]) +
-           (at - static_cast<double>(below)) * (static_cast<double>(sorted[above]) - static_cast<double>(sorted[below]));
-}
-
-// Kaplan-Meier quantile (owner decision 2026-12-04): completed starts are events, cancelled starts
-// right-censored (time to first audio was at least that). Each start at or past an event time is at
-// risk then. The smallest event time where the estimated share done reaches `q`; none when too
-// much was cancelled to tell. Both inputs sorted.
-inline std::optional<double> km_quantile(std::span<const std::uint64_t> events, std::span<const std::uint64_t> censored,
-                                         double q) {
-    double surviving = 1.0;
-    for (std::size_t at = 0; at < events.size();) {
-        const auto time = events[at];
-        std::size_t done = 0;
-        while (at + done < events.size() && events[at + done] == time) ++done;
-        const auto later_censored = static_cast<std::size_t>(
-            censored.end() - std::lower_bound(censored.begin(), censored.end(), time));
-        const auto at_risk = (events.size() - at) + later_censored;
-        surviving *= 1.0 - static_cast<double>(done) / static_cast<double>(at_risk);
-        if (1.0 - surviving >= q - 1e-12) return static_cast<double>(time);
-        at += done;
-    }
-    return std::nullopt;
-}
-
 struct ViewBar {
     double low_us = 0, high_us = 0;
     int left = 0, right = 0;
@@ -143,12 +135,14 @@ struct ViewPlot {
     std::optional<double> km_median;  // when anything was cancelled
 };
 
-inline ViewPlot lay_out(std::span<const Sample> samples, const View& view, int left, int right, int top, int bottom,
+inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left, int right, int top, int bottom,
                         const std::function<int(std::string_view)>& measure, int label_gap,
                         bool cancelled_at_time = false) {
     ViewPlot plot;
     plot.per_decade = per_decade(view, right - left);
     const auto r = static_cast<double>(plot.per_decade);
+    const stats::Bins scale;                           // the bins' edges: 80 per decade
+    const int fine = scale.per_decade() / plot.per_decade;  // bins per bar: 1, 2, 4 or 8
     const auto low_log = detail::lg(view.low), high_log = detail::lg(view.high);
     const auto first = static_cast<long long>(std::floor(low_log * r + 1e-9));
     const auto last = static_cast<long long>(std::ceil(high_log * r - 1e-9));
@@ -164,35 +158,32 @@ inline ViewPlot lay_out(std::span<const Sample> samples, const View& view, int l
         bar.right = std::max(bar.left + 1, edge - (edge - bar.left >= 5 ? 2 : 0));
         plot.bars.push_back(bar);
     }
-    // Per prior, the sorted times of the completed starts (exact quantiles), and the bars' counts.
-    // Cancelled and failed starts are counted for their own bins; cancellations can also be drawn
-    // at their cancel time; neither enters the bars' counts or the plain quantiles.
-    std::array<std::vector<std::uint64_t>, stats::priors + 1> sorted;
-    std::vector<std::uint64_t> cancelled_times;
-    const auto bin = [&](double us) -> std::optional<std::size_t> {
-        auto k = static_cast<long long>(std::floor(detail::lg(us) * r));
-        while (k > first && us < detail::p10(static_cast<double>(k) / r)) --k;
-        while (k + 1 < last && us >= detail::p10(static_cast<double>(k + 1) / r)) ++k;
-        if (k < first || k >= last) return std::nullopt;
+    // A bin's bar, or none when it lies wholly outside the view (a straddling bin counts inside).
+    const auto bar_of = [&](int bin) -> std::optional<std::size_t> {
+        if (scale.lower_edge(bin + 1) <= view.low || scale.lower_edge(bin) >= view.high) return std::nullopt;
+        const auto k = std::clamp(static_cast<long long>(stats::detail::floor_div(bin, fine)), first, last - 1);
         return static_cast<std::size_t>(k - first);
     };
-    for (const auto& sample : samples) {
-        const auto prior = static_cast<std::size_t>(sample.prior);
-        const auto us = static_cast<double>(sample.us);
-        const bool inside = us >= view.low && us < view.high;
-        if (sample.outcome == stats::Outcome::failed) { ++plot.failed[prior]; continue; }
-        if (sample.outcome == stats::Outcome::cancelled) {
-            ++plot.cancelled[prior];
-            cancelled_times.push_back(sample.us);
-            if (cancelled_at_time && inside)
-                if (const auto at = bin(us)) ++plot.bars[*at].censored[prior];
-            continue;
+    // Completed starts fill the bars and the plain quantiles; cancelled and failed starts are counted
+    // for their own bins (cancellations can also be drawn at their cancel time).
+    for (std::size_t prior = 0; prior < stats::priors; ++prior) {
+        const auto& done = binned.completed[prior];
+        plot.before += done.below();
+        plot.after += done.above();
+        for (int bin = done.first(); bin < done.last(); ++bin) {
+            const auto n = done.count(bin);
+            if (!n) continue;
+            if (const auto at = bar_of(bin)) plot.bars[*at].counts[prior] += n;
+            else if (scale.lower_edge(bin + 1) <= view.low) plot.before += n;
+            else plot.after += n;
         }
-        sorted[prior].push_back(sample.us);
-        sorted[stats::priors].push_back(sample.us);
-        if (us < view.low) { ++plot.before; continue; }
-        if (us >= view.high) { ++plot.after; continue; }
-        if (const auto at = bin(us)) ++plot.bars[*at].counts[prior];
+        const auto& gone = binned.cancelled[prior];
+        plot.cancelled[prior] = gone.total();
+        plot.failed[prior] = binned.failed[prior].total();
+        if (cancelled_at_time)
+            for (int bin = gone.first(); bin < gone.last(); ++bin)
+                if (const auto n = gone.count(bin))
+                    if (const auto at = bar_of(bin)) plot.bars[*at].censored[prior] += n;
     }
     const auto total_of = [](const ViewBar& bar) {
         std::uint64_t total = 0;
@@ -229,22 +220,21 @@ inline ViewPlot lay_out(std::span<const Sample> samples, const View& view, int l
         }
     const auto placed = place_labels(labels, left, right, label_gap);
     for (std::size_t i = 0; i < placed.size(); ++i) plot.grid[i].label_left = placed[i];
-    // Exact quantiles of the whole slice: markers and boxes (clamped to the plot at its edges).
-    for (std::size_t series = 0; series < sorted.size(); ++series) {
-        auto& values = sorted[series];
-        if (values.empty()) continue;
-        std::sort(values.begin(), values.end());
-        const auto at = [&](double q) { return pixel(quantile(values, q)); };
-        plot.boxes[series] = Whisker{at(0.05), at(0.25), at(0.5), at(0.75), at(0.95)};
+    // Quantiles of the whole slice (not only the view): markers and boxes, clamped to the plot.
+    const auto box_of = [&](const stats::Bins& bins) {
+        const auto at = [&](double q) { return pixel(*bins.quantile(q)); };
+        return Whisker{at(0.05), at(0.25), at(0.5), at(0.75), at(0.95)};
+    };
+    for (std::size_t prior = 0; prior < stats::priors; ++prior)
+        if (binned.completed[prior].total()) plot.boxes[prior] = box_of(binned.completed[prior]);
+    const auto all = all_priors(binned.completed);
+    if (all.total()) {
+        plot.boxes[stats::priors] = box_of(all);
+        plot.median_x = pixel(*all.quantile(0.5));
+        plot.p95_x = pixel(*all.quantile(0.95));
     }
-    if (const auto& all = sorted[stats::priors]; !all.empty()) {
-        plot.median_x = pixel(quantile(all, 0.5));
-        plot.p95_x = pixel(quantile(all, 0.95));
-    }
-    if (!cancelled_times.empty()) {
-        std::sort(cancelled_times.begin(), cancelled_times.end());
-        plot.km_median = km_quantile(sorted[stats::priors], cancelled_times, 0.5);
-    }
+    if (const auto cancelled = all_priors(binned.cancelled); cancelled.total())
+        plot.km_median = stats::km_quantile(all, cancelled, 0.5);
     return plot;
 }
 }  // namespace doujin::charts

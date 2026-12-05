@@ -717,19 +717,18 @@ public:
                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), core_api::get_my_instance(), self);
     }
 
-    std::vector<doujin::stats::Timed> query() const {
+    doujin::stats::Binned query() const {
         using doujin::stats::Kind;
         auto filter = slice;
         const auto one = [&](Kind kind) {
             filter.kind = kind;
-            return doujin::start_log.samples(filter);
+            return doujin::start_log.binned(filter);
         };
         if (what == What::seeks) return one(Kind::seek);
         if (what == What::file_starts) return one(Kind::file_start);
         if (what == What::cue_starts) return one(Kind::cue_track);
         auto both = one(Kind::file_start);
-        const auto cue = one(Kind::cue_track);
-        both.insert(both.end(), cue.begin(), cue.end());
+        both.merge(one(Kind::cue_track));
         return both;
     }
 
@@ -750,26 +749,26 @@ public:
     void describe() {
         if (!summary) return;
         refresh_data();
-        const auto& all = sorted_[doujin::stats::priors];
-        const auto& cancelled = cancelled_;
-        const auto failed = failed_;
+        const auto& all = series_[doujin::stats::priors];
+        const auto cancelled = cancelled_all_.total();
+        const auto failed = failed_starts_;
         const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
         std::wstring text;
-        if (all.empty() && cancelled.empty() && !failed) {
+        if (!all.total() && !cancelled && !failed) {
             text = L"No" + noun + L" yet this session";
         } else {
-            text = std::to_wstring(all.size()) + noun;
-            if (!all.empty()) {
-                text += L" \x00b7 median " + time(doujin::charts::quantile(all, 0.5));
+            text = std::to_wstring(all.total()) + noun;
+            if (all.total()) {
+                text += L" \x00b7 median " + time(*all.quantile(0.5));
                 // Kaplan-Meier: cancellations as "at least this long" (owner decision 2026-12-04).
-                if (!cancelled.empty()) {
-                    const auto corrected = doujin::charts::km_quantile(all, cancelled, 0.5);
+                if (cancelled) {
+                    const auto corrected = doujin::stats::km_quantile(all, cancelled_all_, 0.5);
                     text += L" (" + (corrected ? time(*corrected) : std::wstring(L"\x2014")) + L" \x00b7 " +
-                            std::to_wstring(cancelled.size()) + L" cancelled)";
+                            std::to_wstring(cancelled) + L" cancelled)";
                 }
-                text += L" \x00b7 p95 " + time(doujin::charts::quantile(all, 0.95));
-            } else if (!cancelled.empty()) {
-                text += L" \x00b7 " + std::to_wstring(cancelled.size()) + L" cancelled";
+                text += L" \x00b7 p95 " + time(*all.quantile(0.95));
+            } else if (cancelled) {
+                text += L" \x00b7 " + std::to_wstring(cancelled) + L" cancelled";
             }
             if (failed) text += L" \x00b7 " + std::to_wstring(failed) + L" failed";
         }
@@ -779,7 +778,7 @@ public:
 private:
     static constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
                                                                             L"Start known", L"Cached"};
-    using Sorted = std::array<std::vector<std::uint64_t>, doujin::stats::priors + 1>;
+    using Series = std::array<doujin::stats::Bins, doujin::stats::priors + 1>;
     struct Row {
         int top, bottom, series;  // series: a prior, or priors for all shown
     };
@@ -791,38 +790,23 @@ private:
 
     static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
 
-    // Each prior's completed times, then all shown, sorted (exact quantiles).
-    static Sorted by_series(const std::vector<doujin::stats::Timed>& samples) {
-        Sorted sorted;
-        for (const auto& sample : samples) {
-            if (sample.outcome != doujin::stats::Outcome::completed) continue;
-            sorted[static_cast<std::size_t>(sample.prior)].push_back(sample.us);
-            sorted[doujin::stats::priors].push_back(sample.us);
-        }
-        for (auto& values : sorted) std::sort(values.begin(), values.end());
-        return sorted;
-    }
-
-    // The slice's samples, sorted series, cancelled times, failures and fitted view: re-read only
-    // when the log or a filter changed (owner 2026-12-04: "Only do work when something changes").
+    // The slice's bins, each prior's and all shown, cancellations, failures and the fitted view:
+    // re-read only when the log or a filter changed (owner 2026-12-04: "Only do work when
+    // something changes").
     void refresh_data() {
         const auto generation = doujin::start_log.generation();
         if (data_generation_ == generation) return;
         data_generation_ = generation;
-        samples_ = query();
-        sorted_ = by_series(samples_);
-        cancelled_.clear();
-        failed_ = 0;
-        for (const auto& sample : samples_) {
-            if (sample.outcome == doujin::stats::Outcome::cancelled) cancelled_.push_back(sample.us);
-            if (sample.outcome == doujin::stats::Outcome::failed) ++failed_;
-        }
-        std::sort(cancelled_.begin(), cancelled_.end());
-        fitted_ = doujin::charts::fit_view(samples_);
+        binned_ = query();
+        for (std::size_t prior = 0; prior < doujin::stats::priors; ++prior) series_[prior] = binned_.completed[prior];
+        series_[doujin::stats::priors] = doujin::charts::all_priors(binned_.completed);
+        cancelled_all_ = doujin::charts::all_priors(binned_.cancelled);
+        failed_starts_ = doujin::charts::all_priors(binned_.failed).total();
+        fitted_ = doujin::charts::fit_view(binned_);
         layout_key_.reset();
     }
 
-    doujin::charts::View current(const std::vector<doujin::stats::Timed>&) const {
+    doujin::charts::View current() const {
         if (view_) return *view_;
         return full_ ? doujin::charts::full_view() : fitted_;
     }
@@ -830,15 +814,15 @@ private:
     // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
     // and its count per category. Empty over nothing.
     std::wstring hover_text() const {
-        using doujin::charts::quantile;
-        if (hover_row_ >= 0 && hover_row_ < static_cast<int>(sorted_.size())) {
-            const auto& values = sorted_[static_cast<std::size_t>(hover_row_)];
-            if (values.empty()) return {};
+        if (hover_row_ >= 0 && hover_row_ < static_cast<int>(series_.size())) {
+            const auto& values = series_[static_cast<std::size_t>(hover_row_)];
+            if (!values.total()) return {};
+            const auto quantile = [&](double q) { return *values.quantile(q); };
             const bool category = hover_row_ < static_cast<int>(names.size());
             return (category ? std::wstring(names[static_cast<std::size_t>(hover_row_)]) : std::wstring(L"All shown")) +
-                   L" (" + std::to_wstring(values.size()) + L")\nmedian " + time(quantile(values, 0.5)) +
-                   L"\nmiddle half " + time(quantile(values, 0.25)) + L"\x2013" + time(quantile(values, 0.75)) +
-                   L"\np5\x2013p95 " + time(quantile(values, 0.05)) + L"\x2013" + time(quantile(values, 0.95));
+                   L" (" + std::to_wstring(values.total()) + L")\nmedian " + time(quantile(0.5)) +
+                   L"\nmiddle half " + time(quantile(0.25)) + L"\x2013" + time(quantile(0.75)) +
+                   L"\np5\x2013p95 " + time(quantile(0.05)) + L"\x2013" + time(quantile(0.95));
         }
         if (hover_end_ > 0) {
             const auto& counts = hover_end_ == 1 ? plot_.cancelled : plot_.failed;
@@ -1007,7 +991,7 @@ private:
             POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
             ScreenToClient(window, &point);
             const auto notches = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
-            change_view(window, zoom(current(samples_), at(point.x), std::pow(0.8, notches)));
+            change_view(window, zoom(current(), at(point.x), std::pow(0.8, notches)));
             return true;
         }
         case WM_LBUTTONDOWN:
@@ -1016,7 +1000,7 @@ private:
             dragging_ = true;
             moved_ = false;
             drag_x_ = static_cast<short>(LOWORD(lp));
-            drag_view_ = current(samples_);
+            drag_view_ = current();
             return true;
         case WM_LBUTTONUP: {
             const bool clicked = dragging_ && !moved_;
@@ -1062,11 +1046,11 @@ private:
             return true;
         case WM_KEYDOWN: {
             const bool control = GetKeyState(VK_CONTROL) < 0;
-            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(samples_), 0.5, 0.8));
-            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(samples_), 0.5, 1.25));
+            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(), 0.5, 0.8));
+            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(), 0.5, 1.25));
             else if (wp == '0' || wp == VK_NUMPAD0) { reset_view(); InvalidateRect(window, nullptr, FALSE); }
             else if (control && (wp == VK_LEFT || wp == VK_RIGHT))
-                change_view(window, pan(current(samples_), wp == VK_LEFT ? -0.1 : 0.1));
+                change_view(window, pan(current(), wp == VK_LEFT ? -0.1 : 0.1));
             else if (wp == VK_LEFT || wp == VK_RIGHT) step_selection(window, wp == VK_LEFT ? -1 : 1);
             else if (wp == VK_RETURN && (selected_bar_ >= 0 || selected_end_ > 0)) open_selected(window);
             else if (wp == VK_ESCAPE && (selected_bar_ >= 0 || selected_end_ > 0)) {
@@ -1163,12 +1147,12 @@ private:
         refresh_data();
         const int text_height = extent(L"0").cy;
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
-        // Legend: every series named with its count and exact median; entries wrap, never cut off.
+        // Legend: every series named with its count and median; entries wrap, never cut off.
         int x = 0, legend_top = 0;
         for (std::size_t prior = 0; prior < names.size(); ++prior) {
-            const auto& values = sorted_[prior];
-            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(values.size());
-            if (!values.empty()) label += L" \x00b7 " + time(doujin::charts::quantile(values, 0.5));
+            const auto& values = series_[prior];
+            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(values.total());
+            if (values.total()) label += L" \x00b7 " + time(*values.quantile(0.5));
             const int swatch = std::max(text_height - 4, 6);
             const int width = swatch + 4 + extent(label).cx;
             if (x > 0 && x + width > client.right) {
@@ -1181,14 +1165,14 @@ private:
             x += width + 12;
         }
         // Cancelled and failed starts get their own outlined bins at the right edge, when present.
-        const std::size_t unfinished[2]{cancelled_.size(), failed_};
+        const std::uint64_t unfinished[2]{cancelled_all_.total(), failed_starts_};
         const int ends = (unfinished[0] ? 1 : 0) + (unfinished[1] ? 1 : 0);
         left_ = 0;
         right_ = client.right - ends * (end_width + 4) - (ends ? 4 : 0);
         end_left_[0] = end_left_[1] = -1000;
         const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
         int rows = 0;
-        for (const auto& values : sorted_) rows += values.empty() ? 0 : 1;
+        for (const auto& values : series_) rows += values.total() ? 1 : 0;
         const int band_top = legend_top + text_height + 4;
         const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
         rows_.clear();
@@ -1199,10 +1183,10 @@ private:
             return;
         }
         plot_bottom_ = bottom;
-        const auto view = current(samples_);
+        const auto view = current();
         const LayoutKey key{view.low, view.high, left_, right_, top, bottom, text_height, cancelled_at_time_};
         if (layout_key_ != key) {  // hover and focus repaints reuse the last layout
-            plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
+            plot_ = doujin::charts::lay_out(binned_, view, left_, right_, top, bottom,
                                             [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
                                             cancelled_at_time_);
             layout_key_ = key;
@@ -1292,7 +1276,7 @@ private:
             const auto text = std::to_wstring(plot_.after) + L" \x203a";
             write(right_ - extent(text).cx - 2, bottom - text_height - 1, text, palette.text);
         }
-        if (sorted_[doujin::stats::priors].empty() && !ends) {
+        if (!series_[doujin::stats::priors].total() && !ends) {
             const std::wstring empty = what == What::seeks ? L"No seeks yet this session" : L"No starts yet this session";
             const auto size = extent(empty);
             write((client.right - size.cx) / 2, top + (bottom - top - size.cy) / 2, empty, palette.muted);
@@ -1371,10 +1355,10 @@ private:
     bool dragging_ = false, moved_ = false;
     int drag_x_ = 0;
     doujin::charts::View drag_view_{100, 1e8};
-    std::vector<doujin::stats::Timed> samples_;
-    Sorted sorted_;
-    std::vector<std::uint64_t> cancelled_;     // sorted
-    std::size_t failed_ = 0;
+    doujin::stats::Binned binned_;              // the slice, as of data_generation_
+    Series series_;                             // completed: each prior, then all shown
+    doujin::stats::Bins cancelled_all_;
+    std::uint64_t failed_starts_ = 0;
     doujin::charts::View fitted_ = doujin::charts::full_view();
     std::optional<std::uint64_t> data_generation_;  // the log generation the cache was read at
     struct LayoutKey {

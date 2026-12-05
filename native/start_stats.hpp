@@ -6,14 +6,17 @@
 // slice - host, archive storage, audio format, kind of start, session or recent - is a filter at
 // paint time, bars stack by prior knowledge, and a picked bin lists its starts.
 // Thread-safe: decoders record, the preferences page reads.
+#include "sparse_histogram.hpp"
 #include "trace_time.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -63,6 +66,42 @@ struct Timed {
     Prior prior;
     Outcome outcome = Outcome::completed;
 };
+
+// One histogram type for every timing chart (owner decisions 2026-12-04): u16 counters with an
+// exact overflow table, 80 bins per decade over 1 us-10^10 us (about 2.8 hours), exact bins
+// below and above.
+using Bins = LogHistogram<>;
+
+// A slice's starts in bins, per prior: completed, cancelled and failed, each at its elapsed time.
+struct Binned {
+    std::array<Bins, priors> completed{}, cancelled{}, failed{};
+
+    void add(const Timed& sample) {
+        auto& by_prior = sample.outcome == Outcome::completed ? completed
+                       : sample.outcome == Outcome::cancelled ? cancelled
+                                                              : failed;
+        by_prior[static_cast<std::size_t>(sample.prior)].add(static_cast<double>(sample.us));
+    }
+    void merge(const Binned& other) {
+        for (std::size_t prior = 0; prior < priors; ++prior) {
+            completed[prior].merge(other.completed[prior]);
+            cancelled[prior].merge(other.cancelled[prior]);
+            failed[prior].merge(other.failed[prior]);
+        }
+    }
+    std::uint64_t total() const {
+        std::uint64_t n = 0;
+        for (std::size_t prior = 0; prior < priors; ++prior)
+            n += completed[prior].total() + cancelled[prior].total() + failed[prior].total();
+        return n;
+    }
+};
+
+inline Binned bin_samples(std::span<const Timed> samples) {
+    Binned binned;
+    for (const auto& sample : samples) binned.add(sample);
+    return binned;
+}
 
 // A listed start: every dimension and its track.
 struct Detail {
@@ -143,7 +182,29 @@ public:
         std::lock_guard lock(mutex_);
         starts_.push_back(start);
         while (starts_.size() > cap_) starts_.pop_front();
+        groups_[group_of(start.host, start.storage, start.format, start.kind)].add({start.us, start.prior, start.outcome});
         ++generation_;
+    }
+
+    // The slice's starts in bins: the whole session (exact past the raw log's cap), or with
+    // recent_only the raw log's last starts.
+    Binned binned(const Slice& slice) const {
+        Binned found;
+        if (slice.recent_only) {
+            each(slice, [&](const Start& start) { found.add({start.us, start.prior, start.outcome}); });
+            return found;
+        }
+        std::lock_guard lock(mutex_);
+        for (const auto& [key, group] : groups_) {
+            const auto part = [&](int shift) { return static_cast<std::uint8_t>(key >> shift); };
+            if ((slice.host && static_cast<std::uint8_t>(*slice.host) != part(24)) ||
+                (slice.storage && static_cast<std::uint8_t>(*slice.storage) != part(16)) ||
+                (slice.format && static_cast<std::uint8_t>(*slice.format) != part(8)) ||
+                (slice.kind && static_cast<std::uint8_t>(*slice.kind) != part(0)))
+                continue;
+            found.merge(group);
+        }
+        return found;
     }
 
     // Each matching start's exact time, prior and outcome, in recording order (the zoomable chart).
@@ -175,6 +236,7 @@ public:
     void clear() {
         std::lock_guard lock(mutex_);
         starts_.clear();
+        groups_.clear();
         ++generation_;
     }
 
@@ -202,7 +264,13 @@ private:
 
     std::size_t recent_, cap_;
     mutable std::mutex mutex_;
+    static std::uint32_t group_of(Host host, Storage storage, Format format, Kind kind) {
+        return static_cast<std::uint32_t>(host) << 24 | static_cast<std::uint32_t>(storage) << 16 |
+               static_cast<std::uint32_t>(format) << 8 | static_cast<std::uint32_t>(kind);
+    }
+
     std::deque<Start> starts_;
+    std::map<std::uint32_t, Binned> groups_;  // session bins per host/storage/format/kind seen
     std::uint64_t generation_ = 0;
     std::vector<TrackRef> tracks_;
     std::unordered_map<std::string, std::uint32_t> track_ids_;
