@@ -142,6 +142,14 @@ int main() {
     assert(!decode_seek_map(corrupt, *metadata) || *decode_seek_map(corrupt, *metadata) != merged);
     assert(!decode_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1), *metadata));
     assert(!decode_seek_map({}, *metadata));
+    // Read without the image head (the catalog has none): the map carries its own stream binding.
+    const auto bound = read_seek_map(saved);
+    assert(bound && bound->points == merged && bound->meta.sample_rate == metadata->sample_rate &&
+           bound->meta.total_samples == metadata->total_samples && bound->meta.audio_offset == metadata->audio_offset &&
+           bound->meta.padding && bound->meta.padding->header_offset == metadata->padding->header_offset &&
+           bound->meta.padding->length == metadata->padding->length);
+    assert(!read_seek_map(corrupt) || read_seek_map(corrupt)->points != merged);
+    assert(!read_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1)) && !read_seek_map({}));
 
     // Overlay patch over arbitrary read windows (only the intersecting bytes change).
     std::vector<std::uint8_t> window(image.bytes.begin() + 40, image.bytes.begin() + 40 + 100);
