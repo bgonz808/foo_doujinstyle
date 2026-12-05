@@ -907,6 +907,11 @@ public:
                 text += L" \x00b7 " + std::to_wstring(cancelled) + L" cancelled";
             }
             if (failed) text += L" \x00b7 " + std::to_wstring(failed) + L" failed";
+            // Stages: how many starts kept to their golden path (start_path.hpp).
+            if (what == What::stages && doujin::paths_checked.load())
+                text += L" \x00b7 golden path " +
+                        std::to_wstring(doujin::paths_checked.load() - doujin::paths_mismatched.load()) + L"/" +
+                        std::to_wstring(doujin::paths_checked.load());
         }
         SetWindowTextW(summary, text.c_str());
     }

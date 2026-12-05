@@ -26,6 +26,7 @@
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
 #include "playback_headroom.hpp"
+#include "start_path.hpp"
 #include "zip_member_cache.hpp"
 #include "decoder_io_budget.hpp"
 #include "content_kind.hpp"
@@ -1335,7 +1336,7 @@ OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
 // opens (art, background readers) share a live session but never keep or demote one.
 std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const std::string& referrer, abort_callback& abort,
                                                  OpeningWindow opening = std::nullopt, bool keep = false,
-                                                 bool* reused = nullptr) {
+                                                 bool* reused = nullptr, bool* remembered = nullptr) {
     struct OpenSlot {
         std::timed_mutex open;
         std::weak_ptr<RangeObject> resource;
@@ -1384,6 +1385,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
             console::print("DoujinStyle: trying recent MediaFire CDN link in a fresh session");
             try {
                 opened = std::make_shared<RangeObject>(url, referrer, abort, &*slot->download, opening);
+                if (remembered) *remembered = true;
                 console::print("DoujinStyle: recent MediaFire CDN link passed suffix range validation");
                 link_breaker_result(host, true);
             } catch (const exception_io_data&) {
@@ -2869,7 +2871,7 @@ public:
         budgeted_source_.reset();
         seek_learning_.reset();
         track_kbps_.reset();
-        session_reused_ = start_known_ = false;
+        session_reused_ = start_known_ = link_remembered_ = false;
         decoded_seconds_ = 0;
         if (playback_ && !sampling_) {
             sampling_ = true;
@@ -2901,7 +2903,7 @@ public:
             playback_stage("ZIP member open", [&] {
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort,
                                                         member_opening(descriptor_.member_data), playback_,
-                                                        &session_reused_);
+                                                        &session_reused_, &link_remembered_);
                 ranges_at_open_ = archive_resource_->range_count();
                 bytes_at_open_ = archive_resource_->body_bytes();
                 const auto& resource = archive_resource_;
@@ -3456,6 +3458,27 @@ private:
             start.stages[doujin::stats::priors - 1] = static_cast<std::uint32_t>(std::min(us > accounted ? us - accounted : 0, most));
         }
         doujin::start_log.record(start);
+        if (outcome == doujin::stats::Outcome::completed &&
+            (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
+            check_golden_path(start.stages);
+    }
+
+    // Golden paths (owner decisions 2026-12-05): the stages this start's situation requires against
+    // the stages it ran; a mismatch is a shortcut that is not one, or a layer bypassed.
+    void check_golden_path(const std::array<std::uint32_t, doujin::stats::priors>& stages) const {
+        const doujin::StartSituation situation{archive_resource_ != nullptr,
+                                               host_of(descriptor_.url) != doujin::stats::Host::direct,
+                                               session_reused_, link_remembered_,
+                                               descriptor_.track_frames && descriptor_.track_frames->start};
+        const auto check = doujin::check_path(situation, stages);
+        ++doujin::paths_checked;
+        if (check.ok()) return;
+        ++doujin::paths_mismatched;
+        console::print(("DoujinStyle: start left its golden path: " + doujin::describe(check) + " (" +
+                        (situation.archived ? "archived" : "plain file") +
+                        (situation.resolves_links ? ", link host" : "") + (situation.warm ? ", warm session" : ", cold") +
+                        (situation.link_remembered ? ", remembered link" : "") +
+                        (situation.cue_seek ? ", CUE track mid-image" : "") + ")").c_str());
     }
 
     // A playback open that ended before its first audio: cancelled or failed, at its elapsed time.
@@ -3489,6 +3512,7 @@ private:
     StageTrace stage_trace_;  // the pending start's stages
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
     bool sampling_ = false;       // holds the playing sampler while this decoder plays
+    bool link_remembered_ = false;  // a remembered direct link stood in for resolution (golden path)
 
     // Decoded audio ahead of the listener when this decode began, and whether the wait outlasted it.
     void record_headroom(double decoded_before, std::chrono::steady_clock::duration waited) const {

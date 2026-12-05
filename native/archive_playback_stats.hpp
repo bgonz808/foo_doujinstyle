@@ -2,6 +2,7 @@
 
 #include "start_stats.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -75,6 +76,8 @@ inline stats::StartLog read_log;
 // Repaints of the search results and the statistics chart (the renderer decision, by data): a log
 // of its own, which the chart watches only while it shows paints, so drawing never feeds itself.
 inline stats::StartLog paint_log;
+// Golden-path checks of completed file and CUE starts this session (start_path.hpp).
+inline std::atomic<std::uint64_t> paths_checked{0}, paths_mismatched{0};
 
 inline void record_paint(int what, std::chrono::steady_clock::duration took) noexcept {
     try {
