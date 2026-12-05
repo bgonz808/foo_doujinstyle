@@ -101,7 +101,8 @@ inline Boxes place(int width, int height, const Options& options) {
     b[log] = Box{margin, bottom - log_height, right, bottom};
     const int header = options.activity_open ? b[log].top - gap - row : bottom - row;
     b[stop] = Box{right - 40, header, right, header + row};
-    b[activity_label] = label(margin, header, 90);
+    // The header is the panel's toggle (a button, a full row) with its activity light in words.
+    b[activity_label] = Box{margin, header, std::min(margin + 150, b[stop].left - related), header + row};
     b[results] = Box{margin, y, right, std::max(y, header - gap)};
     b[index_contents] = b[results];
     return b;

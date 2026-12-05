@@ -6,6 +6,7 @@
 #include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
 #include "prefs_layout.hpp"
+#include "search_layout.hpp"
 #include "stats_view.hpp"
 #include "trace_time.hpp"
 #include "user_paths.hpp"
@@ -2460,14 +2461,13 @@ private:
         }
         control(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
                 id_index_contents, 12, 85, 432, 170, WS_EX_CLIENTEDGE, grow_width | grow_height);
-        control(L"STATIC", L"&Indexing activity", 0, id_activity, 12, 263, 204, 11, 0, bottom);
+        control(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON | BS_LEFT, id_activity, 12, 263, 150, 14, 0, bottom);
         control(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
                 id_log, 12, 278, 432, 50, WS_EX_CLIENTEDGE, grow_width | bottom);
         SendDlgItemMessageW(window_, id_log, EM_SETLIMITTEXT, 524288, 0);
         control(L"BUTTON", L"Refresh cached pages", WS_TABSTOP | BS_AUTOCHECKBOX, id_refresh, 12, 340, 130, 16, 0, bottom);
         control(L"BUTTON", L"&Open release", WS_TABSTOP, id_release, 274, 340, 62, 14, 0, right | bottom);
         control(L"BUTTON", L"Stop", WS_TABSTOP, id_stop, 340, 340, 50, 14, 0, right | bottom);
-        control(L"BUTTON", L"Close", WS_TABSTOP, IDCANCEL, 394, 340, 50, 14, 0, right | bottom);
         ui_config_ = ui_config_manager::tryGet();
         if (ui_config_) {
             ui_config_->add_callback(this);
@@ -2476,7 +2476,7 @@ private:
         dark_hooks_.AddDialog(window_);
         for (int id : {id_query, id_pages, id_list_view, id_art_view, id_back, id_forward, id_month, id_all_time,
                        IDOK, id_log, id_search_view, id_index, id_index_contents, id_refresh, id_idle, id_release, id_stop,
-                       id_sort, id_tag_filter, id_format_filter, id_tag_clear, id_format_clear, id_ready_filter, IDCANCEL})
+                       id_sort, id_tag_filter, id_format_filter, id_tag_clear, id_format_clear, id_ready_filter, id_activity})
             dark_hooks_.AddCtrlAuto(GetDlgItem(window_, id));
         for (std::size_t layer = 0; layer < layer_labels.size(); ++layer)
             dark_hooks_.AddCtrlAuto(GetDlgItem(window_, first_layer + static_cast<int>(layer)));
@@ -2488,7 +2488,7 @@ private:
         fit_work_area();
         layout();
         show_index(false);
-        EnableWindow(GetDlgItem(window_, id_stop), FALSE);
+        set_busy(false);
         EnableWindow(GetDlgItem(window_, id_release), FALSE);
         apply_site_icon();
         for (auto child : {query_edit_, GetDlgItem(window_, id_query), GetDlgItem(window_, id_pages),
@@ -2518,27 +2518,44 @@ private:
         SetWindowPos(window_, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
     }
 
+    // Every control placed by search_layout.hpp (owner direction 2026-12-04: grouped by concern,
+    // compact, every function kept; tested there). Drop-down lists get their opened list's height.
     void layout() {
-        RECT client{}, standard{0, 0, dialog_width, dialog_height};
-        GetClientRect(window_, &client);
-        MapDialogRect(window_, &standard);
-        const LONG dx = client.right - standard.right;
-        const LONG dy = client.bottom - standard.bottom;
-        for (const auto& control : controls_) {
-            RECT box = control.units;
-            if (!index_visible_ && source_ != SearchSource::query) {
-                if (control.id == id_results || control.id == id_grid) box.top -= 20;
-                if (control.id == id_results_label || control.id == id_list_view || control.id == id_art_view ||
-                    (control.id >= id_sort && control.id <= id_format_clear)) OffsetRect(&box, 0, -20);
-            }
-            MapDialogRect(window_, &box);
-            if (control.anchors & (right | grow_width)) box.right += dx;
-            if (control.anchors & right) box.left += dx;
-            if (control.anchors & (bottom | grow_height)) box.bottom += dy;
-            if (control.anchors & bottom) box.top += dy;
-            MoveWindow(active_control(control), box.left, box.top,
-                       std::max<LONG>(0, box.right - box.left), std::max<LONG>(0, box.bottom - box.top), TRUE);
-        }
+        namespace place = doujin::search_layout;
+        RECT client{}, units{0, 0, 4, 8};
+        if (!GetClientRect(window_, &client) || !MapDialogRect(window_, &units) || !units.right || !units.bottom) return;
+        const auto width = static_cast<int>(client.right * 4 / units.right);
+        const auto height = static_cast<int>(client.bottom * 8 / units.bottom);
+        const auto mode = index_visible_ ? place::Mode::index
+                        : source_ == SearchSource::query ? place::Mode::search : place::Mode::charts;
+        const auto boxes = place::place(width, height, {mode, activity_open_, activity_height});
+        struct Placement {
+            place::Slot slot;
+            int id, list;  // list: a drop-down's opened height
+        };
+        static constexpr Placement placements[]{
+            {place::back, id_back, 0}, {place::forward, id_forward, 0}, {place::search_view, id_search_view, 0},
+            {place::month, id_month, 0}, {place::all_time, id_all_time, 0}, {place::index, id_index, 0},
+            {place::query_label, id_query_label, 0}, {place::query, id_query, 123}, {place::pages_label, id_pages_label, 0},
+            {place::pages, id_pages, 52}, {place::go, IDOK, 0}, {place::sort_label, id_sort_label, 0},
+            {place::sort, id_sort, 91}, {place::tag_filter, id_tag_filter, 121}, {place::tag_clear, id_tag_clear, 0},
+            {place::format_filter, id_format_filter, 96}, {place::format_clear, id_format_clear, 0},
+            {place::refresh, id_refresh, 0}, {place::results_label, id_results_label, 0},
+            {place::ready_filter, id_ready_filter, 0}, {place::release, id_release, 0},
+            {place::list_view, id_list_view, 0}, {place::art_view, id_art_view, 0}, {place::results, id_results, 0},
+            {place::results, id_grid, 0}, {place::idle_label, id_idle_layers, 0}, {place::idle, id_idle, 0},
+            {place::coverage_label, id_coverage_label, 0}, {place::index_contents, id_index_contents, 0},
+            {place::activity_label, id_activity, 0}, {place::stop, id_stop, 0}, {place::log, id_log, 0}};
+        const auto put = [&](int id, const place::Box& box, int list) {
+            RECT at{box.left, box.top, box.right, box.bottom + list};
+            MapDialogRect(window_, &at);
+            if (const auto child = GetDlgItem(window_, id))
+                MoveWindow(child, at.left, at.top, std::max<LONG>(0, at.right - at.left), std::max<LONG>(0, at.bottom - at.top), TRUE);
+        };
+        for (const auto& placement : placements) put(placement.id, boxes[placement.slot], placement.list);
+        for (int layer = 0; layer < place::layers; ++layer)
+            put(first_layer + layer, boxes[place::first_layer_slot + layer], 0);
+        ShowWindow(GetDlgItem(window_, id_log), activity_open_ ? SW_SHOW : SW_HIDE);
         if (view_ == album_art_view && !index_visible_) {
             rebuild_tiles();
             ListView_Arrange(GetDlgItem(window_, id_grid), LVA_DEFAULT);
@@ -2800,7 +2817,33 @@ private:
         RestoreDC(dc, saved);
     }
 
+    // The indexing activity panel (owner decisions 2026-12-04): hidden by default and collapsible;
+    // its toggle carries an activity light in words - working, new lines unseen, or idle (labels
+    // PROPOSAL) - with Stop beside it. Open or closed is remembered for the session.
+    void toggle_activity() {
+        activity_open_ = !activity_open_;
+        if (activity_open_) unseen_ = false;
+        update_activity_toggle();
+        layout();
+    }
+
+    void update_activity_toggle() {
+        std::wstring text = activity_open_ ? L"\x25BE Indexing &activity" : L"\x25B8 Indexing &activity";
+        text += busy_ ? L"  \x25CF working" : unseen_ ? L"  \x25CF new" : L"  \x25CB idle";
+        SetDlgItemTextW(window_, id_activity, text.c_str());
+    }
+
+    void set_busy(bool busy) {
+        busy_ = busy;
+        EnableWindow(GetDlgItem(window_, id_stop), busy);
+        update_activity_toggle();
+    }
+
     void append(std::wstring_view line) {
+        if (!activity_open_ && !unseen_) {
+            unseen_ = true;
+            update_activity_toggle();
+        }
         HWND log = GetDlgItem(window_, id_log);
         auto text = std::wstring(line) + L"\r\n";
         const auto end = GetWindowTextLengthW(log);
@@ -3716,7 +3759,7 @@ private:
         update_history_buttons();
         EnableWindow(GetDlgItem(window_, IDOK), idle);
         EnableWindow(GetDlgItem(window_, id_idle), FALSE);
-        EnableWindow(GetDlgItem(window_, id_stop), TRUE);
+        set_busy(true);
         if (!idle) SetFocus(GetDlgItem(window_, id_stop));
         if (!SetTimer(window_, poll_timer, 100, nullptr))
             throw std::runtime_error("Could not monitor the DoujinStyle search.");
@@ -3863,7 +3906,7 @@ private:
         SetTimer(window_, charts_timer, delay, nullptr);
         EnableWindow(GetDlgItem(window_, IDOK), TRUE);
         EnableWindow(GetDlgItem(window_, id_idle), TRUE);
-        EnableWindow(GetDlgItem(window_, id_stop), FALSE);
+        set_busy(false);
         update_history_buttons();
         if (!was_idle) SetFocus(index_visible_ ? GetDlgItem(window_, id_index) :
             source_ == SearchSource::query ? query_edit_ :
@@ -4071,6 +4114,7 @@ private:
                 return TRUE;
             }
             if (LOWORD(wp) == IDCANCEL) { close(); return TRUE; }
+            if (LOWORD(wp) == id_activity && HIWORD(wp) == BN_CLICKED) { toggle_activity(); return TRUE; }
             break;
         case WM_NCDESTROY:
             if (filter_registered_) {
@@ -4123,6 +4167,8 @@ private:
     POINT drag_origin_{};
     std::vector<int> drag_rows_;
     std::vector<PlacedControl> controls_;
+    static constexpr int activity_height = 50;  // the log's height when open (dialog units)
+    bool activity_open_ = false, busy_ = false, unseen_ = false;
     std::vector<ReleaseRow> rows_;
     std::vector<std::size_t> visible_;
     std::vector<std::wstring> next_chart_ids_;
