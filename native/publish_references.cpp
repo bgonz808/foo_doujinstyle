@@ -1,5 +1,6 @@
 #include "worker_build_identity.hpp"
 #include "thread_name.hpp"
+#include "art_queue.hpp"
 #include "catalog_ingest.hpp"
 #include "audio_prefix.hpp"
 #include "bangumi.hpp"
@@ -334,7 +335,7 @@ public:
             const auto url = request.at("url").get<std::string>();
             const auto kind = request.at("kind").get<std::string>();
             const auto cap = request.value("cap", std::size_t{64 * 1024});
-            if (!doujin::discovery::site_url(url) || cap == 0 || cap > 96 * 1024 ||
+            if (!doujin::discovery::site_url(url) || cap == 0 || cap > doujin::art_queue::art_ceiling ||
                 (kind != "art" && kind != "robots"))
                 throw std::runtime_error("Invalid bounded native site resource request");
             if (kind == "robots" && url != "https://doujinstyle.com/robots.txt")
@@ -1430,11 +1431,9 @@ public:
     void enqueue(std::int64_t id, std::string url) {
         if (id < 0) throw std::runtime_error("Invalid native artwork identity");
         {
+            // Every cover asked for is kept (art_queue.hpp): the old 64-entry limit dropped covers for good.
             std::lock_guard lock(lock_);
-            if (closing_ || tasks_.size() >= 64) return;
-            // Optional artwork is best-effort. A busy cover queue must never
-            // abort committed search/chart results or reference publication.
-            tasks_.push_back({id, std::move(url)});
+            if (closing_ || !queue_.push(id, std::move(url))) return;
         }
         ready_.notify_one();
     }
@@ -1450,13 +1449,13 @@ public:
     }
 
 private:
-    struct Task { std::int64_t id; std::string url; };
+    using Task = doujin::art_queue::Task;
     fs::path root_;
     Emit emit_;
     std::mutex lock_;
     std::mutex file_lock_;
     std::condition_variable ready_;
-    std::deque<Task> tasks_;
+    doujin::art_queue::Queue queue_;
     std::vector<std::thread> workers_;
     bool closing_ = false;
 
@@ -1467,11 +1466,12 @@ private:
             Task item{};
             {
                 std::unique_lock lock(lock_);
-                ready_.wait(lock, [&] { return closing_ || !tasks_.empty(); });
-                if (tasks_.empty()) return;
-                item = std::move(tasks_.front());
-                tasks_.pop_front();
+                ready_.wait(lock, [&] { return closing_ || queue_.size() > 0; });
+                auto next = queue_.pop();
+                if (!next) return;
+                item = std::move(*next);
             }
+            bool fetched = false;
             try {
                 const auto name = item.id
                     ? std::to_string(item.id) + ".jpg" : std::string("site-icon.img");
@@ -1501,11 +1501,11 @@ private:
                         ? "https://doujinstyle.com/thumbs/" + std::to_string(item.id) + ".jpg"
                         : (item.url.empty() ? "https://doujinstyle.com/favicon.ico" : item.url);
                     const auto response = fetcher.run({{"operation", "site_resource"},
-                        {"kind", "art"}, {"url", url}, {"cap", 96 * 1024}});
+                        {"kind", "art"}, {"url", url}, {"cap", doujin::art_queue::art_ceiling}});
                     if (response.value("status", 0) == 200 && response.contains("body") &&
                         response.at("body").is_string()) {
                         const auto bytes = doujin::decode_hex(response.at("body").get_ref<const std::string&>(),
-                                                              96 * 1024);
+                                                              doujin::art_queue::art_ceiling);
                         const bool jpeg = bytes.size() >= 3 &&
                             static_cast<unsigned char>(bytes[0]) == 0xff &&
                             static_cast<unsigned char>(bytes[1]) == 0xd8 &&
@@ -1521,12 +1521,18 @@ private:
                         }
                     }
                 }
-                if (ready || fs::is_regular_file(target))
-                    emit_(item.id ? "\x1d" + std::to_string(item.id) : "\x17");
+                fetched = ready || fs::is_regular_file(target);
+                if (fetched) emit_(item.id ? "\x1d" + std::to_string(item.id) : "\x17");
             } catch (const std::exception&) {
                 // Artwork is optional; native search, SQLite publication and
                 // track references must not fail due to a temporary JPG fetch.
             }
+            {
+                // A failure is tried once more, after the rest.
+                std::lock_guard lock(lock_);
+                queue_.finished(item.id, fetched);
+            }
+            ready_.notify_one();
         }
     }
 };
