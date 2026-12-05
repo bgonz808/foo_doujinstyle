@@ -44,10 +44,13 @@ int main() {
            b[bangumi].bottom <= b[index_status].bottom);
 
     // The statistics section takes the rest of the page (owner request 2026-12-04: time-to-first-
-    // audio histograms): a title line, a tight break, one row of filters (what to chart, then host,
-    // storage, format, session/recent), the chart, and a one-line summary that is also its text.
+    // audio histograms): a title line whose right side is a one-line summary (also the chart's
+    // text), a tight break, one row of filters (what to chart, then host, storage, format,
+    // session/recent), and the chart down to the margin.
     assert(b[stats_title].top - b[index_status].bottom == 7 && b[stats_title].left == 7);
     assert(b[stats_title].bottom - b[stats_title].top == 8);
+    assert(b[stats_summary].top == b[stats_title].top && b[stats_summary].bottom == b[stats_title].bottom);
+    assert(b[stats_summary].left == b[stats_title].right + 4 && b[stats_summary].right == 300 - 7);
     assert(b[stats_kind].top - b[stats_title].bottom == 2);
     const std::array filters{stats_kind, stats_host, stats_storage, stats_format, stats_window};
     for (std::size_t i = 0; i < filters.size(); ++i) {
@@ -56,7 +59,7 @@ int main() {
     }
     assert(b[stats_kind].left == 7 && b[stats_window].right == 300 - 7);
     assert(b[stats_plot].top - b[stats_kind].bottom == 4 && b[stats_plot].left == 7 && b[stats_plot].right == 300 - 7);
-    assert(b[stats_summary].top - b[stats_plot].bottom == 2 && b[stats_summary].bottom == 208 - 7);
+    assert(b[stats_plot].bottom == 208 - 7);
     assert(b[stats_plot].bottom - b[stats_plot].top >= 40);  // a chart worth reading at the default size
 
     // Wider pages widen the paths, the chart and its first filter, and move the buttons.
