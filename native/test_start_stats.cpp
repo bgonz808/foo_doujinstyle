@@ -41,6 +41,34 @@ int main() {
                all[2].outcome == Outcome::failed && all[1].us == 7'000);
         assert(total(censored.histograms({})) == 1);  // the bins hold completed starts only
     }
+    // Picking a bin (owner decision 2026-12-04): each start names its track (one shared entry per
+    // reference), with the requests and bytes it took, so a bin lists what is in it.
+    {
+        StartLog picked;
+        const auto album = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
+        const auto again = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
+        const auto other = picked.track({"C:\\refs\\7-bb.djt", "Closing", "Other album", "7"});
+        assert(album == again && album != other && picked.track_ref(other).title == "Closing");
+        picked.record({1'200'000, Prior::known_start, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
+                       Outcome::completed, album, 3, 196'608});
+        picked.record({1'300'000, Prior::warm_session, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
+                       Outcome::completed, other, 1, 65'536});
+        picked.record({9'000'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                       Outcome::completed, other, 9, 6'291'456});
+        picked.record({2'000'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                       Outcome::cancelled, album, 2, 131'072});
+        // A bar: completed starts in [low, high); optionally one prior (a clicked segment).
+        const auto bar = picked.details({}, {1'000'000, 1'500'000});
+        assert(bar.size() == 2 && bar[0].track.title == "Opening" && bar[0].requests == 3 && bar[1].track.release_id == "7");
+        assert(picked.details({}, {1'000'000, 1'500'000, Prior::warm_session}).size() == 1);
+        // The cancelled bin: its own outcome.
+        const auto cancelled = picked.details({}, {0, 1e18, std::nullopt, Outcome::cancelled});
+        assert(cancelled.size() == 1 && cancelled[0].us == 2'000'000);
+        // A row for the clipboard: tab-separated, the time first, the reference path last.
+        const auto row = row_text(bar[0]);
+        assert(row.starts_with("1.20 s\tStart known\tMediaFire\tZIP stored\tFLAC\tCUE track\tAlbum \xe2\x80\xba Opening\t3\t196608\t"));
+        assert(row.ends_with("C:\\refs\\5-aa.djt"));
+    }
     // Raw samples for the zoomable chart: each matching start's exact time and prior, in order.
     const auto mediafire = log.samples({.host = Host::mediafire});
     assert(mediafire.size() == 2 && mediafire[0].us == 2'000 && mediafire[0].prior == Prior::nothing &&
