@@ -51,4 +51,19 @@ int main() {
     int shown = 0;
     for (const auto& mark : plot.grid) shown += mark.label_left ? 1 : 0;
     assert(shown < static_cast<int>(widths.size()));
+
+    // Box and whiskers per category and for all shown (owner request 2026-12-04): on the same axis,
+    // the box from p25 to p75 with the median inside, whiskers from p5 to p95 (not min/max: one
+    // stray start must not stretch them).
+    assert(!charts::whisker_of(stats::Histogram{}, 0, 620));
+    stats::Histogram spread;
+    for (int i = 0; i < 90; ++i) spread.add(1'000);       // 1 ms
+    for (int i = 0; i < 10; ++i) spread.add(1'000'000);   // 1 s
+    const auto box = *charts::whisker_of(spread, 0, 620);
+    assert(box.low <= box.q1 && box.q1 <= box.median && box.median <= box.q3 && box.q3 <= box.high);
+    assert(box.median < charts::x_of(1'300, 0, 620) && box.high >= charts::x_of(1'000'000, 0, 620));
+    stats::Histogram single;
+    single.add(50'000);
+    const auto one = *charts::whisker_of(single, 0, 620);
+    assert(one.low >= charts::x_of(50'000, 0, 620) - 10 && one.high <= charts::x_of(50'000, 0, 620) + 10);
 }
