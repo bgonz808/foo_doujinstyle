@@ -14,14 +14,17 @@ int main() {
     constexpr std::uint64_t kib = 1024, mib = 1024 * kib;
 
     Estimate fresh;
-    assert(!fresh.throughput() && !fresh.first_byte(true) && !window(fresh, true, Policy{}));
+    assert(!fresh.throughput(true) && !fresh.first_byte(true) && !window(fresh, true, Policy{}));
 
     // First byte is kept apart for new and reused connections; small transfers do not set throughput.
     Estimate fast;
     fast.record({true, 0.200, 0.100, 1 * mib});
     fast.record({false, 0.050, 0.010, 16 * kib});
     assert(near(*fast.first_byte(true), 0.200) && near(*fast.first_byte(false), 0.050));
-    assert(near(*fast.throughput(), 1.0 * mib / 0.100));
+    assert(near(*fast.throughput(true), 1.0 * mib / 0.100));
+    // A new connection ramps up (TCP slow start): cold and warm throughput are kept apart.
+    fast.record({false, 0.050, 0.025, 1 * mib});
+    assert(near(*fast.throughput(false), 1.0 * mib / 0.025) && near(*fast.throughput(true), 1.0 * mib / 0.100));
     // Decaying average with the default weight.
     fast.record({true, 0.400, 0.100, 1 * mib});
     assert(near(*fast.first_byte(true), 0.200 + Estimate::default_weight * (0.400 - 0.200)));
@@ -52,5 +55,7 @@ int main() {
     // Hosts are kept apart.
     doujin::link::Registry hosts;
     hosts.record("MediaFire", {true, 0.2, 0.1, 1 * mib});
-    assert(hosts.estimate("MediaFire").throughput() && !hosts.estimate("MEGA").throughput());
+    assert(hosts.estimate("MediaFire").throughput(true) && !hosts.estimate("MEGA").throughput(true));
+    // Without a warm figure yet, a reused request is sized from the cold one.
+    assert(window(hosts.estimate("MediaFire"), false, Policy{}));
 }
