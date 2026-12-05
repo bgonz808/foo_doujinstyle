@@ -5,6 +5,8 @@
 // (the finest that keeps bars at least 6 px wide; the full view looks as before, zooming in reveals
 // up to 80); the initial view fits the data to whole decades; quantiles are exact; starts outside
 // the view are counted at its edges (which also marks the faster/slower overflow).
+#include "log_histogram.hpp"
+#include "start_stats.hpp"
 #include "stats_chart.hpp"
 #include <algorithm>
 #include <array>

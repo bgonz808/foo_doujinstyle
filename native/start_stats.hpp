@@ -6,7 +6,6 @@
 // slice - host, archive storage, audio format, kind of start, session or recent - is a filter at
 // paint time, bars stack by prior knowledge, and a picked bin lists its starts.
 // Thread-safe: decoders record, the preferences page reads.
-#include "log_histogram.hpp"
 #include "trace_time.hpp"
 #include <array>
 #include <cstddef>
@@ -144,15 +143,6 @@ public:
         std::lock_guard lock(mutex_);
         starts_.push_back(start);
         while (starts_.size() > cap_) starts_.pop_front();
-    }
-
-    // One histogram per prior (index = Prior) over the completed starts matching `slice`.
-    std::array<Histogram, priors> histograms(const Slice& slice) const {
-        std::array<Histogram, priors> by_prior;
-        each(slice, [&](const Start& start) {
-            if (start.outcome == Outcome::completed) by_prior[static_cast<std::size_t>(start.prior)].add(start.us);
-        });
-        return by_prior;
     }
 
     // Each matching start's exact time, prior and outcome, in recording order (the zoomable chart).

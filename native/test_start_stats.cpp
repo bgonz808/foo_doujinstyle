@@ -7,12 +7,18 @@
 int main() {
     using namespace doujin::stats;
     StartLog log(3, 5);  // recent = the last 3 starts; the session keeps at most 5
-    const auto total = [](const std::array<Histogram, priors>& by_prior) {
-        std::uint64_t n = 0;
-        for (const auto& h : by_prior) n += h.total();
+    // Completed starts matching a slice (what the chart's bars count).
+    const auto total = [](const StartLog& from, const Slice& slice) {
+        std::size_t n = 0;
+        for (const auto& sample : from.samples(slice)) n += sample.outcome == Outcome::completed ? 1 : 0;
         return n;
     };
-    assert(total(log.histograms({})) == 0 && log.size() == 0);
+    const auto of_prior = [](const StartLog& from, Prior prior) {
+        std::size_t n = 0;
+        for (const auto& sample : from.samples({})) n += sample.prior == prior ? 1 : 0;
+        return n;
+    };
+    assert(total(log, {}) == 0 && log.size() == 0);
 
     log.record({2'000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start});
     log.record({900, Prior::cached, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track});
@@ -20,13 +26,12 @@ int main() {
     log.record({300, Prior::known_start, Host::direct, Storage::plain, Format::wav, Kind::seek});
 
     // Colour (stack) by prior knowledge; every slice is a filter over the same samples.
-    const auto all = log.histograms({});
-    assert(total(all) == 4);
-    assert(all[static_cast<std::size_t>(Prior::nothing)].total() == 1 && all[static_cast<std::size_t>(Prior::cached)].total() == 1);
-    assert(total(log.histograms({.host = Host::mediafire})) == 2);
-    assert(total(log.histograms({.storage = Storage::compressed})) == 1);
-    assert(total(log.histograms({.format = Format::flac, .kind = Kind::cue_track})) == 1);
-    assert(total(log.histograms({.kind = Kind::seek})) == 1);
+    assert(total(log, {}) == 4);
+    assert(of_prior(log, Prior::nothing) == 1 && of_prior(log, Prior::cached) == 1);
+    assert(total(log, {.host = Host::mediafire}) == 2);
+    assert(total(log, {.storage = Storage::compressed}) == 1);
+    assert(total(log, {.format = Format::flac, .kind = Kind::cue_track}) == 1);
+    assert(total(log, {.kind = Kind::seek}) == 1);
     // Starts that ended before first audio keep their elapsed time and how they ended (owner
     // decision 2026-12-04: right-censored, never mixed into completed starts).
     {
@@ -39,7 +44,7 @@ int main() {
         const auto all = censored.samples({});
         assert(all.size() == 3 && all[0].outcome == Outcome::completed && all[1].outcome == Outcome::cancelled &&
                all[2].outcome == Outcome::failed && all[1].us == 7'000);
-        assert(total(censored.histograms({})) == 1);  // the bins hold completed starts only
+        assert(total(censored, {}) == 1);  // the bars count completed starts only
     }
     // Picking a bin (owner decision 2026-12-04): each start names its track (one shared entry per
     // reference), with the requests and bytes it took, so a bin lists what is in it.
@@ -75,12 +80,12 @@ int main() {
            mediafire[1].us == 900 && mediafire[1].prior == Prior::cached);
     assert(log.samples({.recent_only = true}).size() == 3 && log.samples({.kind = Kind::seek}).size() == 1);
     // Recent: only the last 3 starts.
-    assert(total(log.histograms({.recent_only = true})) == 3);
-    assert(total(log.histograms({.host = Host::mediafire, .recent_only = true})) == 1);
+    assert(total(log, {.recent_only = true}) == 3);
+    assert(total(log, {.host = Host::mediafire, .recent_only = true}) == 1);
     // The session is bounded: past the cap the oldest go.
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
-    assert(log.size() == 5 && total(log.histograms({.storage = Storage::stored})) == 1);  // first start gone
+    assert(log.size() == 5 && total(log, {.storage = Storage::stored}) == 1);  // first start gone
 
     // Audio format from a reference's CODEC.
     assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
