@@ -2464,6 +2464,127 @@ private:
     std::string output_text_;
 };
 
+// Repairs a whole release (as "Repair track metadata") the first time one of its tracks plays.
+class ReleaseHealQueue {
+public:
+    static ReleaseHealQueue& get() {
+        static ReleaseHealQueue queue;
+        return queue;
+    }
+
+    void signal(std::string release) {
+        if (closed_ || release.empty() || release.size() > 16 ||
+            release.find_first_not_of("0123456789") != release.npos || !asked_.insert(release).second)
+            return;
+        auto key = release;
+        settle_.signal(std::move(key), std::move(release), std::chrono::steady_clock::now());
+        arm();
+    }
+
+    void shutdown() {
+        closed_ = true;
+        disarm();
+        settle_.clear();
+        clear_child();
+    }
+
+private:
+    void arm() {
+        if (!timer_) timer_ = SetTimer(nullptr, 0, 500, tick);
+    }
+
+    void disarm() {
+        if (timer_) KillTimer(nullptr, timer_);
+        timer_ = 0;
+    }
+
+    static void CALLBACK tick(HWND, UINT, UINT_PTR, DWORD) noexcept {
+        auto& queue = get();
+        try { queue.run(); }
+        catch (const std::exception& error) {
+            console::print((std::string("DoujinStyle: release heal unavailable: ") + error.what()).c_str());
+            queue.clear_child();
+        } catch (...) {
+            queue.clear_child();
+        }
+    }
+
+    void run() {
+        if (process_.value) {
+            output_text_ += read_child_output(reader_.value);
+            if (WaitForSingleObject(process_.value, 0) != WAIT_OBJECT_0) return;
+            output_text_ += read_child_output(reader_.value);
+            DWORD code = 1;
+            if (!GetExitCodeProcess(process_.value, &code)) code = 1;
+            finish(code == 0);
+            clear_child();
+        }
+        if (settle_.empty()) {
+            disarm();
+            return;
+        }
+        auto release = settle_.take(std::chrono::steady_clock::now());
+        if (!release) return;
+        const auto cache = configured_path(cache_path, default_catalog);
+        output_ = configured_path(export_path, default_output);
+        if (!cache.is_absolute() || !output_.is_absolute() || !fs::exists(cache)) return;
+        current_ = std::move(*release);
+        console::print(("DoujinStyle: healing release " + current_ + " from its archive (a track of it played)").c_str());
+        launch_child(cache, L" --repair-release " + wide(current_) + L" --output " + quote_command_arg(output_.wstring()) +
+                     L" --art-cache " + quote_command_arg((profile_directory() / L"Artwork").wstring()),
+                     job_, process_, reader_, worker_, true);
+    }
+
+    void finish(bool ok) {
+        if (!ok) {
+            console::print(("DoujinStyle: release " + current_ + " could not be healed from its archive").c_str());
+            return;
+        }
+        std::string_view all(output_text_);
+        metadb_handle_list tracks;
+        while (!all.empty()) {
+            const auto end = all.find('\n');
+            auto line = all.substr(0, end);
+            all.remove_prefix(end == all.npos ? all.size() : end + 1);
+            if (line.ends_with('\r')) line.remove_suffix(1);
+            if (!line.starts_with('\x19')) continue;
+            line.remove_prefix(1);
+            const auto tab = line.find('\t');
+            if (tab == line.npos) continue;
+            const auto id = line.substr(0, tab), name = line.substr(tab + 1);
+            if (id != current_ || doujin::release_id_from_reference_path(name) != id) continue;
+            pfc::string8 path;
+            filesystem::g_get_canonical_path(utf8((output_ / wide(name)).wstring()).c_str(), path);
+            tracks.add_item(metadb::get()->handle_create(path.c_str(), 0));
+        }
+        console::print(("DoujinStyle: release " + current_ + " healed | " + std::to_string(tracks.get_count()) +
+                        " references updated").c_str());
+        if (!tracks.get_count()) return;
+        metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_force, core_api::get_main_window(),
+                                            metadb_io_v2::op_flag_silent, nullptr);
+    }
+
+    void clear_child() {
+        report_job(job_, "release heal");
+        job_.reset();
+        if (process_.value) WaitForSingleObject(process_.value, 100);
+        process_.reset();
+        reader_.reset();
+        if (!worker_.empty()) DeleteFileW(worker_.c_str());
+        worker_.clear();
+        output_text_.clear();
+    }
+
+    doujin::heal::Settle<std::string> settle_{std::chrono::seconds(8)};
+    std::set<std::string> asked_;
+    std::string current_;
+    UINT_PTR timer_ = 0;
+    bool closed_ = false;
+    Handle job_, process_, reader_;
+    fs::path worker_, output_;
+    std::string output_text_;
+};
+
 class CatalogPlaylistObserver : public playlist_callback_impl_base {
 public:
     CatalogPlaylistObserver() : playlist_callback_impl_base(flag_on_items_added | flag_on_items_replaced) {}
@@ -4670,6 +4791,7 @@ class SearchShutdown : public initquit {
         observer_.reset();
         CatalogLookupQueue::get().shutdown();
         SeekHealQueue::get().shutdown();
+        ReleaseHealQueue::get().shutdown();
         if (search_dialog) search_dialog->close();
         search_dialog.reset();
     }
@@ -4706,6 +4828,11 @@ void doujin_lookup_on_playback(std::string id) {
 }
 
 // Main thread only (posted by playback): a disc image's saved seek map for the catalog.
+void doujin_heal_release(std::string release) {
+    if (doujin::live_smoke_enabled()) return;
+    ReleaseHealQueue::get().signal(std::move(release));
+}
+
 void doujin_heal_seek_map(std::string release, std::wstring map, std::string url, std::string member,
                           std::uint32_t crc, std::uint64_t size, std::size_t points) {
     if (doujin::live_smoke_enabled()) return;

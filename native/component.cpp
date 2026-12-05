@@ -63,6 +63,7 @@
 #include <vector>
 
 void doujin_lookup_on_playback(std::string id);
+void doujin_heal_release(std::string release);
 void doujin_heal_seek_map(std::string release, std::wstring map, std::string url, std::string member,
                           std::uint32_t crc, std::uint64_t size, std::size_t points);
 
@@ -3675,6 +3676,9 @@ private:
             start.timeline = doujin::timeline::book().keep(std::move(events));
         }
         doujin::start_log.record(start);
+        if (outcome == doujin::stats::Outcome::completed && playback_ && !descriptor_.release_id.empty() &&
+            (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
+            doujin_heal_release(descriptor_.release_id);
         if (outcome == doujin::stats::Outcome::completed &&
             (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
             check_golden_path(start.stages);
