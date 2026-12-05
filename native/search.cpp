@@ -6,7 +6,7 @@
 #include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
 #include "prefs_layout.hpp"
-#include "stats_chart.hpp"
+#include "stats_view.hpp"
 #include "trace_time.hpp"
 #include "doujin_settings.hpp"
 #include "descriptor.hpp"
@@ -274,12 +274,14 @@ std::wstring catalog_order_text() {
 void open_index_status(HWND owner);
 void configure_catalog_queue();
 
-// The preferences page's session histogram (owner request 2026-12-04): time to first audio or to
-// a seek's first audio, stacked by what was known beforehand, on the shared microsecond log axis
-// with 1-2-5 grid lines (stats_chart.hpp computes every position). Colours: the dataviz reference
-// palette's first four slots, validated for both surfaces (adjacent CVD dE >= 11, light contrast
-// relieved by the legend's labels and the summary line); high contrast uses system colours and
-// hatching, so a category never depends on colour alone.
+// The preferences page's session histogram (owner requests 2026-12-04): time to first audio or to
+// a seek's first audio, stacked by what was known beforehand, drawn from every start's exact time
+// (stats_view.hpp computes every position). The first view fits the data's decades; the scroll
+// wheel zooms around the pointer (re-binning up to 80 per decade), dragging pans, double-click
+// toggles fitted/full; with the chart focused, + and - zoom, 0 resets, Ctrl+Left/Right pan.
+// Colours: the dataviz reference palette's first four slots, validated for both surfaces (adjacent
+// CVD dE >= 11; light contrast relieved by the legend's labels and the summary line); high
+// contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
     enum class What { first_audio, file_starts, cue_starts, seeks };
@@ -291,6 +293,7 @@ public:
     static HWND create(HWND parent, int id, StatsChart* self) {
         static const ATOM atom = [] {
             WNDCLASSW type{};
+            type.style = CS_DBLCLKS;
             type.lpfnWndProc = procedure;
             type.hInstance = core_api::get_my_instance();
             type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -298,85 +301,100 @@ public:
             return RegisterClassW(&type);
         }();
         if (!atom) return nullptr;
-        return CreateWindowExW(0, L"DoujinStyleStatsChart", L"Time to first audio histogram", WS_CHILD | WS_VISIBLE,
-                               0, 0, 0, 0, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-                               core_api::get_my_instance(), self);
+        return CreateWindowExW(0, L"DoujinStyleStatsChart", L"Time to first audio histogram",
+                               WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 0, 0, parent,
+                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), core_api::get_my_instance(), self);
     }
 
-    std::array<doujin::stats::Histogram, doujin::stats::priors> query() const {
+    std::vector<doujin::stats::Timed> query() const {
         using doujin::stats::Kind;
         auto filter = slice;
         const auto one = [&](Kind kind) {
             filter.kind = kind;
-            return doujin::start_log.histograms(filter);
+            return doujin::start_log.samples(filter);
         };
         if (what == What::seeks) return one(Kind::seek);
         if (what == What::file_starts) return one(Kind::file_start);
         if (what == What::cue_starts) return one(Kind::cue_track);
         auto both = one(Kind::file_start);
         const auto cue = one(Kind::cue_track);
-        for (std::size_t prior = 0; prior < both.size(); ++prior) both[prior].merge(cue[prior]);
+        both.insert(both.end(), cue.begin(), cue.end());
         return both;
+    }
+
+    // A filter changed: the next paint fits the new data.
+    void reset_view() {
+        view_.reset();
+        full_ = false;
     }
 
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
     void describe() const {
         if (!summary) return;
-        const auto data = query();
-        doujin::stats::Histogram all;
-        for (const auto& series : data) all.merge(series);
+        const auto sorted = by_series(query());
+        const auto& all = sorted[doujin::stats::priors];
         const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
-        std::wstring text;
-        if (all.total()) {
-            text = std::to_wstring(all.total()) + noun + L" \x00b7 median " +
-                   wide(doujin::trace_duration(*all.quantile(0.5) / 1e6)) + L" \x00b7 p95 " +
-                   wide(doujin::trace_duration(*all.quantile(0.95) / 1e6));
-        } else {
-            text = L"No" + noun + L" yet this session";
-        }
+        const std::wstring text = all.empty() ? L"No" + noun + L" yet this session"
+            : std::to_wstring(all.size()) + noun + L" \x00b7 median " + time(doujin::charts::quantile(all, 0.5)) +
+              L" \x00b7 p95 " + time(doujin::charts::quantile(all, 0.95));
         SetWindowTextW(summary, text.c_str());
-    }
-
-    // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
-    // and its count per category. Empty over nothing.
-    std::wstring hover_text() const {
-        const auto data = query();
-        doujin::stats::Histogram all;
-        for (const auto& series : data) all.merge(series);
-        const auto time = [](double us) { return wide(doujin::trace_duration(us / 1e6)); };
-        if (hover_row_ >= 0) {
-            const bool category = hover_row_ < static_cast<int>(data.size());
-            const auto& series = category ? data[static_cast<std::size_t>(hover_row_)] : all;
-            if (!series.total()) return {};
-            return (category ? std::wstring(names[static_cast<std::size_t>(hover_row_)]) : std::wstring(L"All shown")) +
-                   L" (" + std::to_wstring(series.total()) + L")\nmedian " + time(*series.quantile(0.5)) +
-                   L"\nmiddle half " + time(*series.quantile(0.25)) + L"\x2013" + time(*series.quantile(0.75)) +
-                   L"\np5\x2013p95 " + time(*series.quantile(0.05)) + L"\x2013" + time(*series.quantile(0.95));
-        }
-        if (hover_ < 0 || hover_ >= doujin::stats::bins || !all.count(hover_)) return {};
-        const auto low = doujin::stats::lower_edge(hover_), high = doujin::stats::lower_edge(hover_ + 1);
-        std::wstring text = hover_ == 0 ? L"under " + time(high)
-                          : hover_ == doujin::stats::bins - 1 ? time(low) + L" or more"
-                          : time(low) + L"\x2013" + time(high);
-        text += L": " + std::to_wstring(all.count(hover_)) + (what == What::seeks ? L" seeks" : L" starts");
-        for (std::size_t prior = 0; prior < data.size(); ++prior)
-            if (const auto count = data[prior].count(hover_))
-                text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(count);
-        return text;
     }
 
 private:
     static constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
                                                                             L"Start known", L"Cached"};
+    using Sorted = std::array<std::vector<std::uint64_t>, doujin::stats::priors + 1>;
     struct Row {
         int top, bottom, series;  // series: a prior, or priors for all shown
     };
-
     struct Colors {
         COLORREF surface, text, muted, grid;
         std::array<COLORREF, doujin::stats::priors> series;
         bool hatch;
     };
+
+    static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
+
+    // Each prior's times, then all shown, sorted (exact quantiles).
+    static Sorted by_series(const std::vector<doujin::stats::Timed>& samples) {
+        Sorted sorted;
+        for (const auto& sample : samples) {
+            sorted[static_cast<std::size_t>(sample.prior)].push_back(sample.us);
+            sorted[doujin::stats::priors].push_back(sample.us);
+        }
+        for (auto& values : sorted) std::sort(values.begin(), values.end());
+        return sorted;
+    }
+
+    doujin::charts::View current(const std::vector<doujin::stats::Timed>& samples) const {
+        if (view_) return *view_;
+        return full_ ? doujin::charts::full_view() : doujin::charts::fit_view(samples);
+    }
+
+    // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
+    // and its count per category. Empty over nothing.
+    std::wstring hover_text() const {
+        using doujin::charts::quantile;
+        if (hover_row_ >= 0 && hover_row_ < static_cast<int>(sorted_.size())) {
+            const auto& values = sorted_[static_cast<std::size_t>(hover_row_)];
+            if (values.empty()) return {};
+            const bool category = hover_row_ < static_cast<int>(names.size());
+            return (category ? std::wstring(names[static_cast<std::size_t>(hover_row_)]) : std::wstring(L"All shown")) +
+                   L" (" + std::to_wstring(values.size()) + L")\nmedian " + time(quantile(values, 0.5)) +
+                   L"\nmiddle half " + time(quantile(values, 0.25)) + L"\x2013" + time(quantile(values, 0.75)) +
+                   L"\np5\x2013p95 " + time(quantile(values, 0.05)) + L"\x2013" + time(quantile(values, 0.95));
+        }
+        if (hover_ < 0 || hover_ >= static_cast<int>(plot_.bars.size())) return {};
+        const auto& bar = plot_.bars[static_cast<std::size_t>(hover_)];
+        std::uint64_t total = 0;
+        for (const auto count : bar.counts) total += count;
+        if (!total) return {};
+        std::wstring text = time(bar.low_us) + L"\x2013" + time(bar.high_us) + L": " + std::to_wstring(total) +
+                            (what == What::seeks ? L" seeks" : L" starts");
+        for (std::size_t prior = 0; prior < bar.counts.size(); ++prior)
+            if (bar.counts[prior]) text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(bar.counts[prior]);
+        return text;
+    }
 
     Colors colors() const {
         HIGHCONTRASTW contrast{};
@@ -393,6 +411,11 @@ private:
                 {RGB(0x25, 0x7d, 0xe0), RGB(0xf4, 0x72, 0x30), RGB(0x00, 0xb8, 0x94), RGB(0xf2, 0xa6, 0x00)}, false};
     }
 
+    void change_view(HWND window, doujin::charts::View next) {
+        view_ = next;
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
     static LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM wp, LPARAM lp) noexcept {
         if (msg == WM_NCCREATE) {
             const auto create = reinterpret_cast<CREATESTRUCTW*>(lp);
@@ -400,46 +423,97 @@ private:
         }
         auto* self = reinterpret_cast<StatsChart*>(GetWindowLongPtrW(window, GWLP_USERDATA));
         try {
-            if (self && msg == WM_CREATE) self->make_tip(window);
-            if (self && msg == WM_DESTROY) {
-                if (self->tip_) DestroyWindow(self->tip_);
-                if (self->font_) DeleteObject(self->font_);
-                self->tip_ = nullptr;
-                self->font_ = nullptr;
-            }
-            if (self && msg == WM_PAINT) {
-                self->paint(window);
-                return 0;
-            }
-            if (msg == WM_ERASEBKGND) return 1;
-            if (self && msg == WM_MOUSEMOVE) {
-                const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
-                int row = -1;
-                for (const auto& band : self->rows_)
-                    if (y >= band.top - 1 && y <= band.bottom + 1) row = band.series;
-                const auto slot = static_cast<double>(self->right_ - self->left_) / doujin::stats::bins;
-                const int bin = row < 0 && slot > 0 && x >= self->left_ && x < self->right_
-                    ? static_cast<int>((x - self->left_) / slot) : -1;
-                if (bin != self->hover_ || row != self->hover_row_) {
-                    self->hover_ = bin;
-                    self->hover_row_ = row;
-                    TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
-                    TrackMouseEvent(&track);
-                    InvalidateRect(window, nullptr, FALSE);
-                    self->update_tip(window);
-                }
-                self->move_tip(window, x, y);
-                return 0;
-            }
-            if (self && msg == WM_MOUSELEAVE) {
-                self->hover_ = self->hover_row_ = -1;
-                InvalidateRect(window, nullptr, FALSE);
-                self->update_tip(window);
-                return 0;
-            }
+            if (self && self->handle(window, msg, wp, lp)) return 0;
         } catch (...) {
         }
+        if (msg == WM_ERASEBKGND) return 1;
+        if (msg == WM_GETDLGCODE) return DLGC_WANTARROWS | DLGC_WANTCHARS;
         return DefWindowProcW(window, msg, wp, lp);
+    }
+
+    // True when handled.
+    bool handle(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+        using namespace doujin::charts;
+        const int width = std::max(right_ - left_, 1);
+        const auto at = [&](int x) { return std::clamp(static_cast<double>(x - left_) / width, 0.0, 1.0); };
+        switch (msg) {
+        case WM_CREATE: make_tip(window); return false;
+        case WM_DESTROY:
+            if (tip_) DestroyWindow(tip_);
+            if (font_) DeleteObject(font_);
+            tip_ = nullptr;
+            font_ = nullptr;
+            return false;
+        case WM_PAINT: paint(window); return true;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS: InvalidateRect(window, nullptr, FALSE); return false;
+        case WM_MOUSEWHEEL: {
+            POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            ScreenToClient(window, &point);
+            const auto notches = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+            change_view(window, zoom(current(samples_), at(point.x), std::pow(0.8, notches)));
+            return true;
+        }
+        case WM_LBUTTONDOWN:
+            SetFocus(window);
+            SetCapture(window);
+            dragging_ = true;
+            moved_ = false;
+            drag_x_ = static_cast<short>(LOWORD(lp));
+            drag_view_ = current(samples_);
+            return true;
+        case WM_LBUTTONUP:
+            if (dragging_) ReleaseCapture();
+            dragging_ = false;
+            return true;
+        case WM_CAPTURECHANGED: dragging_ = false; return false;
+        case WM_LBUTTONDBLCLK:
+            // Back to the fitted view; from the fitted view, the full axis (and back).
+            if (view_) reset_view();
+            else full_ = !full_;
+            InvalidateRect(window, nullptr, FALSE);
+            return true;
+        case WM_KEYDOWN: {
+            const bool control = GetKeyState(VK_CONTROL) < 0;
+            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(samples_), 0.5, 0.8));
+            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(samples_), 0.5, 1.25));
+            else if (wp == '0' || wp == VK_NUMPAD0) { reset_view(); InvalidateRect(window, nullptr, FALSE); }
+            else if (control && (wp == VK_LEFT || wp == VK_RIGHT))
+                change_view(window, pan(current(samples_), wp == VK_LEFT ? -0.1 : 0.1));
+            else return false;
+            return true;
+        }
+        case WM_MOUSEMOVE: {
+            const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+            if (dragging_) {
+                if (std::abs(x - drag_x_) > 2) moved_ = true;
+                if (moved_) change_view(window, pan(drag_view_, -static_cast<double>(x - drag_x_) / width));
+            }
+            int row = -1;
+            for (const auto& band : rows_)
+                if (y >= band.top - 1 && y <= band.bottom + 1) row = band.series;
+            int bar = -1;
+            if (row < 0)
+                for (std::size_t i = 0; i < plot_.bars.size(); ++i)
+                    if (x >= plot_.bars[i].left && x < plot_.bars[i].right + 2) bar = static_cast<int>(i);
+            if (bar != hover_ || row != hover_row_) {
+                hover_ = bar;
+                hover_row_ = row;
+                TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
+                TrackMouseEvent(&track);
+                InvalidateRect(window, nullptr, FALSE);
+                update_tip(window);
+            }
+            move_tip(window, x, y);
+            return true;
+        }
+        case WM_MOUSELEAVE:
+            hover_ = hover_row_ = -1;
+            InvalidateRect(window, nullptr, FALSE);
+            update_tip(window);
+            return true;
+        default: return false;
+        }
     }
 
     void paint(HWND window) {
@@ -466,6 +540,15 @@ private:
             SelectObject(canvas, old);
             DeleteObject(pen);
         };
+        const auto outline = [&](int l, int t, int r, int b, COLORREF color) {
+            const auto pen = CreatePen(PS_SOLID, 1, color);
+            const auto old_pen = SelectObject(canvas, pen);
+            const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+            Rectangle(canvas, l, t, r, b);
+            SelectObject(canvas, old_brush);
+            SelectObject(canvas, old_pen);
+            DeleteObject(pen);
+        };
         const auto extent = [&](const std::wstring& text) {
             SIZE size{};
             GetTextExtentPoint32W(canvas, text.c_str(), static_cast<int>(text.size()), &size);
@@ -477,16 +560,16 @@ private:
         };
         fill(client, palette.surface);
         SetBkMode(canvas, TRANSPARENT);
-        const auto data = query();
+        samples_ = query();
+        sorted_ = by_series(samples_);
         const int text_height = extent(L"0").cy;
-        // Legend: every series named with its count and median (identity is never colour alone).
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
-        // Entries wrap to another line rather than being cut off.
+        // Legend: every series named with its count and exact median; entries wrap, never cut off.
         int x = 0, legend_top = 0;
         for (std::size_t prior = 0; prior < names.size(); ++prior) {
-            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(data[prior].total());
-            if (const auto median = data[prior].quantile(0.5))
-                label += L" \x00b7 " + wide(doujin::trace_duration(*median / 1e6));
+            const auto& values = sorted_[prior];
+            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(values.size());
+            if (!values.empty()) label += L" \x00b7 " + time(doujin::charts::quantile(values, 0.5));
             const int swatch = std::max(text_height - 4, 6);
             const int width = swatch + 4 + extent(label).cx;
             if (x > 0 && x + width > client.right) {
@@ -498,55 +581,48 @@ private:
             write(x + swatch + 4, legend_top, label, palette.text);
             x += width + 12;
         }
-        std::vector<int> widths;
-        for (const auto& mark : doujin::stats::grid_125()) widths.push_back(extent(wide(mark.label)).cx);
         left_ = 0;
         right_ = client.right;
-        // Box and whiskers on the same axis: one row per category with data, then all shown.
-        rows_.clear();
-        doujin::stats::Histogram all;
-        for (const auto& series : data) all.merge(series);
         const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
-        int band = legend_top + text_height + 4;
-        const auto whisker_row = [&](const doujin::stats::Histogram& series, int id, COLORREF color, int hatch) {
-            const auto box = doujin::charts::whisker_of(series, left_, right_);
-            if (!box) return;
-            const int mid = band + row_height / 2;
-            line(box->low, mid, box->high, mid, id < static_cast<int>(names.size()) ? color : palette.text);
-            line(box->low, band, box->low, band + row_height, palette.muted);
-            line(box->high, band, box->high, band + row_height, palette.muted);
-            if (id < static_cast<int>(names.size())) {
-                fill({box->q1, band, std::max(box->q3, box->q1 + 2), band + row_height}, color, hatch);
-            } else {
-                const auto pen = CreatePen(PS_SOLID, 1, palette.text);
-                const auto old_pen = SelectObject(canvas, pen);
-                const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
-                Rectangle(canvas, box->q1, band, std::max(box->q3, box->q1 + 2) + 1, band + row_height + 1);
-                SelectObject(canvas, old_brush);
-                SelectObject(canvas, old_pen);
-                DeleteObject(pen);
-            }
-            fill({box->median - 1, band - 1, box->median + 1, band + row_height + 1}, palette.text);
-            if (id == hover_row_) line(left_, band + row_height + 1, right_, band + row_height + 1, palette.grid);
-            rows_.push_back({band, band + row_height, id});
-            band += row_height + 2;
-        };
-        for (std::size_t prior = 0; prior < data.size(); ++prior)
-            whisker_row(data[prior], static_cast<int>(prior), palette.series[prior], palette.hatch ? hatches[prior] : -1);
-        whisker_row(all, static_cast<int>(names.size()), palette.text, -1);
-        const int top = band + 2, bottom = client.bottom - text_height - 3;
-        if (bottom - top < 8 || right_ - left_ < doujin::stats::bins) {
+        int rows = 0;
+        for (const auto& values : sorted_) rows += values.empty() ? 0 : 1;
+        const int band_top = legend_top + text_height + 4;
+        const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
+        rows_.clear();
+        plot_ = {};
+        if (bottom - top < 8 || right_ - left_ < 60) {
             finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
             return;
         }
-        const auto plot = doujin::charts::lay_out(data, left_, right_, top, bottom, widths, 6);
-        for (const auto& mark : plot.grid) {
+        const auto view = current(samples_);
+        plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
+                                        [&](std::string_view label) { return extent(wide(label)).cx; }, 6);
+        // Box and whiskers on the same axis: one row per category with data, then all shown.
+        int band = band_top;
+        for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
+            const auto& box = plot_.boxes[series];
+            if (!box) continue;
+            const bool category = series < names.size();
+            const auto color = category ? palette.series[series] : palette.text;
+            const int mid = band + row_height / 2;
+            line(box->low, mid, box->high, mid, color);
+            line(box->low, band, box->low, band + row_height, palette.muted);
+            line(box->high, band, box->high, band + row_height, palette.muted);
+            if (category) fill({box->q1, band, std::max(box->q3, box->q1 + 2), band + row_height}, color,
+                               palette.hatch ? hatches[series] : -1);
+            else outline(box->q1, band, std::max(box->q3, box->q1 + 2) + 1, band + row_height + 1, palette.text);
+            fill({box->median - 1, band - 1, box->median + 1, band + row_height + 1}, palette.text);
+            if (static_cast<int>(series) == hover_row_) line(left_, band + row_height + 1, right_, band + row_height + 1, palette.grid);
+            rows_.push_back({band, band + row_height, static_cast<int>(series)});
+            band += row_height + 2;
+        }
+        for (const auto& mark : plot_.grid) {
             line(mark.x, top, mark.x, bottom, palette.grid);
             if (mark.label_left) write(*mark.label_left, bottom + 2, wide(mark.label), palette.muted);
         }
         line(left_, bottom, right_, bottom, palette.muted);
-        for (int bin = 0; bin < static_cast<int>(plot.bars.size()); ++bin) {
-            const auto& bar = plot.bars[static_cast<std::size_t>(bin)];
+        for (int index = 0; index < static_cast<int>(plot_.bars.size()); ++index) {
+            const auto& bar = plot_.bars[static_cast<std::size_t>(index)];
             int y = bottom;
             for (std::size_t prior = 0; prior < bar.heights.size(); ++prior) {
                 const int height = bar.heights[prior];
@@ -558,23 +634,25 @@ private:
                 for (auto next = prior + 1; next < bar.heights.size(); ++next) more = more || bar.heights[next] > 0;
                 if (more && height >= 3) line(bar.left, y, bar.right, y, palette.surface);
             }
-            if (bin == hover_ && y < bottom) {
-                const auto pen = CreatePen(PS_SOLID, 1, palette.text);
-                const auto old_pen = SelectObject(canvas, pen);
-                const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
-                Rectangle(canvas, bar.left - 1, y - 1, bar.right + 1, bottom + 1);
-                SelectObject(canvas, old_brush);
-                SelectObject(canvas, old_pen);
-                DeleteObject(pen);
-            }
+            if (index == hover_ && y < bottom) outline(bar.left - 1, y - 1, bar.right + 1, bottom + 1, palette.text);
         }
-        if (plot.median_x) line(*plot.median_x, top, *plot.median_x, bottom, palette.text);
-        if (plot.p95_x) line(*plot.p95_x, top, *plot.p95_x, bottom, palette.text, PS_DOT);
-        if (plot.peak) write(2, top, std::to_wstring(plot.peak), palette.muted);
-        else {
+        if (plot_.median_x) line(*plot_.median_x, top, *plot_.median_x, bottom, palette.text);
+        if (plot_.p95_x) line(*plot_.p95_x, top, *plot_.p95_x, bottom, palette.text, PS_DOT);
+        if (plot_.peak) write(2, top, std::to_wstring(plot_.peak), palette.muted);
+        // Starts outside the view (and the axis' faster/slower overflow): counted at its edges.
+        if (plot_.before) write(2, bottom - text_height - 1, L"\x2039 " + std::to_wstring(plot_.before), palette.text);
+        if (plot_.after) {
+            const auto text = std::to_wstring(plot_.after) + L" \x203a";
+            write(right_ - extent(text).cx - 2, bottom - text_height - 1, text, palette.text);
+        }
+        if (samples_.empty()) {
             const std::wstring empty = what == What::seeks ? L"No seeks yet this session" : L"No starts yet this session";
             const auto size = extent(empty);
             write((client.right - size.cx) / 2, top + (bottom - top - size.cy) / 2, empty, palette.muted);
+        }
+        if (GetFocus() == window) {
+            RECT focus{left_, top, right_, bottom + 1};
+            DrawFocusRect(canvas, &focus);
         }
         finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
     }
@@ -634,6 +712,14 @@ private:
         EndPaint(window, &ps);
     }
 
+    std::optional<doujin::charts::View> view_;  // set by zooming or panning
+    bool full_ = false;                         // double-click: the full axis instead of the fitted view
+    bool dragging_ = false, moved_ = false;
+    int drag_x_ = 0;
+    doujin::charts::View drag_view_{100, 1e8};
+    std::vector<doujin::stats::Timed> samples_;
+    Sorted sorted_;
+    doujin::charts::ViewPlot plot_;
     int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
     std::vector<Row> rows_;
     HWND tip_ = nullptr;
@@ -853,6 +939,7 @@ private:
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
         chart_.slice.format = format > 0 ? std::optional<Format>(static_cast<Format>(format - 1)) : std::nullopt;
         chart_.slice.recent_only = pick(id_stats_window) == 1;
+        chart_.reset_view();  // a new slice: fit its data
         InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
         chart_.describe();
     }
