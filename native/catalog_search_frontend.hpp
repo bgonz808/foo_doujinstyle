@@ -4,6 +4,7 @@
 // already belong to Publisher; this code replaces Python's *post-commit*
 // event adaptation / reference publication / progress framing without adding
 // network requests inside a SQLite writer callback.
+#include "search_pages.hpp"
 #include "third_party/json.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -300,7 +301,7 @@ template<class Submit, class Emit, class ReadListing, class Artwork, class Write
 Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_listing,
            Artwork schedule_artwork, WriteArtwork write_archive_art) {
     if (options.db.empty() || options.output.empty() || options.query.empty() ||
-        options.query.size() > 512 || options.pages < 1 || options.pages > 3 ||
+        options.query.size() > 512 || !discovery::valid_page_count(options.pages) ||
         options.workers < 1 || options.workers > 3)
         throw std::runtime_error("Invalid native foreground search configuration");
     std::map<std::int64_t, Json> found;

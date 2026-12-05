@@ -2413,7 +2413,8 @@ private:
         fill_suggestions();
         control(L"STATIC", L"Result &pages", 0, id_pages_label, 260, 37, 58, 12, 0, right);
         control(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, id_pages, 320, 32, 63, 66, 0, right);
-        for (auto* option : {L"1 · 20 max", L"2 · 40 max", L"3 · 60 max"}) {
+        // Every page by default, or a cap (owner decisions 2026-12-05; labels PROPOSAL).
+        for (auto* option : {L"All", L"1 · 20 max", L"5 · 100 max", L"20 · 400 max"}) {
             SendDlgItemMessageW(window_, id_pages, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option));
         }
         SendDlgItemMessageW(window_, id_pages, CB_SETCURSEL, 0, 0);
@@ -3771,7 +3772,7 @@ private:
         auto arguments = L" --output " + quote_command_arg(output.wstring()) +
             L" --art-cache " + quote_command_arg(art_folder_.wstring()) + L" --result-rows";
         if (chart) arguments += source_ == SearchSource::month ? L" --popular month" : L" --popular all";
-        else arguments += L" " + quote_command_arg(L"--query=" + query) + L" --pages " + std::to_wstring(pages + 1);
+        else arguments += L" " + quote_command_arg(L"--query=" + query) + L" --pages " + std::wstring(std::array{L"all", L"1", L"5", L"20"}[std::clamp<std::size_t>(static_cast<std::size_t>(pages), 0, 3)]);
         if (IsDlgButtonChecked(window_, id_refresh) == BST_CHECKED) arguments += L" --refresh";
         launch_worker(cache, arguments, false);
         search_running_ = true;

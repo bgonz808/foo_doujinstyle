@@ -936,10 +936,13 @@ public:
             if (operation == "site_search")
                 return doujin::discovery::search_page(db.get(), request.at("url").get<std::string>(), now,
                                                        request.value("refresh", false), fetch);
+            const auto browse = [&](const std::string& url, const std::string& referrer, const std::string& policy) {
+                return site_page(request, url, referrer, policy);
+            };
             if (operation == "site_search_job_page")
-                return doujin::discovery::search_job_page(db.get(), now, request, fetch);
+                return doujin::discovery::search_job_page(db.get(), now, request, browse);
             if (operation == "site_search_job")
-                return doujin::discovery::search_job(db.get(), now, request, fetch,
+                return doujin::discovery::search_job(db.get(), now, request, browse,
                     request.value("stream_events", false) ? on_event : std::function<void(const Json&)>{});
             return doujin::discovery::chart_page(db.get(), now, request.value("persist", true), fetch);
         }
@@ -997,6 +1000,24 @@ private:
                 if (entry.at(1) == true) references.push_back(Json::array({id, entry.at(0)}));
         }
         return {{"messages", std::move(log)}, {"references", std::move(references)}, {"requests", std::move(calls)}};
+    }
+
+    // A search page fetched as someone browsing would: with its referrer, under the referring
+    // page's policy (owner decisions 2026-12-05). Returns the body and this page's own policy.
+    std::pair<std::string, std::string> site_page(const Json& request, const std::string& url,
+                                                  [[maybe_unused]] const std::string& referrer,
+                                                  [[maybe_unused]] const std::string& policy) {
+        if (request.contains("fixture_pages") || request.contains("html")) return {site_body(request, url), {}};
+#ifdef _WIN32
+        if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
+        auto document = site_http_->catalog_document(url, doujin::catalog_html_limit, doujin::discovery::site_url,
+                                                     referrer, policy);
+        if (document.status != 200)
+            throw std::runtime_error("DoujinStyle catalog returned HTTP " + std::to_string(document.status));
+        return {std::move(document.body), std::move(document.policy)};
+#else
+        throw std::runtime_error("Native DoujinStyle HTTPS is available on Windows");
+#endif
     }
 
     std::string site_body(const Json& request, [[maybe_unused]] const std::string& url) {
@@ -1557,8 +1578,14 @@ int native_foreground(const std::vector<std::string>& args) {
             else if (name == "--art-cache") options.artwork = value;
             else if (name == "--host-zlib") options.host_zlib = value;
             else if (name == "--pages") {
+                // Every page ("all", owner decisions 2026-12-05) or a cap the window offers.
+                if (value == "all") {
+                    options.pages = static_cast<int>(doujin::discovery::search_page_limit);
+                    continue;
+                }
                 const auto parse = std::from_chars(value.data(), value.data() + value.size(), options.pages);
-                if (parse.ec != std::errc{} || parse.ptr != value.data() + value.size())
+                if (parse.ec != std::errc{} || parse.ptr != value.data() + value.size() ||
+                    !doujin::discovery::valid_page_count(options.pages))
                     throw std::runtime_error("Invalid native page count");
             } else throw std::runtime_error("Unsupported native search argument");
         }

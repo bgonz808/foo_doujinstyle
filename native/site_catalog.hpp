@@ -1,13 +1,13 @@
 #pragma once
 
 #include "catalog_ingest.hpp"
+#include "search_pages.hpp"
 #include "site_offers.hpp"
 #include "catalog_ui_date.hpp"
 
 namespace doujin::discovery {
 inline constexpr sqlite3_int64 listing_ttl = 600;
 inline constexpr std::size_t listing_limit = 20;
-inline constexpr std::size_t search_page_limit = 3;
 
 struct Snapshot {
     Json page;
@@ -36,6 +36,9 @@ Json search_page(sqlite3* db, const std::string& url, sqlite3_int64 now, bool re
     return {{"snapshot", std::move(page)}, {"cache_hit", false}};
 }
 
+// `fetch(url, referrer, policy)` returns the page body and its own referrer policy (for the next
+// page). Page 1 is referred by the site's home page, as a search typed there; the caller passes
+// each later page the one before it, as someone clicking "next" (owner decisions 2026-12-05).
 template<typename Fetch>
 Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch) {
     const auto& number = request.at("page");
@@ -55,7 +58,14 @@ Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch 
     const auto& query = request.at("query").get_ref<const std::string&>();
     const auto url = std::string(origin) + "/?p=search&source=1&type=" + kind +
         "&result=" + percent_encode(query, {}, true) + "&page=" + std::to_string(page - 1);
-    Json response = search_page(db, url, now, request.value("refresh", false), fetch);
+    const auto referrer = request.value("referrer", std::string(origin) + "/");
+    const auto referrer_policy = request.value("policy", std::string{});
+    std::string policy;
+    Json response = search_page(db, url, now, request.value("refresh", false), [&](const std::string& target) {
+        auto [body, page_policy] = fetch(target, referrer, referrer_policy);
+        policy = std::move(page_policy);
+        return std::move(body);
+    });
     auto result = std::move(response.at("snapshot"));
     auto releases = Json::array();
     std::size_t examined = 0;
@@ -68,6 +78,8 @@ Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch 
     }
     result["releases"] = std::move(releases);
     result["cache_hit"] = response.at("cache_hit");
+    result["url"] = url;          // the next page's referrer
+    result["policy"] = policy;    // and its policy (empty from cache: the default applies)
     const auto& total = result.at("total_results");
     result["more"] = result.at("rows_on_page").get<std::size_t>() != 0 &&
         (total.is_null() || total > page * listing_limit);
@@ -97,11 +109,13 @@ Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch
     std::set<std::int64_t> seen;
     auto steps = Json::array();
     std::string late_error;
+    std::string referrer = std::string(origin) + "/", policy;
     for (int page = 1; page <= pages; ++page) {
         auto ids = Json::array();
         for (const auto id : seen) ids.push_back(id);
         auto page_request = Json{{"query", query}, {"kind", kind}, {"page", page},
-                                  {"seen", std::move(ids)}, {"refresh", request.value("refresh", false)}};
+                                  {"seen", std::move(ids)}, {"refresh", request.value("refresh", false)},
+                                  {"referrer", referrer}, {"policy", policy}};
         Json batch;
         try {
             batch = search_job_page(db, now, page_request, fetch);
@@ -112,6 +126,8 @@ Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch
         }
         for (const auto& row : batch.at("releases")) seen.insert(row.at("id").get<std::int64_t>());
         const bool more = batch.at("more").get<bool>();
+        referrer = batch.at("url").get<std::string>();
+        policy = batch.at("policy").get<std::string>();
         // The page transaction has already committed. All UI projection
         // needed during the callback is part of the event, so the Python
         // callback never has to re-enter the busy native IPC channel.
