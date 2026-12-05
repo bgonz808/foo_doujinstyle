@@ -568,7 +568,7 @@ private:
 
     void autosize() {
         const auto list = GetDlgItem(window_, list_id);
-        for (int column = 0; column < 9; ++column) ListView_SetColumnWidth(list, column, LVSCW_AUTOSIZE_USEHEADER);
+        for (int column = 0; column < 10; ++column) ListView_SetColumnWidth(list, column, LVSCW_AUTOSIZE_USEHEADER);
     }
 
     // Right-click (or the menu key): the same actions as the buttons and keys.
@@ -607,12 +607,13 @@ private:
         };
         const auto list = add(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS, list_id, WS_EX_CLIENTEDGE);
         ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-        constexpr std::array<const wchar_t*, 9> columns{L"Time", L"Category", L"Host", L"Archive", L"Format",
-                                                        L"Kind", L"Release \x203a track", L"Requests", L"Bytes"};
+        constexpr std::array<const wchar_t*, 10> columns{L"Time", L"Category", L"Host", L"Archive", L"Format",
+                                                        L"Kind", L"Release \x203a track", L"Requests", L"Bytes",
+                                                        L"Stages"};
         for (int column = 0; column < static_cast<int>(columns.size()); ++column) {
             LVCOLUMNW spec{};
             spec.mask = LVCF_TEXT | LVCF_FMT;
-            spec.fmt = column >= 7 || column == 0 ? LVCFMT_RIGHT : LVCFMT_LEFT;
+            spec.fmt = column == 0 || column == 7 || column == 8 ? LVCFMT_RIGHT : LVCFMT_LEFT;  // numbers right
             spec.pszText = const_cast<wchar_t*>(columns[static_cast<std::size_t>(column)]);
             ListView_InsertColumn(list, column, &spec);
         }
@@ -663,10 +664,17 @@ private:
             const auto& row = rows_[static_cast<std::size_t>(index)];
             const auto& about = shown_[static_cast<std::size_t>(index)];
             const std::wstring what = wide(about.album.empty() ? about.title : about.album + " \xe2\x80\xba " + about.title);
-            const std::array<std::wstring, 9> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
+            // The start's waterfall in words: each stage that ran, with its own time.
+            std::wstring stages;
+            for (std::size_t at = 0; at < row.stages.size(); ++at)
+                if (row.stages[at])
+                    stages += (stages.empty() ? L"" : L"  \x00b7  ") + wide(doujin::stats::stage_names[at]) + L" " +
+                              wide(doujin::trace_duration(static_cast<double>(row.stages[at]) / 1e6));
+            const std::array<std::wstring, 10> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
                 name(doujin::stats::category_names(row.kind), row.prior), name(doujin::stats::host_names, row.host),
                 name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
-                name(doujin::stats::kind_names, row.kind), what, std::to_wstring(row.requests), std::to_wstring(row.bytes)};
+                name(doujin::stats::kind_names, row.kind), what, std::to_wstring(row.requests), std::to_wstring(row.bytes),
+                stages};
             LVITEMW item{};
             item.mask = LVIF_TEXT;
             item.iItem = index;
@@ -792,7 +800,7 @@ private:
 // contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
-    enum class What { first_audio, file_starts, cue_starts, seeks, next_chunk, requests };
+    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
     bool dark = false;
@@ -819,7 +827,7 @@ public:
     doujin::stats::StartLog& log() const { return reads() ? doujin::read_log : doujin::start_log; }
     doujin::stats::Kind kind() const {
         using doujin::stats::Kind;
-        return what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
+        return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
              : what == What::requests ? Kind::request : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
@@ -835,7 +843,7 @@ public:
             filter.kind = kind;
             return log().binned(filter);
         };
-        if (reads()) return one(kind());
+        if (reads() || what == What::stages) return one(kind());
         if (what == What::seeks) return one(Kind::seek);
         if (what == What::file_starts) return one(Kind::file_start);
         if (what == What::cue_starts) return one(Kind::cue_track);
@@ -1053,6 +1061,19 @@ private:
         };
         std::vector<Detail> rows;
         if (reads()) rows = one(this->kind());
+        else if (what == What::stages) {
+            const auto low = wanted.low_us, high = wanted.high_us;
+            const auto stage = wanted.prior;
+            wanted = Pick{};
+            for (const auto kind : {Kind::file_start, Kind::cue_track})
+                for (auto& row : one(kind)) {
+                    bool in = false;
+                    for (std::size_t at = 0; at < row.stages.size(); ++at)
+                        if ((!stage || static_cast<std::size_t>(*stage) == at) && row.stages[at] &&
+                            row.stages[at] >= low && row.stages[at] < high) in = true;
+                    if (in) rows.push_back(std::move(row));
+                }
+        }
         else if (what == What::seeks) rows = one(Kind::seek);
         else if (what == What::file_starts) rows = one(Kind::file_start);
         else if (what == What::cue_starts) rows = one(Kind::cue_track);
@@ -1275,6 +1296,8 @@ private:
         for (std::size_t prior = 0; prior < doujin::stats::category_count(kind()); ++prior) {
             const auto& values = series_[prior];
             auto label = category_names[prior] + L" " + std::to_wstring(values.total());
+            if (what == What::stages && binned_.skipped[prior])
+                label += L" \x00b7 skipped " + std::to_wstring(binned_.skipped[prior]);
             if (values.total()) label += L" \x00b7 " + time(*values.quantile(0.5));
             const int swatch = std::max(text_height - 4, 6);
             const int width = swatch + 4 + extent(label).cx;
@@ -1710,7 +1733,7 @@ private:
             SendMessageW(child, CB_SETCURSEL, 0, 0);
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
-                                         L"Seeks", L"Next chunk", L"Requests"});
+                                         L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -1729,7 +1752,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 5));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 6));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;

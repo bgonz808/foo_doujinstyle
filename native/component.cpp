@@ -173,10 +173,49 @@ bool is_release_site(std::string_view url) {
     return host == "doujinstyle.com" || host == "www.doujinstyle.com";
 }
 
+// The stages of one start, from playback intent to first audio (owner decisions 2026-12-05): each
+// stage's own time - stages nested in it excluded - in stage_names order (start_stats.hpp). Active
+// on the playback thread while a start is pending.
+struct StageTrace {
+    std::array<std::uint64_t, doujin::stats::priors> own{};  // microseconds
+    std::vector<std::chrono::steady_clock::duration> nested;   // children's time, per open stage
+};
+thread_local StageTrace* g_stage_trace = nullptr;
+
+// Which stage a named operation is (none: not a start stage).
+std::optional<std::size_t> stage_index(std::string_view stage) {
+    if (stage == "MediaFire share-page resolution" || stage == "MEGA public-file resolution") return 0;
+    if (stage == "archive directory") return 1;
+    if (stage == "ZIP member open" || stage == "direct audio open") return 2;
+    if (stage == "audio decoder open") return 3;
+    if (stage == "decoder initialization") return 4;
+    if (stage == "CUE track start") return 5;
+    if (stage == "audio decode") return 6;
+    return std::nullopt;
+}
+
 // Report only the failing operation. Transport/decoder exception text may contain
 // signed URLs, so never copy arbitrary nested exceptions into the console.
 template<class Fn>
 auto playback_stage(const char* stage, Fn&& fn) {
+    // A start stage: its own time goes to the trace, its whole time to the stage around it.
+    struct Timing {
+        StageTrace* trace;
+        std::optional<std::size_t> index;
+        std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        explicit Timing(const char* name) : trace(g_stage_trace), index(stage_index(name)) {
+            if (trace && index) trace->nested.push_back({});
+        }
+        ~Timing() {
+            if (!trace || !index || trace->nested.empty()) return;
+            const auto whole = std::chrono::steady_clock::now() - began;
+            const auto children = trace->nested.back();
+            trace->nested.pop_back();
+            const auto own = std::chrono::duration_cast<std::chrono::microseconds>(whole - children).count();
+            trace->own[*index] += static_cast<std::uint64_t>(std::max<std::int64_t>(own, 1));
+            if (!trace->nested.empty()) trace->nested.back() += whole;
+        }
+    } timing(stage);
     try { return fn(); }
     catch (const exception_aborted&) { throw; }
     catch (...) {
@@ -184,6 +223,17 @@ auto playback_stage(const char* stage, Fn&& fn) {
         throw;
     }
 }
+
+// The trace a pending start fills on this thread, for the scope of one call into the decoder.
+class StageScope {
+public:
+    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)) {}
+    ~StageScope() { g_stage_trace = previous_; }
+    StageScope(const StageScope&) = delete;
+    StageScope& operator=(const StageScope&) = delete;
+private:
+    StageTrace* previous_;
+};
 
 using doujin::lower_ascii;
 
@@ -754,8 +804,9 @@ public:
         stats_host_(host_of(url)) {
         if (opening && opening->second) {
             const auto [offset, length] = *opening;
-            auto [head, bytes] = fetch("bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1),
-                                       abort, length);
+            auto [head, bytes] = playback_stage("archive directory", [&] {
+                return fetch("bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1), abort, length);
+            });
             if (head.first != offset || head.last != offset + length - 1)
                 throw exception_io_data("Archive host returned a mismatched member range");
             if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
@@ -763,7 +814,9 @@ public:
             spans_.insert(head.first, std::move(bytes), doujin::SpanCache::Retention::start);
             return;
         }
-        auto [head, bytes] = fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
+        auto [head, bytes] = playback_stage("archive directory", [&] {
+            return fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
+        });
         if (head.last != size_ - 1 || head.first != size_ - std::min<std::uint64_t>(size_, zip_tail_bytes))
             throw exception_io_data("Archive host returned a mismatched suffix range");
         if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
@@ -2717,6 +2770,8 @@ public:
         finish_unfinished_seek();
         finish_unfinished(doujin::stats::Outcome::cancelled);
         start_failed_ = false;
+        stage_trace_ = {};
+        const StageScope tracing(&stage_trace_);
         try {
             initialize_decoder(flags, abort);
         } catch (const exception_aborted&) {
@@ -2912,6 +2967,7 @@ public:
     }
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
+        const StageScope tracing(start_pending_ ? &stage_trace_ : nullptr);
         try {
             return run_decoder(chunk, abort);
         } catch (const exception_aborted&) {
@@ -3293,10 +3349,21 @@ private:
                         : mega_share(descriptor_.url)      ? doujin::stats::Host::mega
                                                            : doujin::stats::Host::direct;
         const auto codec = descriptor_.technical_text.find("CODEC");
-        doujin::start_log.record({us, prior, host, storage_,
-                                  doujin::stats::format_of(codec == descriptor_.technical_text.end()
-                                                               ? std::string_view{} : std::string_view(codec->second)),
-                                  kind, outcome, track, requests, bytes});
+        doujin::stats::Start start{us, prior, host, storage_,
+                                   doujin::stats::format_of(codec == descriptor_.technical_text.end()
+                                                                ? std::string_view{} : std::string_view(codec->second)),
+                                   kind, outcome, track, requests, bytes};
+        // A file or CUE start's stages (owner decisions 2026-12-05); Other is the rest of its time.
+        if (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) {
+            constexpr std::uint64_t most = UINT32_MAX - 1;
+            std::uint64_t accounted = 0;
+            for (std::size_t stage = 0; stage + 1 < doujin::stats::priors; ++stage) {
+                start.stages[stage] = static_cast<std::uint32_t>(std::min(stage_trace_.own[stage], most));
+                accounted += stage_trace_.own[stage];
+            }
+            start.stages[doujin::stats::priors - 1] = static_cast<std::uint32_t>(std::min(us > accounted ? us - accounted : 0, most));
+        }
+        doujin::start_log.record(start);
     }
 
     // A playback open that ended before its first audio: cancelled or failed, at its elapsed time.
@@ -3327,6 +3394,7 @@ private:
     // For the start log (start_stats.hpp): what was known before this start.
     bool session_reused_ = false, start_known_ = false;
     bool start_pending_ = false, start_failed_ = false;  // a playback open not yet at its first audio
+    StageTrace stage_trace_;  // the pending start's stages
     unsigned ranges_at_open_ = 0;
     std::uint64_t bytes_at_open_ = 0;
     doujin::stats::Storage storage_ = doujin::stats::Storage::plain;

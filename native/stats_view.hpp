@@ -231,7 +231,9 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
             plot.boxes[prior] = box_of(binned.completed[prior]);
             ++categories;
         }
-    const auto all = all_priors(binned.completed);
+    // All shown: the categories pooled - or, for stages, the starts' own times (the stages add up to
+    // time to first audio; owner decisions 2026-12-05).
+    const auto all = binned.overall ? *binned.overall : all_priors(binned.completed);
     if (all.total()) {
         if (categories > 1) plot.boxes[stats::priors] = box_of(all);  // one category: its row says it all
         plot.median_x = pixel(*all.quantile(0.5));
