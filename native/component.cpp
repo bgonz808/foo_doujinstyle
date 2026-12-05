@@ -25,6 +25,7 @@
 #include "art_sources.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
+#include "playback_headroom.hpp"
 #include "zip_member_cache.hpp"
 #include "decoder_io_budget.hpp"
 #include "content_kind.hpp"
@@ -172,6 +173,60 @@ bool is_release_site(std::string_view url) {
     const auto host = hostname(url);
     return host == "doujinstyle.com" || host == "www.doujinstyle.com";
 }
+
+// What is playing, sampled on the main thread every 100 ms while a DoujinStyle decoder plays, for
+// buffer headroom (owner decisions 2026-12-05, #160): position heard, the playing track's length and
+// its path (to tell whether a decoder is on it or already on the next track).
+class PlayingSampler {
+public:
+    static PlayingSampler& get() {
+        static PlayingSampler sampler;
+        return sampler;
+    }
+    void decoder_started() {
+        if (active_.fetch_add(1) == 0) fb2k::inMainThread([this] {
+            if (!running_) {
+                running_ = true;
+                sample();
+            }
+        });
+    }
+    void decoder_stopped() { active_.fetch_sub(1); }
+    std::optional<doujin::Playing> playing(const std::string& path) const {
+        std::lock_guard lock(mutex_);
+        if (!valid_) return std::nullopt;
+        return doujin::Playing{path == path_, position_, length_};
+    }
+
+private:
+    void sample() {  // main thread
+        if (active_.load() <= 0) {
+            std::lock_guard lock(mutex_);
+            valid_ = running_ = false;
+            return;
+        }
+        const auto control = playback_control::get();
+        metadb_handle_ptr now;
+        const bool playing = control->get_now_playing(now) && now.is_valid();
+        {
+            std::lock_guard lock(mutex_);
+            valid_ = playing && !control->is_paused();
+            if (playing) {
+                path_ = now->get_path();
+                position_ = control->playback_get_position();
+                length_ = now->get_length();
+            }
+        }
+        fb2k::callLater(0.1, [this] { sample(); });
+    }
+
+    std::atomic<int> active_{0};
+    bool running_ = false;  // main thread only
+    mutable std::mutex mutex_;
+    std::string path_;
+    double position_ = 0, length_ = 0;
+    bool valid_ = false;
+};
 
 // The stages of one start, from playback intent to first audio (owner decisions 2026-12-05): each
 // stage's own time - stages nested in it excluded - in stage_names order (start_stats.hpp). Active
@@ -363,6 +418,7 @@ thread_local bool g_range_transient = false;
 // The most a playback read had to do (next-chunk statistics, #160): 0 served from cache, 1 joined
 // a read in flight, 2 new request, 3 new connection, 4 retried. And the attempt fetch() is on.
 thread_local int g_read_effort = 0;
+thread_local int g_decode_effort = 0;  // the most any read of the current decode call had to do
 thread_local unsigned g_fetch_attempt = 1;
 
 // One sample in the read log: a next chunk or a request, on this archive's host, storage and format.
@@ -905,6 +961,7 @@ public:
             bool steady;
             int exceptions = std::uncaught_exceptions();
             ~ChunkSample() {
+                g_decode_effort = std::max(g_decode_effort, g_read_effort);
                 if (steady && g_read_effort > 0) owner.record(doujin::stats::Kind::chunk, g_read_effort - 1, asked,
                                                               std::uncaught_exceptions() > exceptions, 0);
             }
@@ -2759,6 +2816,7 @@ public:
     TrackInput(TrackInput&&) = delete;
     TrackInput& operator=(TrackInput&&) = delete;
     ~TrackInput() {
+        if (sampling_) PlayingSampler::get().decoder_stopped();
         try {
             finish_unfinished_seek();
             finish_unfinished(start_failed_ ? doujin::stats::Outcome::failed : doujin::stats::Outcome::cancelled);
@@ -2792,6 +2850,11 @@ public:
         seek_learning_.reset();
         track_kbps_.reset();
         session_reused_ = start_known_ = false;
+        decoded_seconds_ = 0;
+        if (playback_ && !sampling_) {
+            sampling_ = true;
+            PlayingSampler::get().decoder_started();
+        }
         ranges_at_open_ = 0;
         bytes_at_open_ = 0;
         storage_ = doujin::stats::Storage::plain;
@@ -2968,8 +3031,16 @@ public:
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
         const StageScope tracing(start_pending_ ? &stage_trace_ : nullptr);
+        // Steady playback: a decode that waited on the network is a buffer headroom sample.
+        const bool steady = playback_ && !start_pending_;
+        const auto decoded_before = decoded_seconds_;
+        g_decode_effort = 0;
+        const auto began = std::chrono::steady_clock::now();
         try {
-            return run_decoder(chunk, abort);
+            const bool more = run_decoder(chunk, abort);
+            if (more) decoded_seconds_ += chunk.get_duration();
+            if (steady && g_decode_effort > 0) record_headroom(decoded_before, std::chrono::steady_clock::now() - began);
+            return more;
         } catch (const exception_aborted&) {
             throw;
         } catch (...) {
@@ -3085,6 +3156,7 @@ public:
         return result;
     }
     void decode_seek(double seconds, abort_callback& abort) {
+        decoded_seconds_ = seconds;
         if (budgeted_source_.is_valid() && budgeted_source_->can_seek()) budgeted_source_->permit_playback_reads();
         finish_unfinished_seek();
         seek_trace_.reset();
@@ -3395,6 +3467,21 @@ private:
     bool session_reused_ = false, start_known_ = false;
     bool start_pending_ = false, start_failed_ = false;  // a playback open not yet at its first audio
     StageTrace stage_trace_;  // the pending start's stages
+    double decoded_seconds_ = 0;  // track position of the audio decoded so far
+    bool sampling_ = false;       // holds the playing sampler while this decoder plays
+
+    // Decoded audio ahead of the listener when this decode began, and whether the wait outlasted it.
+    void record_headroom(double decoded_before, std::chrono::steady_clock::duration waited) const {
+        const auto headroom = doujin::headroom_seconds(decoded_before, PlayingSampler::get().playing(descriptor_path_));
+        if (!headroom) return;
+        const auto codec = descriptor_.technical_text.find("CODEC");
+        record_read(doujin::stats::Kind::headroom, g_decode_effort - 1,
+                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(*headroom)),
+                    host_of(descriptor_.url), storage_,
+                    doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}
+                                                                                      : std::string_view(codec->second)),
+                    doujin::underrun(std::chrono::duration<double>(waited).count(), *headroom), 0);
+    }
     unsigned ranges_at_open_ = 0;
     std::uint64_t bytes_at_open_ = 0;
     doujin::stats::Storage storage_ = doujin::stats::Storage::plain;

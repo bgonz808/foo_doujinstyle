@@ -800,7 +800,7 @@ private:
 // contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
-    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests };
+    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
     bool dark = false;
@@ -823,16 +823,17 @@ public:
     }
 
     // Next chunks and requests live in the read log (#160); starts and seeks in the start log.
-    bool reads() const { return what == What::next_chunk || what == What::requests; }
+    bool reads() const { return what == What::next_chunk || what == What::requests || what == What::headroom; }
     doujin::stats::StartLog& log() const { return reads() ? doujin::read_log : doujin::start_log; }
     doujin::stats::Kind kind() const {
         using doujin::stats::Kind;
         return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
-             : what == What::requests ? Kind::request : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
+             : what == What::requests ? Kind::request : what == What::headroom ? Kind::headroom
+             : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
         return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
-             : what == What::requests ? L" requests" : L" starts";
+             : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes" : L" starts";
     }
     static std::uint64_t generation() { return doujin::start_log.generation() + doujin::read_log.generation(); }
 
@@ -953,8 +954,10 @@ private:
             const auto& counts = hover_end_ == 1 ? plot_.cancelled : plot_.failed;
             std::uint64_t total = 0;
             for (const auto count : counts) total += count;
-            std::wstring text = std::wstring(hover_end_ == 1 ? L"Cancelled before first audio: "
-                                                             : L"Failed before first audio: ") +
+            std::wstring text = std::wstring(what == What::headroom ? L"Underruns (the wait outlasted the headroom): "
+                                             : reads() ? L"Failed: "
+                                             : hover_end_ == 1 ? L"Cancelled before first audio: "
+                                                               : L"Failed before first audio: ") +
                                 std::to_wstring(total);
             for (std::size_t prior = 0; prior < counts.size(); ++prior)
                 if (counts[prior]) text += L"\n" + names()[prior] + L" " + std::to_wstring(counts[prior]);
@@ -1043,7 +1046,8 @@ private:
         std::wstring title;
         if (selected_end_ > 0) {
             wanted.outcome = selected_end_ == 1 ? Outcome::cancelled : Outcome::failed;
-            title = reads() ? std::wstring(L"Failed") + noun()
+            title = what == What::headroom ? std::wstring(L"Underruns")
+                  : reads() ? std::wstring(L"Failed") + noun()
                   : selected_end_ == 1 ? L"Cancelled before first audio" : L"Failed before first audio";
         } else if (selected_bar_ >= 0 && selected_bar_ < static_cast<int>(plot_.bars.size())) {
             const auto& bar = plot_.bars[static_cast<std::size_t>(selected_bar_)];
@@ -1733,7 +1737,8 @@ private:
             SendMessageW(child, CB_SETCURSEL, 0, 0);
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
-                                         L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests"});
+                                         L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
+                                         L"Buffer headroom"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -1752,7 +1757,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 6));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 7));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
