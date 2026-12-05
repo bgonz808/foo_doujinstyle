@@ -44,7 +44,10 @@ int main() {
     // Row 4: the results header carries what acts on results: Ready to drag, Open release, the views.
     assert(q[results_label].top == q[sort].bottom + 3 + 2);
     assert(q[art_view].right == w - 6 && q[list_view].right + 4 == q[art_view].left);
-    assert(q[release].right + 8 == q[list_view].left && q[ready_filter].right + 8 == q[release].left);
+    assert(q[release].right + 8 == q[list_view].left);
+    // Play now and Add to current playlist sit with Open release (owner decision 2026-12-04).
+    assert(q[add_to_playlist].right + 4 == q[release].left && q[play_now].right + 4 == q[add_to_playlist].left);
+    assert(q[ready_filter].right + 8 == q[play_now].left && q[results_label].right <= q[ready_filter].left);
     assert(q[results].top == q[list_view].bottom + 3 && q[results].left == 6 && q[results].right == w - 6);
     // Activity: its header with Stop, then the log down to the margin. The header is the panel's
     // toggle (owner decision 2026-12-04: hidden by default, collapsible, with an activity light in
@@ -55,14 +58,14 @@ int main() {
     assert(q[log].bottom - q[log].top == 50);
     no_overlaps(q, {back, forward, search_view, month, all_time, index, query_label, query, pages_label, pages, go,
                     sort_label, sort, tag_filter, tag_clear, format_filter, format_clear, refresh, results_label,
-                    ready_filter, release, list_view, art_view, results, activity_label, stop, log});
+                    ready_filter, play_now, add_to_playlist, release, list_view, art_view, results, activity_label, stop, log});
 
     // Charts (This Month / All Time) need no query row: everything below moves up one row.
     const auto c = place(w, h, {Mode::charts, true, 50});
     assert(c[sort].top == q[query].top && c[results].top == q[results].top - 17);
     assert(c[results].bottom == q[results].bottom);
     no_overlaps(c, {back, forward, search_view, month, all_time, index, sort_label, sort, tag_filter, tag_clear,
-                    format_filter, format_clear, refresh, results_label, ready_filter, release, list_view, art_view,
+                    format_filter, format_clear, refresh, results_label, ready_filter, play_now, add_to_playlist, release, list_view, art_view,
                     results, activity_label, stop, log});
 
     // Index status: the idle backfill row in the query row, its layers in the filter row, coverage
@@ -93,6 +96,6 @@ int main() {
     const auto small = place(400, 314, {Mode::search, true, 50});
     no_overlaps(small, {back, forward, search_view, month, all_time, index, query_label, query, pages_label, pages,
                         go, sort_label, sort, tag_filter, tag_clear, format_filter, format_clear, refresh,
-                        results_label, ready_filter, release, list_view, art_view, results, activity_label, stop, log});
+                        results_label, ready_filter, play_now, add_to_playlist, release, list_view, art_view, results, activity_label, stop, log});
     assert(small[results].bottom > small[results].top);
 }
