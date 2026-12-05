@@ -341,6 +341,13 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
             header += std::string("  •  ") + (batch.at("cache_hit") == true ? "cached" : "saved") +
                 " by native catalog";
             emit(header);
+            // Progress for the window's results header (owner decisions 2026-12-05): the page, a tab,
+            // the pages expected from the match count within the cap (0 when the site gave none).
+            std::size_t expected = 0;
+            if (!total.is_null())
+                expected = std::min<std::size_t>(static_cast<std::size_t>(options.pages),
+                                                 (total.template get<std::size_t>() + 19) / 20);
+            emit("\x16" + std::to_string(streamed.size() + 1) + "\t" + std::to_string(expected));
             if (streamed.empty() && !options.artwork.empty())
                 schedule_artwork(0, text(batch, "site_icon"));
             for (const auto& observed : batch.at("releases")) {

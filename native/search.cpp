@@ -2962,6 +2962,7 @@ private:
         if (line == "\x17") { apply_site_icon(); return; }
         if (line.starts_with('\x1a')) { CatalogLookupQueue::get().signal(std::string(line.substr(1)), 3); return; }
         if (line.starts_with('\x1c')) { accept_track(line.substr(1)); return; }
+        if (line.starts_with('\x16')) { accept_page_progress(line.substr(1)); return; }
         if (line.starts_with('\x19')) { accept_track(line.substr(1), true); return; }
         if (!line.starts_with('\x1e')) {
             append(wide(line));
@@ -3009,6 +3010,19 @@ private:
         return true;
     }
 
+    // "page, tab, pages expected" from the search front end while a search fetches its pages.
+    void accept_page_progress(std::string_view text) {
+        const auto tab = text.find('\t');
+        if (tab == text.npos) return;
+        std::size_t page = 0, pages = 0;
+        const auto first = std::from_chars(text.data(), text.data() + tab, page);
+        const auto second = std::from_chars(text.data() + tab + 1, text.data() + text.size(), pages);
+        if (first.ec != std::errc{} || second.ec != std::errc{}) return;
+        search_page_ = page;
+        search_pages_ = pages;
+        update_results_label();
+    }
+
     void update_results_label() {
         std::wstring label = source_ == SearchSource::month ? L"This Month" :
                              source_ == SearchSource::all_time ? L"All Time" : L"Results";
@@ -3017,6 +3031,10 @@ private:
             if (visible_.size() != rows_.size() || pending_results_) label += L"/" + std::to_wstring(rows_.size());
             label += L")";
             if (pending_results_) label += L"  ·  " + std::to_wstring(pending_results_) + L" checking";
+            // While a search is still fetching pages (owner decisions 2026-12-05: every page).
+            if (search_running_ && search_page_ && (!search_pages_ || search_page_ < search_pages_))
+                label += L"  ·  page " + std::to_wstring(search_page_) +
+                         (search_pages_ ? L" of " + std::to_wstring(search_pages_) : std::wstring{});
         }
         SetDlgItemTextW(window_, id_results_label, label.c_str());
     }
@@ -3552,6 +3570,7 @@ private:
         rows_.clear();
         visible_.clear();
         pending_results_ = 0;
+        search_page_ = search_pages_ = 0;
         projection_dirty_ = false;
         facets_dirty_ = true;
         next_chart_ids_.clear();
@@ -3944,6 +3963,7 @@ private:
     void finish() {
         const bool was_idle = idle_running_;
         idle_running_ = false;
+        search_page_ = search_pages_ = 0;
         if (std::exchange(search_running_, false)) {
             next_chart_ids_.clear();
             projection_dirty_ = true;
@@ -4230,6 +4250,7 @@ private:
     std::vector<std::wstring> next_chart_ids_;
     doujin::ResultFilter result_filter_;
     std::size_t pending_results_ = 0;
+    std::size_t search_page_ = 0, search_pages_ = 0;  // page progress while a search fetches
     bool projection_dirty_ = false, facets_dirty_ = false;
     std::vector<std::wstring> download_queue_;
     Handle job_, process_, read_;
