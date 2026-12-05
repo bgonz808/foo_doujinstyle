@@ -5,16 +5,36 @@
 // range and for invalid values; pairs merge to a coarser resolution (never split); and
 // Kaplan-Meier on bins (a life table) for cancelled starts.
 #include "sparse_histogram.hpp"
-#include "stats_view.hpp"  // the exact Kaplan-Meier, to compare against
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace {
 bool close_to(double got, double want, double tolerance) { return std::fabs(got / want - 1.0) <= tolerance; }
+
+// Reference: the exact Kaplan-Meier on raw times (both sorted). Completed starts are events,
+// cancelled ones right-censored; each start at or past an event time is at risk then. The smallest
+// event time where the estimated share done reaches q; none when too much was cancelled to tell.
+std::optional<double> exact_km(const std::vector<std::uint64_t>& events, const std::vector<std::uint64_t>& censored,
+                               double q) {
+    double surviving = 1.0;
+    for (std::size_t at = 0; at < events.size();) {
+        const auto time = events[at];
+        std::size_t done = 0;
+        while (at + done < events.size() && events[at + done] == time) ++done;
+        const auto later_censored =
+            static_cast<std::size_t>(censored.end() - std::lower_bound(censored.begin(), censored.end(), time));
+        const auto at_risk = (events.size() - at) + later_censored;
+        surviving *= 1.0 - static_cast<double>(done) / static_cast<double>(at_risk);
+        if (1.0 - surviving >= q - 1e-12) return static_cast<double>(time);
+        at += done;
+    }
+    return std::nullopt;
+}
 }  // namespace
 
 int main() {
@@ -132,9 +152,14 @@ int main() {
     }
     std::sort(done.begin(), done.end());
     std::sort(cancelled.begin(), cancelled.end());
-    const auto exact_km = doujin::charts::km_quantile(done, cancelled, 0.5);
+    // The reference itself: no censoring gives the empirical step quantile; a censored start leaves
+    // the risk set after its time.
+    assert(exact_km({1, 2, 3, 4}, {}, 0.5) == 2);
+    assert(exact_km({10, 20, 30, 40}, {25}, 0.5) == 30);  // S: .8, .6, then .3 at 30
+    assert(!exact_km({10}, {20, 30, 40}, 0.5));
+    const auto reference = exact_km(done, cancelled, 0.5);
     const auto binned_km = km_quantile(done_bins, cancelled_bins, 0.5);
-    assert(exact_km && binned_km && close_to(*binned_km, static_cast<double>(*exact_km), step * step - 1));
+    assert(reference && binned_km && close_to(*binned_km, *reference, step * step - 1));
     // Nothing cancelled: the plain median.
     const LogHistogram<> nothing_cancelled;
     assert(close_to(*km_quantile(done_bins, nothing_cancelled, 0.5), *done_bins.quantile(0.5), 1e-9));

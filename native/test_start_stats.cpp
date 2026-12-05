@@ -45,6 +45,12 @@ int main() {
         assert(all.size() == 3 && all[0].outcome == Outcome::completed && all[1].outcome == Outcome::cancelled &&
                all[2].outcome == Outcome::failed && all[1].us == 7'000);
         assert(total(censored, {}) == 1);  // the bars count completed starts only
+        const auto split = censored.binned({});
+        const auto nothing = static_cast<std::size_t>(Prior::nothing);
+        assert(split.completed[nothing].total() == 1 && split.cancelled[nothing].total() == 1 &&
+               split.failed[nothing].total() == 1 && split.total() == 3);
+        const auto same = bin_samples(censored.samples({}));  // raw samples bin the same way
+        assert(same.total() == 3 && same.cancelled[nothing].count(same.cancelled[nothing].index_of(7'000)) == 1);
     }
     // Picking a bin (owner decision 2026-12-04): each start names its track (one shared entry per
     // reference), with the requests and bytes it took, so a bin lists what is in it.
@@ -92,6 +98,16 @@ int main() {
     assert(before == 6);  // six starts recorded so far, one already dropped at the cap
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     assert(log.size() == 5 && log.generation() == before + 1);
+    // Session bins (owner decisions 2026-12-04): every start counted by prior and outcome for the
+    // whole session - also past the cap, where the raw log has let the oldest go; "recent" bins the
+    // raw log's last starts.
+    const auto session = log.binned({});
+    assert(session.total() == 7 && log.size() == 5);
+    assert(log.binned({.host = Host::mediafire}).total() == 2);
+    assert(log.binned({.format = Format::flac, .kind = Kind::cue_track}).total() == 1);
+    assert(log.binned({.recent_only = true}).total() == 3);
+    const auto& cached = session.completed[static_cast<std::size_t>(Prior::cached)];
+    assert(cached.total() == 1 && cached.count(cached.index_of(900)) == 1);
     {
         StartLog emptied(2, 4);
         emptied.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
