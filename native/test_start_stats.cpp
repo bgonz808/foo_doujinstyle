@@ -144,6 +144,30 @@ int main() {
     assert(category_count(Kind::file_start) == 4 && category_count(Kind::seek) == 4);
     assert(category_count(Kind::chunk) == 4 && category_count(Kind::request) == 4);
 
+    // The stages of a start (owner decisions 2026-12-05): each start carries how long each stage took -
+    // its own time, nested stages excluded, 0 when skipped - and the Stage kind bins them, one
+    // category a stage, skipped ones counted apart, with the starts' own times as the total (the
+    // stages add up to time to first audio).
+    assert(category_count(Kind::stage) == 8);
+    assert(std::string_view(category_names(Kind::stage)[0]) == "Link resolution");
+    assert(std::string_view(category_names(Kind::stage)[6]) == "First decode");
+    assert(std::string_view(category_names(Kind::stage)[7]) == "Other");
+    {
+        StartLog staged;
+        Start cold{2'500'000, Prior::nothing, Host::mega, Storage::stored, Format::flac, Kind::file_start};
+        cold.stages = {2'000'000, 300'000, 0, 0, 0, 0, 150'000, 50'000};
+        Start warm{400'000, Prior::warm_session, Host::mega, Storage::stored, Format::flac, Kind::file_start};
+        warm.stages = {0, 0, 0, 0, 0, 0, 350'000, 50'000};
+        staged.record(cold);
+        staged.record(warm);
+        const auto stages = staged.binned({.kind = Kind::stage});
+        assert(stages.completed[0].total() == 1 && stages.skipped[0] == 1);  // link resolution: once, skipped once
+        assert(stages.completed[6].total() == 2 && stages.skipped[6] == 0);  // first decode: both
+        assert(stages.total && stages.total->total() == 2);                  // all shown: the starts' own times
+        assert(staged.binned({.kind = Kind::stage, .recent_only = true}).completed[0].total() == 1);
+        assert(staged.details({.kind = Kind::file_start}, {0, 1e18}).at(0).stages[0] == 2'000'000);
+    }
+
     // Beyond starts (owner decisions 2026-12-05): each playback read that waited on the network (the
     // next chunk) and each archive request is recorded too - in a log of its own, so steady playback
     // never pushes starts out - each kind naming its own four categories (labels PROPOSAL).
