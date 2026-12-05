@@ -800,7 +800,7 @@ private:
 // contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
-    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom };
+    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
     bool dark = false;
@@ -823,17 +823,25 @@ public:
     }
 
     // Next chunks and requests live in the read log (#160); starts and seeks in the start log.
-    bool reads() const { return what == What::next_chunk || what == What::requests || what == What::headroom; }
+    bool reads() const {
+        return what == What::next_chunk || what == What::requests || what == What::headroom || what == What::cursor;
+    }
+    // Cursors are bytes; everything else is time.
+    const doujin::charts::Axis& axis() const {
+        return doujin::stats::measures_bytes(kind()) ? doujin::charts::bytes_axis : doujin::charts::time_axis;
+    }
     doujin::stats::StartLog& log() const { return reads() ? doujin::read_log : doujin::start_log; }
     doujin::stats::Kind kind() const {
         using doujin::stats::Kind;
         return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
              : what == What::requests ? Kind::request : what == What::headroom ? Kind::headroom
+             : what == What::cursor ? Kind::cursor
              : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
         return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
-             : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes" : L" starts";
+             : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes"
+             : what == What::cursor ? L" fetches" : L" starts";
     }
     static std::uint64_t generation() { return doujin::start_log.generation() + doujin::read_log.generation(); }
 
@@ -880,14 +888,14 @@ public:
         } else {
             text = std::to_wstring(all.total()) + noun;
             if (all.total()) {
-                text += L" \x00b7 median " + time(*all.quantile(0.5));
+                text += L" \x00b7 median " + value(*all.quantile(0.5));
                 // Kaplan-Meier: cancellations as "at least this long" (owner decision 2026-12-04).
                 if (cancelled) {
                     const auto corrected = doujin::stats::km_quantile(all, cancelled_all_, 0.5);
-                    text += L" (" + (corrected ? time(*corrected) : std::wstring(L"\x2014")) + L" \x00b7 " +
+                    text += L" (" + (corrected ? value(*corrected) : std::wstring(L"\x2014")) + L" \x00b7 " +
                             std::to_wstring(cancelled) + L" cancelled)";
                 }
-                text += L" \x00b7 p95 " + time(*all.quantile(0.95));
+                text += L" \x00b7 p95 " + value(*all.quantile(0.95));
             } else if (cancelled) {
                 text += L" \x00b7 " + std::to_wstring(cancelled) + L" cancelled";
             }
@@ -915,6 +923,10 @@ private:
     };
 
     static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
+    // A sample value as the kind measures it: a time, or bytes in IEC units.
+    std::wstring value(double sample) const {
+        return doujin::stats::measures_bytes(kind()) ? wide(doujin::charts::iec_label(sample)) : time(sample);
+    }
 
     // The slice's bins, each prior's and all shown, cancellations, failures and the fitted view:
     // re-read only when the log or a filter changed (owner 2026-12-04: "Only do work when
@@ -928,13 +940,13 @@ private:
         series_[doujin::stats::priors] = doujin::charts::all_priors(binned_.completed);
         cancelled_all_ = doujin::charts::all_priors(binned_.cancelled);
         failed_starts_ = doujin::charts::all_priors(binned_.failed).total();
-        fitted_ = doujin::charts::fit_view(binned_);
+        fitted_ = doujin::charts::fit_view(binned_, axis());
         layout_key_.reset();
     }
 
     doujin::charts::View current() const {
         if (view_) return *view_;
-        return full_ ? doujin::charts::full_view() : fitted_;
+        return full_ ? doujin::charts::full_view(axis()) : fitted_;
     }
 
     // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
@@ -946,9 +958,9 @@ private:
             const auto quantile = [&](double q) { return *values.quantile(q); };
             const bool category = hover_row_ < static_cast<int>(doujin::stats::priors);
             return (category ? names()[static_cast<std::size_t>(hover_row_)] : std::wstring(L"All shown")) +
-                   L" (" + std::to_wstring(values.total()) + L")\nmedian " + time(quantile(0.5)) +
-                   L"\nmiddle half " + time(quantile(0.25)) + L"\x2013" + time(quantile(0.75)) +
-                   L"\np5\x2013p95 " + time(quantile(0.05)) + L"\x2013" + time(quantile(0.95));
+                   L" (" + std::to_wstring(values.total()) + L")\nmedian " + value(quantile(0.5)) +
+                   L"\nmiddle half " + value(quantile(0.25)) + L"\x2013" + value(quantile(0.75)) +
+                   L"\np5\x2013p95 " + value(quantile(0.05)) + L"\x2013" + value(quantile(0.95));
         }
         if (hover_end_ > 0) {
             const auto& counts = hover_end_ == 1 ? plot_.cancelled : plot_.failed;
@@ -970,7 +982,7 @@ private:
         for (const auto count : bar.counts) total += count;
         for (const auto count : bar.censored) censored += count;
         if (!total && !censored) return {};
-        std::wstring text = time(bar.low_us) + L"\x2013" + time(bar.high_us) + L": " + std::to_wstring(total) + noun();
+        std::wstring text = value(bar.low_us) + L"\x2013" + value(bar.high_us) + L": " + std::to_wstring(total) + noun();
         for (std::size_t prior = 0; prior < bar.counts.size(); ++prior)
             if (bar.counts[prior]) text += L"\n" + names()[prior] + L" " + std::to_wstring(bar.counts[prior]);
         if (censored) text += L"\n" + std::to_wstring(censored) + L" cancelled at this time";
@@ -1053,7 +1065,7 @@ private:
             const auto& bar = plot_.bars[static_cast<std::size_t>(selected_bar_)];
             wanted.low_us = bar.low_us;
             wanted.high_us = bar.high_us;
-            title = time(bar.low_us) + L"\x2013" + time(bar.high_us);
+            title = value(bar.low_us) + L"\x2013" + value(bar.high_us);
         } else {
             return;
         }
@@ -1136,7 +1148,7 @@ private:
             POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
             ScreenToClient(window, &point);
             const auto notches = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
-            change_view(window, zoom(current(), at(point.x), std::pow(0.8, notches)));
+            change_view(window, zoom(current(), at(point.x), std::pow(0.8, notches), axis()));
             return true;
         }
         case WM_LBUTTONDOWN:
@@ -1191,11 +1203,11 @@ private:
             return true;
         case WM_KEYDOWN: {
             const bool control = GetKeyState(VK_CONTROL) < 0;
-            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(), 0.5, 0.8));
-            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(), 0.5, 1.25));
+            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(), 0.5, 0.8, axis()));
+            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(), 0.5, 1.25, axis()));
             else if (wp == '0' || wp == VK_NUMPAD0) { reset_view(); InvalidateRect(window, nullptr, FALSE); }
             else if (control && (wp == VK_LEFT || wp == VK_RIGHT))
-                change_view(window, pan(current(), wp == VK_LEFT ? -0.1 : 0.1));
+                change_view(window, pan(current(), wp == VK_LEFT ? -0.1 : 0.1, axis()));
             else if (wp == VK_LEFT || wp == VK_RIGHT) step_selection(window, wp == VK_LEFT ? -1 : 1);
             else if (wp == VK_RETURN && (selected_bar_ >= 0 || selected_end_ > 0)) open_selected(window);
             else if (wp == VK_ESCAPE && (selected_bar_ >= 0 || selected_end_ > 0)) {
@@ -1211,7 +1223,7 @@ private:
             const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
             if (dragging_) {
                 if (std::abs(x - drag_x_) > 2) moved_ = true;
-                if (moved_) change_view(window, pan(drag_view_, -static_cast<double>(x - drag_x_) / width));
+                if (moved_) change_view(window, pan(drag_view_, -static_cast<double>(x - drag_x_) / width, axis()));
             }
             int row = -1;
             for (const auto& band : rows_)
@@ -1302,7 +1314,7 @@ private:
             auto label = category_names[prior] + L" " + std::to_wstring(values.total());
             if (what == What::stages && binned_.skipped[prior])
                 label += L" \x00b7 skipped " + std::to_wstring(binned_.skipped[prior]);
-            if (values.total()) label += L" \x00b7 " + time(*values.quantile(0.5));
+            if (values.total()) label += L" \x00b7 " + value(*values.quantile(0.5));
             const int swatch = std::max(text_height - 4, 6);
             const int width = swatch + 4 + extent(label).cx;
             if (x > 0 && x + width > client.right) {
@@ -1345,7 +1357,7 @@ private:
         if (layout_key_ != key) {  // hover and focus repaints reuse the last layout
             plot_ = doujin::charts::lay_out(binned_, view, left_, right_, top, bottom,
                                             [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
-                                            cancelled_at_time_);
+                                            cancelled_at_time_, axis());
             layout_key_ = key;
         }
         // Box and whiskers on the same axis: one row per category with data, then all shown.
@@ -1738,7 +1750,7 @@ private:
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
                                          L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
-                                         L"Buffer headroom"});
+                                         L"Buffer headroom", L"Cursor"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -1757,7 +1769,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 7));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 8));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;

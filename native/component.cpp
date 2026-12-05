@@ -941,6 +941,19 @@ public:
                         elapsed_text(started_)).c_str());
     }
 
+    // A playback cursor's fetch (#160): the window it asked for, how it moved (sequential, forward,
+    // backward, new), how far.
+    void record_cursor(int move, std::uint64_t window, std::uint64_t distance) noexcept {
+        try {
+            doujin::read_log.record({window, static_cast<doujin::stats::Prior>(move), stats_host_,
+                                     static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
+                                     static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)),
+                                     doujin::stats::Kind::cursor, doujin::stats::Outcome::completed,
+                                     doujin::stats::no_track, 1, distance});
+        } catch (...) {
+        }
+    }
+
     // What playback reads from this archive, for the statistics (#160).
     void stats_context(doujin::stats::Storage storage, doujin::stats::Format format) {
         stats_storage_.store(static_cast<std::uint8_t>(storage), std::memory_order_relaxed);
@@ -1458,10 +1471,16 @@ public:
                     if (decision == doujin::PlaybackFollow::Decision::orphaned) cancel_orphan();
                     klass = doujin::follower_class(decision);
                 }
-                if (resource_->read_at(at, output + written, count, abort,
-                                       static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential)),
+                // Cursor statistics (#160): how this read moved the cursor, kept when it fetched.
+                const int move = !last_end_ ? 3 : at == *last_end_ ? 0 : at > *last_end_ ? 1 : 2;
+                const auto distance = !last_end_ ? 0 : at > *last_end_ ? at - *last_end_ : *last_end_ - at;
+                const auto window = static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential));
+                if (resource_->read_at(at, output + written, count, abort, window,
                                        start_ + length_, stream_block_size, klass) != count)
                     throw exception_io_data("Short read from remote ZIP member");
+                if (role_ == doujin::ReaderRole::playback && g_read_effort >= 2)
+                    resource_->record_cursor(move, window ? window : count, distance);
+                last_end_ = at + count;
                 tracker_.consumed(at, count);
                 if (membership_) membership_->played(at, at + count);
                 if (observer_) observer_(at - start_, std::span<const std::uint8_t>(output + written, count));
@@ -1495,6 +1514,7 @@ private:
     doujin::SingleMemberZip envelope_;
     t_filesize position_ = 0;
     doujin::StoredReadTracker tracker_;
+    std::optional<std::uint64_t> last_end_;  // where the previous read ended (cursor statistics)
     [[noreturn]] void cancel_orphan() {
         if (!reported_)
             console::print("DoujinStyle: background reader cancelled (the playback it followed moved on)");
