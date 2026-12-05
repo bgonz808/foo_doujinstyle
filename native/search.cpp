@@ -607,7 +607,7 @@ private:
         };
         const auto list = add(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS, list_id, WS_EX_CLIENTEDGE);
         ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-        constexpr std::array<const wchar_t*, 9> columns{L"Time", L"Known before", L"Host", L"Archive", L"Format",
+        constexpr std::array<const wchar_t*, 9> columns{L"Time", L"Category", L"Host", L"Archive", L"Format",
                                                         L"Kind", L"Release \x203a track", L"Requests", L"Bytes"};
         for (int column = 0; column < static_cast<int>(columns.size()); ++column) {
             LVCOLUMNW spec{};
@@ -664,7 +664,7 @@ private:
             const auto& about = shown_[static_cast<std::size_t>(index)];
             const std::wstring what = wide(about.album.empty() ? about.title : about.album + " \xe2\x80\xba " + about.title);
             const std::array<std::wstring, 9> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
-                name(doujin::stats::prior_names, row.prior), name(doujin::stats::host_names, row.host),
+                name(doujin::stats::category_names(row.kind), row.prior), name(doujin::stats::host_names, row.host),
                 name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
                 name(doujin::stats::kind_names, row.kind), what, std::to_wstring(row.requests), std::to_wstring(row.bytes)};
             LVITEMW item{};
@@ -728,7 +728,7 @@ private:
 
     void copy() {
         const auto list = GetDlgItem(window_, list_id);
-        std::wstring text = L"Time\tKnown before\tHost\tArchive\tFormat\tKind\tRelease \x203a track\tRequests\tBytes\tReference\r\n";
+        std::wstring text = L"Time\tCategory\tHost\tArchive\tFormat\tKind\tRelease \x203a track\tRequests\tBytes\tReference\r\n";
         std::size_t copied = 0;
         const bool any_selected = ListView_GetSelectedCount(list) > 0;
         for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
@@ -792,7 +792,7 @@ private:
 // contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
-    enum class What { first_audio, file_starts, cue_starts, seeks };
+    enum class What { first_audio, file_starts, cue_starts, seeks, next_chunk, requests };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
     bool dark = false;
@@ -814,13 +814,28 @@ public:
                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), core_api::get_my_instance(), self);
     }
 
+    // Next chunks and requests live in the read log (#160); starts and seeks in the start log.
+    bool reads() const { return what == What::next_chunk || what == What::requests; }
+    doujin::stats::StartLog& log() const { return reads() ? doujin::read_log : doujin::start_log; }
+    doujin::stats::Kind kind() const {
+        using doujin::stats::Kind;
+        return what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
+             : what == What::requests ? Kind::request : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
+    }
+    std::wstring noun() const {
+        return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
+             : what == What::requests ? L" requests" : L" starts";
+    }
+    static std::uint64_t generation() { return doujin::start_log.generation() + doujin::read_log.generation(); }
+
     doujin::stats::Binned query() const {
         using doujin::stats::Kind;
         auto filter = slice;
         const auto one = [&](Kind kind) {
             filter.kind = kind;
-            return doujin::start_log.binned(filter);
+            return log().binned(filter);
         };
+        if (reads()) return one(kind());
         if (what == What::seeks) return one(Kind::seek);
         if (what == What::file_starts) return one(Kind::file_start);
         if (what == What::cue_starts) return one(Kind::cue_track);
@@ -849,7 +864,7 @@ public:
         const auto& all = series_[doujin::stats::priors];
         const auto cancelled = cancelled_all_.total();
         const auto failed = failed_starts_;
-        const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
+        const std::wstring noun = this->noun();
         std::wstring text;
         if (!all.total() && !cancelled && !failed) {
             text = L"No" + noun + L" yet this session";
@@ -873,8 +888,13 @@ public:
     }
 
 private:
-    static constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
-                                                                            L"Start known", L"Cached"};
+    // The kind's four category names (start_stats.hpp), for the legend, rows and tooltips.
+    std::array<std::wstring, doujin::stats::priors> names() const {
+        std::array<std::wstring, doujin::stats::priors> out;
+        const auto& source = doujin::stats::category_names(kind());
+        for (std::size_t at = 0; at < out.size(); ++at) out[at] = wide(source[at]);
+        return out;
+    }
     using Series = std::array<doujin::stats::Bins, doujin::stats::priors + 1>;
     struct Row {
         int top, bottom, series;  // series: a prior, or priors for all shown
@@ -891,7 +911,7 @@ private:
     // re-read only when the log or a filter changed (owner 2026-12-04: "Only do work when
     // something changes").
     void refresh_data() {
-        const auto generation = doujin::start_log.generation();
+        const auto generation = StatsChart::generation();
         if (data_generation_ == generation) return;
         data_generation_ = generation;
         binned_ = query();
@@ -915,8 +935,8 @@ private:
             const auto& values = series_[static_cast<std::size_t>(hover_row_)];
             if (!values.total()) return {};
             const auto quantile = [&](double q) { return *values.quantile(q); };
-            const bool category = hover_row_ < static_cast<int>(names.size());
-            return (category ? std::wstring(names[static_cast<std::size_t>(hover_row_)]) : std::wstring(L"All shown")) +
+            const bool category = hover_row_ < static_cast<int>(doujin::stats::priors);
+            return (category ? names()[static_cast<std::size_t>(hover_row_)] : std::wstring(L"All shown")) +
                    L" (" + std::to_wstring(values.total()) + L")\nmedian " + time(quantile(0.5)) +
                    L"\nmiddle half " + time(quantile(0.25)) + L"\x2013" + time(quantile(0.75)) +
                    L"\np5\x2013p95 " + time(quantile(0.05)) + L"\x2013" + time(quantile(0.95));
@@ -929,7 +949,7 @@ private:
                                                              : L"Failed before first audio: ") +
                                 std::to_wstring(total);
             for (std::size_t prior = 0; prior < counts.size(); ++prior)
-                if (counts[prior]) text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(counts[prior]);
+                if (counts[prior]) text += L"\n" + names()[prior] + L" " + std::to_wstring(counts[prior]);
             return text;
         }
         if (hover_ < 0 || hover_ >= static_cast<int>(plot_.bars.size())) return {};
@@ -939,10 +959,9 @@ private:
         for (const auto count : bar.counts) total += count;
         for (const auto count : bar.censored) censored += count;
         if (!total && !censored) return {};
-        std::wstring text = time(bar.low_us) + L"\x2013" + time(bar.high_us) + L": " + std::to_wstring(total) +
-                            (what == What::seeks ? L" seeks" : L" starts");
+        std::wstring text = time(bar.low_us) + L"\x2013" + time(bar.high_us) + L": " + std::to_wstring(total) + noun();
         for (std::size_t prior = 0; prior < bar.counts.size(); ++prior)
-            if (bar.counts[prior]) text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(bar.counts[prior]);
+            if (bar.counts[prior]) text += L"\n" + names()[prior] + L" " + std::to_wstring(bar.counts[prior]);
         if (censored) text += L"\n" + std::to_wstring(censored) + L" cancelled at this time";
         return text;
     }
@@ -1014,7 +1033,8 @@ private:
         std::wstring title;
         if (selected_end_ > 0) {
             wanted.outcome = selected_end_ == 1 ? Outcome::cancelled : Outcome::failed;
-            title = selected_end_ == 1 ? L"Cancelled before first audio" : L"Failed before first audio";
+            title = reads() ? std::wstring(L"Failed") + noun()
+                  : selected_end_ == 1 ? L"Cancelled before first audio" : L"Failed before first audio";
         } else if (selected_bar_ >= 0 && selected_bar_ < static_cast<int>(plot_.bars.size())) {
             const auto& bar = plot_.bars[static_cast<std::size_t>(selected_bar_)];
             wanted.low_us = bar.low_us;
@@ -1023,14 +1043,15 @@ private:
         } else {
             return;
         }
-        if (wanted.prior) title += L" \x00b7 " + wide(prior_names[static_cast<std::size_t>(*wanted.prior)]);
+        if (wanted.prior) title += L" \x00b7 " + names()[static_cast<std::size_t>(*wanted.prior)];
         auto filter = slice;
         const auto one = [&](Kind kind) {
             filter.kind = kind;
-            return doujin::start_log.details(filter, wanted);
+            return log().details(filter, wanted);
         };
         std::vector<Detail> rows;
-        if (what == What::seeks) rows = one(Kind::seek);
+        if (reads()) rows = one(this->kind());
+        else if (what == What::seeks) rows = one(Kind::seek);
         else if (what == What::file_starts) rows = one(Kind::file_start);
         else if (what == What::cue_starts) rows = one(Kind::cue_track);
         else {
@@ -1247,9 +1268,10 @@ private:
         // Legend: every series named with its count and median; entries wrap, never cut off. A series
         // with no starts is dimmed: muted text and an outlined swatch (its "0" says so in words).
         int x = 0, legend_top = 0;
-        for (std::size_t prior = 0; prior < names.size(); ++prior) {
+        const auto category_names = names();
+        for (std::size_t prior = 0; prior < category_names.size(); ++prior) {
             const auto& values = series_[prior];
-            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(values.total());
+            auto label = category_names[prior] + L" " + std::to_wstring(values.total());
             if (values.total()) label += L" \x00b7 " + time(*values.quantile(0.5));
             const int swatch = std::max(text_height - 4, 6);
             const int width = swatch + 4 + extent(label).cx;
@@ -1301,7 +1323,7 @@ private:
         for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
             const auto& box = plot_.boxes[series];
             if (!box) continue;
-            const bool category = series < names.size();
+            const bool category = series < doujin::stats::priors;
             const auto color = category ? palette.series[series] : palette.text;
             const int mid = band + row_height / 2;
             line(box->low, mid, box->high, mid, color);
@@ -1382,7 +1404,7 @@ private:
             write(right_ - extent(text).cx - 2, bottom - text_height - 1, text, palette.text);
         }
         if (!series_[doujin::stats::priors].total() && !ends) {
-            const std::wstring empty = what == What::seeks ? L"No seeks yet this session" : L"No starts yet this session";
+            const std::wstring empty = L"No" + noun() + L" yet this session";
             const auto size = extent(empty);
             write((client.right - size.cx) / 2, top + (bottom - top - size.cy) / 2, empty, palette.muted);
         }
@@ -1685,7 +1707,7 @@ private:
             SendMessageW(child, CB_SETCURSEL, 0, 0);
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
-                                         L"Seeks"});
+                                         L"Seeks", L"Next chunk", L"Requests"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -1694,7 +1716,7 @@ private:
         hooks_.AddDialogWithControls(window_);
         chart_.dark = static_cast<bool>(hooks_);
         chart_.describe();
-        seen_generation_ = doujin::start_log.generation();
+        seen_generation_ = StatsChart::generation();
         SetTimer(window_, stats_timer, 1000, nullptr);
         ready_ = true;
         layout();
@@ -1704,7 +1726,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 3));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 5));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
@@ -1717,7 +1739,7 @@ private:
 
     // Once a second: redraw only when a start was recorded (or the theme changed).
     void refresh() {
-        const auto generation = doujin::start_log.generation();
+        const auto generation = StatsChart::generation();
         const bool dark = static_cast<bool>(hooks_);
         if (generation == seen_generation_ && dark == chart_.dark) return;
         seen_generation_ = generation;

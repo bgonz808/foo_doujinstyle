@@ -156,6 +156,13 @@ bool mediafire_share(std::string_view url) {
 
 bool mega_share(std::string_view url) { return url.find('#') != url.npos; }
 
+// Which host serves an archive URL, for the statistics' host slice.
+doujin::stats::Host host_of(std::string_view url) {
+    return mediafire_share(url) ? doujin::stats::Host::mediafire
+         : mega_share(url)      ? doujin::stats::Host::mega
+                                : doujin::stats::Host::direct;
+}
+
 std::string release_url(std::string_view id) {
     return "https://doujinstyle.com/?p=page&type=1&id=" + std::string(id);
 }
@@ -204,6 +211,7 @@ struct HttpResponse {
     DWORD status = 0;
     const char* protocol = "HTTP version unavailable";
     bool trace = false;
+    bool new_connection = false;  // the first request on its connection (statistics, #160)
     std::optional<doujin::ContentRange> mega_range;
 };
 
@@ -302,6 +310,25 @@ void report_http_body(const HttpResponse& response, std::size_t bytes, PlaybackC
 
 // Set where a range failure is raised: true only for conditions range_retry deems transient.
 thread_local bool g_range_transient = false;
+// The most a playback read had to do (next-chunk statistics, #160): 0 served from cache, 1 joined
+// a read in flight, 2 new request, 3 new connection, 4 retried. And the attempt fetch() is on.
+thread_local int g_read_effort = 0;
+thread_local unsigned g_fetch_attempt = 1;
+
+// One sample in the read log: a next chunk or a request, on this archive's host, storage and format.
+void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clock::duration took,
+                 doujin::stats::Host host, doujin::stats::Storage storage, doujin::stats::Format format,
+                 bool failed, std::uint64_t bytes) noexcept {
+    try {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(took).count();
+        doujin::read_log.record({static_cast<std::uint64_t>(std::max<std::int64_t>(us, 0)),
+                                 static_cast<doujin::stats::Prior>(category), host, storage, format, kind,
+                                 failed ? doujin::stats::Outcome::failed : doujin::stats::Outcome::completed,
+                                 doujin::stats::no_track, 1, bytes});
+    } catch (...) {
+    }
+}
+
 
 [[noreturn]] void range_error(const char* operation, DWORD error = GetLastError()) {
     g_range_transient = doujin::range_retry::retryable_winhttp(error);
@@ -394,7 +421,21 @@ public:
             };
             for (const auto& adapter : adapters) {
                 if (adapter.matches(url_)) {
-                    playback_stage(adapter.stage, [&] { (this->*adapter.resolve)(abort); });
+                    const auto began = std::chrono::steady_clock::now();
+                    bool resolved = false;
+                    const auto record = [&] {
+                        record_read(doujin::stats::Kind::request, 2, std::chrono::steady_clock::now() - began,
+                                    host_of(url_), doujin::stats::Storage::plain, doujin::stats::Format::other,
+                                    !resolved, 0);
+                    };
+                    try {
+                        playback_stage(adapter.stage, [&] { (this->*adapter.resolve)(abort); });
+                    } catch (...) {
+                        record();
+                        throw;
+                    }
+                    resolved = true;
+                    record();
                     break;
                 }
             }
@@ -589,6 +630,15 @@ private:
                                  WINHTTP_HEADER_NAME_BY_INDEX, &response.status, &status_bytes, WINHTTP_NO_HEADER_INDEX))
             range_error("response status");
         response.protocol = response_protocol(request);
+#ifdef WINHTTP_OPTION_REQUEST_STATS
+        {
+            WINHTTP_REQUEST_STATS stats{};
+            stats.cStats = WinHttpRequestStatLast;
+            DWORD stats_size = sizeof stats;
+            if (WinHttpQueryOption(request, WINHTTP_OPTION_REQUEST_STATS, &stats, &stats_size))
+                response.new_connection = (stats.ullFlags & WINHTTP_REQUEST_STAT_FLAG_FIRST_REQUEST) != 0;
+        }
+#endif
         if(response.live) {response.live->headers(request,response.status);response.live->failure_stage="body_or_validation";}
         if (response.trace || (!response.trace_label.empty() && response.status >= 400)) {
             std::string closure;
@@ -700,7 +750,8 @@ public:
     RangeObject(const std::string& url, const std::string& referrer, abort_callback& abort,
                 const MediaFireDownload* cached = nullptr,
                 std::optional<std::pair<std::uint64_t, std::size_t>> opening = std::nullopt) :
-        transport_(url, referrer, abort, cached), archive_key_(url + "\n" + referrer + "\n") {
+        transport_(url, referrer, abort, cached), archive_key_(url + "\n" + referrer + "\n"),
+        stats_host_(host_of(url)) {
         if (opening && opening->second) {
             const auto [offset, length] = *opening;
             auto [head, bytes] = fetch("bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1),
@@ -781,10 +832,30 @@ public:
                         elapsed_text(started_)).c_str());
     }
 
+    // What playback reads from this archive, for the statistics (#160).
+    void stats_context(doujin::stats::Storage storage, doujin::stats::Format format) {
+        stats_storage_.store(static_cast<std::uint8_t>(storage), std::memory_order_relaxed);
+        stats_format_.store(static_cast<std::uint8_t>(format), std::memory_order_relaxed);
+    }
+
     std::size_t read_at(std::uint64_t at, void* output, std::size_t requested, abort_callback& abort,
                         std::size_t read_ahead = block_size, std::uint64_t end_limit = UINT64_MAX,
                         std::size_t exact_range_limit = stream_block_size,
                         doujin::ReadClass klass = doujin::ReadClass::metadata) {
+        // Steady playback reads that had to wait are the next-chunk samples (owner, 2026-12-05:
+        // "the sunny day case of give me the next chunk of audio"); cache hits are not.
+        const auto asked = Clock::now();
+        g_read_effort = 0;
+        struct ChunkSample {
+            RangeObject& owner;
+            Clock::time_point asked;
+            bool steady;
+            int exceptions = std::uncaught_exceptions();
+            ~ChunkSample() {
+                if (steady && g_read_effort > 0) owner.record(doujin::stats::Kind::chunk, g_read_effort - 1, asked,
+                                                              std::uncaught_exceptions() > exceptions, 0);
+            }
+        } chunk{*this, asked, klass == doujin::ReadClass::streaming};
         used_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         const auto limit = std::min(size_, end_limit);
         if (at >= limit) return 0;
@@ -805,6 +876,7 @@ public:
                                     " for byte " + std::to_string(at) + " (" + doujin::read_class_name(klass) + ")").c_str());
                 abort.check();
                 count = copy_cached(at, dst + written, wanted - written, consumed);
+                if (count) g_read_effort = std::max(g_read_effort, 1);  // another read fetched it meanwhile
                 if (!count) count = fetch_and_copy(at, limit, read_ahead, exact_range_limit,
                                                   dst + written, wanted - written, abort, klass);
             }
@@ -850,7 +922,9 @@ private:
             }
             g_range_transient = false;
             try {
+                g_fetch_attempt = attempt;
                 auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
+                g_fetch_attempt = 1;
                 if (range.first != start || range.last != end)
                     throw exception_io_data("Archive host returned a mismatched byte range");
                 const auto offset = static_cast<std::size_t>(at - start);
@@ -879,7 +953,24 @@ private:
     std::pair<doujin::ContentRange, Bytes> fetch(const std::string& header, abort_callback& abort,
                                                 std::size_t byte_limit = block_size) {
         const auto& validator = etag_.empty() ? modified_ : etag_;
+        // Each request in the read log (#160): reused or new connection, or a retry; failed when it
+        // throws. The read that made it records the same effort for its next-chunk sample.
+        struct RequestSample {
+            RangeObject& owner;
+            Clock::time_point asked = Clock::now();
+            const HttpResponse* response = nullptr;
+            std::uint64_t bytes = 0;
+            int exceptions = std::uncaught_exceptions();
+            ~RequestSample() {
+                const bool retried = g_fetch_attempt > 1;
+                const bool fresh = response && response->new_connection;
+                g_read_effort = std::max(g_read_effort, retried ? 4 : fresh ? 3 : 2);
+                owner.record(doujin::stats::Kind::request, retried ? 3 : fresh ? 1 : 0, asked,
+                             std::uncaught_exceptions() > exceptions, bytes);
+            }
+        } sample{*this};
         HttpResponse response;
+        sample.response = &response;
         transport_.begin(header, validator, responses_.load() < 4, abort, response);
         const auto request = response.request.value;
         const auto status = response.status;
@@ -981,6 +1072,7 @@ private:
             if(response.live->range_sha256.empty()) throw exception_io_data("Live range digest failed");
         }
         report_http_body(response, offset, first);
+        sample.bytes = offset;
         if (response.mega_range) transport_.decode_mega_range(range.first, bytes);
         if (header.starts_with("bytes=-"))
             console::print(("DoujinStyle: ZIP tail ready (" + std::to_string(length) + " bytes)").c_str());
@@ -993,6 +1085,14 @@ private:
     }
 
     using Clock = std::chrono::steady_clock;
+    void record(doujin::stats::Kind kind, int category, Clock::time_point asked, bool failed, std::uint64_t bytes) noexcept {
+        record_read(kind, category, Clock::now() - asked, stats_host_,
+                    static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
+                    static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)), failed, bytes);
+    }
+    const doujin::stats::Host stats_host_;
+    std::atomic<std::uint8_t> stats_storage_{static_cast<std::uint8_t>(doujin::stats::Storage::plain)};
+    std::atomic<std::uint8_t> stats_format_{static_cast<std::uint8_t>(doujin::stats::Format::other)};
     const Clock::time_point started_ = Clock::now();
     std::atomic<Clock::rep> used_{Clock::now().time_since_epoch().count()};
     Clock::time_point last_progress_ = started_;
@@ -2697,6 +2797,11 @@ public:
                     storage_ = descriptor_.container == "rar" ? doujin::stats::Storage::rar
                              : entry->method == 0             ? doujin::stats::Storage::stored
                                                               : doujin::stats::Storage::compressed;
+                    {
+                        const auto codec = descriptor_.technical_text.find("CODEC");
+                        archive_resource_->stats_context(storage_, doujin::stats::format_of(
+                            codec == descriptor_.technical_text.end() ? std::string_view{} : std::string_view(codec->second)));
+                    }
                     if (metadata_pending_ && !descriptor_.track_frames &&
                         (entry->method == 0 || playback_member_) &&
                         doujin::startup_budget_needed(storage, entry->packed_size)) {

@@ -30,17 +30,29 @@ inline constexpr std::size_t priors = 4;
 enum class Host : std::uint8_t { mediafire, mega, direct };
 enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
-enum class Kind : std::uint8_t { file_start, cue_track, seek };
+// Starts and seeks; and (owner decisions 2026-12-05, #160) playback reads that waited on the
+// network - the next chunk - and archive requests, which live in a log of their own.
+enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
 
 // Display names (labels are PROPOSAL; the chart, its tooltips and copied rows share them).
 inline constexpr std::array<const char*, priors> prior_names{"Nothing known", "Warm session", "Start known", "Cached"};
+// Each kind's four categories, in the slot starts use for what was known (labels PROPOSAL).
+inline constexpr std::array<const char*, priors> chunk_category_names{"Joined a read in flight", "New request",
+                                                                      "New connection", "Retried"};
+inline constexpr std::array<const char*, priors> request_category_names{"Reused connection", "New connection",
+                                                                        "Link resolution", "Retried"};
+inline const std::array<const char*, priors>& category_names(Kind kind) {
+    if (kind == Kind::chunk) return chunk_category_names;
+    if (kind == Kind::request) return request_category_names;
+    return prior_names;
+}
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 3> kind_names{"Whole file", "CUE track", "Seek"};
+inline constexpr std::array<const char*, 5> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request"};
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
@@ -150,7 +162,7 @@ inline Format format_of(std::string_view codec) {
 inline std::string row_text(const Detail& detail, std::string_view title, std::string_view album) {
     const auto name = [](const auto& names, auto value) { return std::string(names[static_cast<std::size_t>(value)]); };
     std::string what = album.empty() ? std::string(title) : std::string(album) + " \xe2\x80\xba " + std::string(title);
-    return trace_duration(static_cast<double>(detail.us) / 1e6) + '\t' + name(prior_names, detail.prior) + '\t' +
+    return trace_duration(static_cast<double>(detail.us) / 1e6) + '\t' + name(category_names(detail.kind), detail.prior) + '\t' +
            name(host_names, detail.host) + '\t' + name(storage_names, detail.storage) + '\t' +
            name(format_names, detail.format) + '\t' + name(kind_names, detail.kind) + '\t' + what + '\t' +
            std::to_string(detail.requests) + '\t' + std::to_string(detail.bytes) + '\t' + detail.path;

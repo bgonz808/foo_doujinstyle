@@ -68,4 +68,7 @@ private:
 inline ArchivePlaybackStats archive_playback_stats;
 // Every start and seek this session, for the preferences page's time-to-first-audio charts.
 inline stats::StartLog start_log;
+// Playback reads that waited on the network (the next chunk) and archive requests (owner decisions
+// 2026-12-05, #160): a log of their own, so steady playback never pushes starts out.
+inline stats::StartLog read_log;
 }
