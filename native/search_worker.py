@@ -50,7 +50,7 @@ ARCHIVE_LIMIT = 6
 INDEX_WORKERS = 3
 ARCHIVE_BYTES = 2 * 1024 * 1024
 RANGE_REQUESTS = 12
-COVER_BYTES = 96 * 1024
+COVER_BYTES = 32 * 1024 * 1024  # site art taken as it is; a bound for hostile responses only (owner, 2026-12-05)
 COVER_TTL = 7 * 86400
 GUIDES_URL = ds_url(p="guides")
 CHART_TTL = {"month": 6 * 3600, "all": 24 * 3600}
