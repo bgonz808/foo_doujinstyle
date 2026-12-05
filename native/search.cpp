@@ -8,6 +8,7 @@
 #include "prefs_layout.hpp"
 #include "stats_view.hpp"
 #include "trace_time.hpp"
+#include "user_paths.hpp"
 #include "doujin_settings.hpp"
 #include "descriptor.hpp"
 #include "heal_settle.hpp"
@@ -210,9 +211,11 @@ std::wstring text_of(HWND dialog, int id) {
     return out;
 }
 
-fs::path profile_directory() {
-    return fs::path(wide(filesystem::g_get_native_path(core_api::get_profile_path()).c_str())) / L"DoujinStyle";
+fs::path profile_folder() {
+    return fs::path(wide(filesystem::g_get_native_path(core_api::get_profile_path()).c_str()));
 }
+
+fs::path profile_directory() { return profile_folder() / L"DoujinStyle"; }
 
 fs::path default_output() {
     PWSTR music = nullptr;
@@ -235,10 +238,74 @@ fs::path downloads_folder() {
     return path;
 }
 
+// A file in the profile folder: the base foobar2000's relative paths resolve against (its rule
+// for portable installs: a path is relative only when it lies under that folder).
+pfc::string8 profile_base() {
+    pfc::string8 base = core_api::get_profile_path();
+    base << "\\DoujinStyle.cfg";
+    return base;
+}
+
+// A stored location (owner decisions 2026-12-04): empty is the default, which follows the profile;
+// a relative path lies under the profile folder (it moves with a portable install); else absolute.
 fs::path configured_path(cfg_string& setting, fs::path (*default_path)()) {
     const auto value = setting.get();
-    return value.is_empty() ? default_path() : fs::path(wide(value.c_str()));
+    if (value.is_empty()) return default_path();
+    const fs::path stored(wide(value.c_str()));
+    if (stored.is_absolute()) return stored;
+    try {
+        pfc::string8 parsed;
+        if (filesystem::g_relative_path_parse(value.c_str(), profile_base().c_str(), parsed)) {
+            const fs::path native(wide(filesystem::g_get_native_path(parsed.c_str()).c_str()));
+            if (native.is_absolute()) return native;
+        }
+    } catch (...) {
+    }
+    return profile_folder() / stored;
 }
+
+// What a location's setting stores: empty for the default; relative when foobar2000 makes it
+// relative to the profile folder (a plain relative path only, never one that climbs out); else
+// the absolute path.
+std::string setting_for(const fs::path& location, const fs::path& default_location) {
+    if (doujin::paths::stored(location.wstring(), default_location.wstring()).empty()) return {};
+    try {
+        pfc::string8 canonical, relative;
+        filesystem::g_get_canonical_path(utf8(location.wstring()).c_str(), canonical);
+        if (filesystem::g_relative_path_create(canonical.c_str(), profile_base().c_str(), relative) &&
+            !relative.is_empty()) {
+            const std::string text = relative.c_str();
+            if (!fs::path(wide(text)).is_absolute() && text.find("://") == std::string::npos &&
+                !text.starts_with(".."))
+                return text;
+        }
+    } catch (...) {
+    }
+    return utf8(location.wstring());
+}
+
+// The environment variable `name`, when set (for typed %VARS%).
+std::optional<std::wstring> environment(std::wstring_view name) {
+    const std::wstring key(name);
+    const auto size = GetEnvironmentVariableW(key.c_str(), nullptr, 0);
+    if (!size) return std::nullopt;
+    std::wstring value(size, L'\0');
+    value.resize(GetEnvironmentVariableW(key.c_str(), value.data(), size));
+    if (value.empty()) return std::nullopt;
+    return value;
+}
+
+// A location as the page shows it: %LOCALAPPDATA% / %APPDATA% / %USERPROFILE% in place of the
+// folder each names (owner decision 2026-12-04: shorter, and the user name stays off screen).
+std::wstring shown_path(const fs::path& location) {
+    std::vector<doujin::paths::Known> known;
+    for (const auto* name : {L"USERPROFILE", L"APPDATA", L"LOCALAPPDATA"})
+        if (auto folder = environment(name)) known.push_back({name, std::move(*folder)});
+    return doujin::paths::shorthand(location.wstring(), known);
+}
+
+// A location as typed: %VARS% expanded.
+fs::path typed_path(const std::wstring& text) { return fs::path(doujin::paths::expand(text, environment)); }
 
 struct alignas(DWORD) DialogTemplate {
     DLGTEMPLATE dialog;
@@ -372,6 +439,8 @@ public:
 
     void show(HWND owner, const std::wstring& title, std::vector<doujin::stats::Detail> rows) {
         rows_ = std::move(rows);
+        shown_.clear();
+        for (const auto& row : rows_) shown_.push_back(look_up(row.path));
         if (!window_) {
             const DialogTemplate spec{{WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER | DS_SETFONT,
                                        0, 0, 0, 0, 470, 170}};
@@ -587,8 +656,8 @@ private:
         const auto name = [](const auto& names, auto value) { return wide(names[static_cast<std::size_t>(value)]); };
         for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
             const auto& row = rows_[static_cast<std::size_t>(index)];
-            const std::wstring what = wide(row.track.album.empty() ? row.track.title
-                                                                   : row.track.album + " \xe2\x80\xba " + row.track.title);
+            const auto& about = shown_[static_cast<std::size_t>(index)];
+            const std::wstring what = wide(about.album.empty() ? about.title : about.album + " \xe2\x80\xba " + about.title);
             const std::array<std::wstring, 9> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
                 name(doujin::stats::prior_names, row.prior), name(doujin::stats::host_names, row.host),
                 name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
@@ -616,7 +685,7 @@ private:
     void show_in_playlist() {
         const auto index = current();
         if (index < 0 || index >= static_cast<int>(rows_.size())) return;
-        const auto& wanted = rows_[static_cast<std::size_t>(index)].track.path;
+        const auto& wanted = rows_[static_cast<std::size_t>(index)].path;
         const auto manager = playlist_manager::get();
         const auto count = manager->get_playlist_count();
         const auto active = manager->get_active_playlist();
@@ -642,7 +711,7 @@ private:
     void open_release() {
         const auto index = current();
         if (index < 0 || index >= static_cast<int>(rows_.size())) return;
-        const auto& id = rows_[static_cast<std::size_t>(index)].track.release_id;
+        const auto& id = shown_[static_cast<std::size_t>(index)].release;
         if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos) {
             status(L"No release page for this track");
             return;
@@ -659,7 +728,8 @@ private:
         const bool any_selected = ListView_GetSelectedCount(list) > 0;
         for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
             if (any_selected && !(ListView_GetItemState(list, index, LVIS_SELECTED) & LVIS_SELECTED)) continue;
-            text += wide(doujin::stats::row_text(rows_[static_cast<std::size_t>(index)])) + L"\r\n";
+            const auto& about = shown_[static_cast<std::size_t>(index)];
+            text += wide(doujin::stats::row_text(rows_[static_cast<std::size_t>(index)], about.title, about.album)) + L"\r\n";
             ++copied;
         }
         if (!OpenClipboard(window_)) return;
@@ -679,7 +749,29 @@ private:
     }
 
     HWND window_ = nullptr;
+    // What the list shows about a reference, looked up when it fills: title and album from
+    // foobar2000's metadata for the path (the file name when untitled), the release from the name.
+    struct About {
+        std::string title, album, release;
+    };
+    static About look_up(const std::string& path) {
+        About about;
+        if (path.empty()) return about;
+        about.release = doujin::release_id_from_reference_path(path);
+        try {
+            metadb_info_container::ptr info;
+            if (const auto handle = metadb::get()->handle_create(path.c_str(), 0); handle->get_info_ref(info)) {
+                if (const char* title = info->info().meta_get("TITLE", 0)) about.title = title;
+                if (const char* album = info->info().meta_get("ALBUM", 0)) about.album = album;
+            }
+        } catch (...) {
+        }
+        if (about.title.empty()) about.title = utf8(fs::path(wide(path)).filename().wstring());
+        return about;
+    }
+
     std::vector<doujin::stats::Detail> rows_;
+    std::vector<About> shown_;  // per row
     std::unique_ptr<fb2k::CCoreDarkModeHooks> hooks_;  // fresh for each window
     ui_config_manager::ptr ui_;
     COLORREF text_ = 0;
@@ -717,23 +809,28 @@ public:
                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), core_api::get_my_instance(), self);
     }
 
-    std::vector<doujin::stats::Timed> query() const {
+    doujin::stats::Binned query() const {
         using doujin::stats::Kind;
         auto filter = slice;
         const auto one = [&](Kind kind) {
             filter.kind = kind;
-            return doujin::start_log.samples(filter);
+            return doujin::start_log.binned(filter);
         };
         if (what == What::seeks) return one(Kind::seek);
         if (what == What::file_starts) return one(Kind::file_start);
         if (what == What::cue_starts) return one(Kind::cue_track);
         auto both = one(Kind::file_start);
-        const auto cue = one(Kind::cue_track);
-        both.insert(both.end(), cue.begin(), cue.end());
+        both.merge(one(Kind::cue_track));
         return both;
     }
 
-    // A filter changed: the next paint fits the new data.
+    // A filter changed: the next paint re-reads the data and fits it.
+    void filters_changed() {
+        data_generation_.reset();
+        reset_view();
+    }
+
+    // The view goes back to fitting the data.
     void reset_view() {
         view_.reset();
         full_ = false;
@@ -741,35 +838,29 @@ public:
     }
 
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
-    void describe() const {
+    void describe() {
         if (!summary) return;
-        const auto samples = query();
-        const auto sorted = by_series(samples);
-        const auto& all = sorted[doujin::stats::priors];
-        std::vector<std::uint64_t> cancelled;
-        std::size_t failed = 0;
-        for (const auto& sample : samples) {
-            if (sample.outcome == doujin::stats::Outcome::cancelled) cancelled.push_back(sample.us);
-            if (sample.outcome == doujin::stats::Outcome::failed) ++failed;
-        }
-        std::sort(cancelled.begin(), cancelled.end());
+        refresh_data();
+        const auto& all = series_[doujin::stats::priors];
+        const auto cancelled = cancelled_all_.total();
+        const auto failed = failed_starts_;
         const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
         std::wstring text;
-        if (all.empty() && cancelled.empty() && !failed) {
+        if (!all.total() && !cancelled && !failed) {
             text = L"No" + noun + L" yet this session";
         } else {
-            text = std::to_wstring(all.size()) + noun;
-            if (!all.empty()) {
-                text += L" \x00b7 median " + time(doujin::charts::quantile(all, 0.5));
+            text = std::to_wstring(all.total()) + noun;
+            if (all.total()) {
+                text += L" \x00b7 median " + time(*all.quantile(0.5));
                 // Kaplan-Meier: cancellations as "at least this long" (owner decision 2026-12-04).
-                if (!cancelled.empty()) {
-                    const auto corrected = doujin::charts::km_quantile(all, cancelled, 0.5);
+                if (cancelled) {
+                    const auto corrected = doujin::stats::km_quantile(all, cancelled_all_, 0.5);
                     text += L" (" + (corrected ? time(*corrected) : std::wstring(L"\x2014")) + L" \x00b7 " +
-                            std::to_wstring(cancelled.size()) + L" cancelled)";
+                            std::to_wstring(cancelled) + L" cancelled)";
                 }
-                text += L" \x00b7 p95 " + time(doujin::charts::quantile(all, 0.95));
-            } else if (!cancelled.empty()) {
-                text += L" \x00b7 " + std::to_wstring(cancelled.size()) + L" cancelled";
+                text += L" \x00b7 p95 " + time(*all.quantile(0.95));
+            } else if (cancelled) {
+                text += L" \x00b7 " + std::to_wstring(cancelled) + L" cancelled";
             }
             if (failed) text += L" \x00b7 " + std::to_wstring(failed) + L" failed";
         }
@@ -779,7 +870,7 @@ public:
 private:
     static constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
                                                                             L"Start known", L"Cached"};
-    using Sorted = std::array<std::vector<std::uint64_t>, doujin::stats::priors + 1>;
+    using Series = std::array<doujin::stats::Bins, doujin::stats::priors + 1>;
     struct Row {
         int top, bottom, series;  // series: a prior, or priors for all shown
     };
@@ -791,35 +882,39 @@ private:
 
     static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
 
-    // Each prior's completed times, then all shown, sorted (exact quantiles).
-    static Sorted by_series(const std::vector<doujin::stats::Timed>& samples) {
-        Sorted sorted;
-        for (const auto& sample : samples) {
-            if (sample.outcome != doujin::stats::Outcome::completed) continue;
-            sorted[static_cast<std::size_t>(sample.prior)].push_back(sample.us);
-            sorted[doujin::stats::priors].push_back(sample.us);
-        }
-        for (auto& values : sorted) std::sort(values.begin(), values.end());
-        return sorted;
+    // The slice's bins, each prior's and all shown, cancellations, failures and the fitted view:
+    // re-read only when the log or a filter changed (owner 2026-12-04: "Only do work when
+    // something changes").
+    void refresh_data() {
+        const auto generation = doujin::start_log.generation();
+        if (data_generation_ == generation) return;
+        data_generation_ = generation;
+        binned_ = query();
+        for (std::size_t prior = 0; prior < doujin::stats::priors; ++prior) series_[prior] = binned_.completed[prior];
+        series_[doujin::stats::priors] = doujin::charts::all_priors(binned_.completed);
+        cancelled_all_ = doujin::charts::all_priors(binned_.cancelled);
+        failed_starts_ = doujin::charts::all_priors(binned_.failed).total();
+        fitted_ = doujin::charts::fit_view(binned_);
+        layout_key_.reset();
     }
 
-    doujin::charts::View current(const std::vector<doujin::stats::Timed>& samples) const {
+    doujin::charts::View current() const {
         if (view_) return *view_;
-        return full_ ? doujin::charts::full_view() : doujin::charts::fit_view(samples);
+        return full_ ? doujin::charts::full_view() : fitted_;
     }
 
     // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
     // and its count per category. Empty over nothing.
     std::wstring hover_text() const {
-        using doujin::charts::quantile;
-        if (hover_row_ >= 0 && hover_row_ < static_cast<int>(sorted_.size())) {
-            const auto& values = sorted_[static_cast<std::size_t>(hover_row_)];
-            if (values.empty()) return {};
+        if (hover_row_ >= 0 && hover_row_ < static_cast<int>(series_.size())) {
+            const auto& values = series_[static_cast<std::size_t>(hover_row_)];
+            if (!values.total()) return {};
+            const auto quantile = [&](double q) { return *values.quantile(q); };
             const bool category = hover_row_ < static_cast<int>(names.size());
             return (category ? std::wstring(names[static_cast<std::size_t>(hover_row_)]) : std::wstring(L"All shown")) +
-                   L" (" + std::to_wstring(values.size()) + L")\nmedian " + time(quantile(values, 0.5)) +
-                   L"\nmiddle half " + time(quantile(values, 0.25)) + L"\x2013" + time(quantile(values, 0.75)) +
-                   L"\np5\x2013p95 " + time(quantile(values, 0.05)) + L"\x2013" + time(quantile(values, 0.95));
+                   L" (" + std::to_wstring(values.total()) + L")\nmedian " + time(quantile(0.5)) +
+                   L"\nmiddle half " + time(quantile(0.25)) + L"\x2013" + time(quantile(0.75)) +
+                   L"\np5\x2013p95 " + time(quantile(0.05)) + L"\x2013" + time(quantile(0.95));
         }
         if (hover_end_ > 0) {
             const auto& counts = hover_end_ == 1 ? plot_.cancelled : plot_.failed;
@@ -988,7 +1083,7 @@ private:
             POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
             ScreenToClient(window, &point);
             const auto notches = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
-            change_view(window, zoom(current(samples_), at(point.x), std::pow(0.8, notches)));
+            change_view(window, zoom(current(), at(point.x), std::pow(0.8, notches)));
             return true;
         }
         case WM_LBUTTONDOWN:
@@ -997,7 +1092,7 @@ private:
             dragging_ = true;
             moved_ = false;
             drag_x_ = static_cast<short>(LOWORD(lp));
-            drag_view_ = current(samples_);
+            drag_view_ = current();
             return true;
         case WM_LBUTTONUP: {
             const bool clicked = dragging_ && !moved_;
@@ -1043,11 +1138,11 @@ private:
             return true;
         case WM_KEYDOWN: {
             const bool control = GetKeyState(VK_CONTROL) < 0;
-            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(samples_), 0.5, 0.8));
-            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(samples_), 0.5, 1.25));
+            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(), 0.5, 0.8));
+            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(), 0.5, 1.25));
             else if (wp == '0' || wp == VK_NUMPAD0) { reset_view(); InvalidateRect(window, nullptr, FALSE); }
             else if (control && (wp == VK_LEFT || wp == VK_RIGHT))
-                change_view(window, pan(current(samples_), wp == VK_LEFT ? -0.1 : 0.1));
+                change_view(window, pan(current(), wp == VK_LEFT ? -0.1 : 0.1));
             else if (wp == VK_LEFT || wp == VK_RIGHT) step_selection(window, wp == VK_LEFT ? -1 : 1);
             else if (wp == VK_RETURN && (selected_bar_ >= 0 || selected_end_ > 0)) open_selected(window);
             else if (wp == VK_ESCAPE && (selected_bar_ >= 0 || selected_end_ > 0)) {
@@ -1141,16 +1236,16 @@ private:
         };
         fill(client, palette.surface);
         SetBkMode(canvas, TRANSPARENT);
-        samples_ = query();
-        sorted_ = by_series(samples_);
+        refresh_data();
         const int text_height = extent(L"0").cy;
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
-        // Legend: every series named with its count and exact median; entries wrap, never cut off.
+        // Legend: every series named with its count and median; entries wrap, never cut off. A series
+        // with no starts is dimmed: muted text and an outlined swatch (its "0" says so in words).
         int x = 0, legend_top = 0;
         for (std::size_t prior = 0; prior < names.size(); ++prior) {
-            const auto& values = sorted_[prior];
-            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(values.size());
-            if (!values.empty()) label += L" \x00b7 " + time(doujin::charts::quantile(values, 0.5));
+            const auto& values = series_[prior];
+            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(values.total());
+            if (values.total()) label += L" \x00b7 " + time(*values.quantile(0.5));
             const int swatch = std::max(text_height - 4, 6);
             const int width = swatch + 4 + extent(label).cx;
             if (x > 0 && x + width > client.right) {
@@ -1158,36 +1253,44 @@ private:
                 legend_top += text_height + 1;
             }
             const int swatch_top = legend_top + (text_height - swatch) / 2;
-            fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.series[prior], palette.hatch ? hatches[prior] : -1);
-            write(x + swatch + 4, legend_top, label, palette.text);
+            if (values.total()) {
+                fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.series[prior],
+                     palette.hatch ? hatches[prior] : -1);
+                write(x + swatch + 4, legend_top, label, palette.text);
+            } else {
+                outline(x, swatch_top, x + swatch, swatch_top + swatch, palette.series[prior]);
+                write(x + swatch + 4, legend_top, label, palette.muted);
+            }
             x += width + 12;
         }
         // Cancelled and failed starts get their own outlined bins at the right edge, when present.
-        std::size_t unfinished[2]{};
-        for (const auto& sample : samples_) {
-            if (sample.outcome == doujin::stats::Outcome::cancelled) ++unfinished[0];
-            if (sample.outcome == doujin::stats::Outcome::failed) ++unfinished[1];
-        }
+        const std::uint64_t unfinished[2]{cancelled_all_.total(), failed_starts_};
         const int ends = (unfinished[0] ? 1 : 0) + (unfinished[1] ? 1 : 0);
         left_ = 0;
         right_ = client.right - ends * (end_width + 4) - (ends ? 4 : 0);
         end_left_[0] = end_left_[1] = -1000;
         const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
         int rows = 0;
-        for (const auto& values : sorted_) rows += values.empty() ? 0 : 1;
+        for (std::size_t prior = 0; prior < doujin::stats::priors; ++prior) rows += series_[prior].total() ? 1 : 0;
+        if (rows > 1) ++rows;  // all shown, only beside two or more categories
         const int band_top = legend_top + text_height + 4;
         const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
         rows_.clear();
-        plot_ = {};
         if (bottom - top < 8 || right_ - left_ < 60) {
+            plot_ = {};
+            layout_key_.reset();
             finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
             return;
         }
         plot_bottom_ = bottom;
-        const auto view = current(samples_);
-        plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
-                                        [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
-                                        cancelled_at_time_);
+        const auto view = current();
+        const LayoutKey key{view.low, view.high, left_, right_, top, bottom, text_height, cancelled_at_time_};
+        if (layout_key_ != key) {  // hover and focus repaints reuse the last layout
+            plot_ = doujin::charts::lay_out(binned_, view, left_, right_, top, bottom,
+                                            [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
+                                            cancelled_at_time_);
+            layout_key_ = key;
+        }
         // Box and whiskers on the same axis: one row per category with data, then all shown.
         int band = band_top;
         for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
@@ -1273,7 +1376,7 @@ private:
             const auto text = std::to_wstring(plot_.after) + L" \x203a";
             write(right_ - extent(text).cx - 2, bottom - text_height - 1, text, palette.text);
         }
-        if (sorted_[doujin::stats::priors].empty() && !ends) {
+        if (!series_[doujin::stats::priors].total() && !ends) {
             const std::wstring empty = what == What::seeks ? L"No seeks yet this session" : L"No starts yet this session";
             const auto size = extent(empty);
             write((client.right - size.cx) / 2, top + (bottom - top - size.cy) / 2, empty, palette.muted);
@@ -1352,8 +1455,19 @@ private:
     bool dragging_ = false, moved_ = false;
     int drag_x_ = 0;
     doujin::charts::View drag_view_{100, 1e8};
-    std::vector<doujin::stats::Timed> samples_;
-    Sorted sorted_;
+    doujin::stats::Binned binned_;              // the slice, as of data_generation_
+    Series series_;                             // completed: each prior, then all shown
+    doujin::stats::Bins cancelled_all_;
+    std::uint64_t failed_starts_ = 0;
+    doujin::charts::View fitted_ = doujin::charts::full_view();
+    std::optional<std::uint64_t> data_generation_;  // the log generation the cache was read at
+    struct LayoutKey {
+        double low = 0, high = 0;
+        int left = 0, right = 0, top = 0, bottom = 0, text_height = 0;
+        bool cancelled_at_time = false;
+        bool operator==(const LayoutKey&) const = default;
+    };
+    std::optional<LayoutKey> layout_key_;
     doujin::charts::ViewPlot plot_;
     int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
     std::vector<Row> rows_;
@@ -1381,8 +1495,10 @@ public:
 
     t_uint32 get_state() override {
         auto state = preferences_state::resettable | preferences_state::dark_mode_supported;
-        if (window_ && (text_of(window_, id_cache) != configured_path(cache_path, default_catalog).wstring() ||
-                        text_of(window_, id_output) != configured_path(export_path, default_output).wstring() ||
+        if (window_ && (!doujin::paths::same_path(typed_path(text_of(window_, id_cache)).wstring(),
+                                                  configured_path(cache_path, default_catalog).wstring()) ||
+                        !doujin::paths::same_path(typed_path(text_of(window_, id_output)).wstring(),
+                                                  configured_path(export_path, default_output).wstring()) ||
                         (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get() ||
                         text_of(window_, id_pref_order) != catalog_order_text()))
             state |= preferences_state::changed;
@@ -1390,14 +1506,29 @@ public:
     }
 
     void apply() override {
-        const auto cache = text_of(window_, id_cache), tracks = text_of(window_, id_output);
-        if (!fs::path(cache).is_absolute() || !fs::path(tracks).is_absolute()) {
+        const auto cache = typed_path(text_of(window_, id_cache)), tracks = typed_path(text_of(window_, id_output));
+        if (!cache.is_absolute() || !tracks.is_absolute()) {
             MessageBoxW(window_, L"Enter full paths for the catalog and track folder.",
                         L"DoujinStyle", MB_OK | MB_ICONWARNING);
             return;
         }
-        cache_path = utf8(cache).c_str();
-        export_path = utf8(tracks).c_str();
+        // A new catalog location is created only when asked (owner decision 2026-12-04: never
+        // silently); an empty file is a new SQLite database, and the worker adds its tables.
+        std::error_code error;
+        if (!doujin::paths::same_path(cache.wstring(), default_catalog().wstring()) && !fs::exists(cache, error)) {
+            const auto question = L"No catalog exists at\n" + shown_path(cache) + L"\n\nStart a new, empty catalog there?";
+            if (MessageBoxW(window_, question.c_str(), L"DoujinStyle", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+            fs::create_directories(cache.parent_path(), error);
+            if (!std::ofstream(cache, std::ios::binary | std::ios::app)) {
+                MessageBoxW(window_, (L"Could not create " + shown_path(cache) + L".").c_str(), L"DoujinStyle",
+                            MB_OK | MB_ICONWARNING);
+                return;
+            }
+        }
+        cache_path = setting_for(cache, default_catalog()).c_str();
+        export_path = setting_for(tracks, default_output()).c_str();
+        SetDlgItemTextW(window_, id_cache, shown_path(cache).c_str());
+        SetDlgItemTextW(window_, id_output, shown_path(tracks).c_str());
         join_bangumi = IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED;
         if (const auto entry = catalog_order_entry(); entry.is_valid())
             entry->set_state(utf8(text_of(window_, id_pref_order)).c_str());
@@ -1406,8 +1537,8 @@ public:
     }
 
     void reset() override {
-        SetDlgItemTextW(window_, id_cache, default_catalog().c_str());
-        SetDlgItemTextW(window_, id_output, default_output().c_str());
+        SetDlgItemTextW(window_, id_cache, shown_path(default_catalog()).c_str());
+        SetDlgItemTextW(window_, id_output, shown_path(default_output()).c_str());
         CheckDlgButton(window_, id_bangumi, BST_UNCHECKED);
         SetDlgItemTextW(window_, id_pref_order, wide(catalog_priority_default).c_str());
         callback_->on_state_changed();
@@ -1499,12 +1630,12 @@ private:
         };
         using namespace doujin::prefs_layout;
         add(L"STATIC", L"SQLite &catalog", 0, id_pref_catalog_title, catalog_title);
-        add(L"EDIT", catalog.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
+        add(L"EDIT", shown_path(catalog).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
         add(L"BUTTON", L"&Browse…", WS_TABSTOP, id_cache_browse, catalog_browse);
         // The folder buttons show the shell's folder icon; their text stays their accessible name.
         const auto catalog_folder = add(L"BUTTON", L"Open catalog folder", WS_TABSTOP | BS_ICON, id_catalog_folder, catalog_open);
         add(L"STATIC", L"Published &tracks", 0, id_pref_tracks_title, tracks_title);
-        add(L"EDIT", tracks.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
+        add(L"EDIT", shown_path(tracks).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
         add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, tracks_browse);
         const auto tracks_folder = add(L"BUTTON", L"Open tracks folder", WS_TABSTOP | BS_ICON, id_tracks_folder, tracks_open);
         add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, id_pref_tracks_hint, tracks_hint);
@@ -1558,7 +1689,7 @@ private:
         hooks_.AddDialogWithControls(window_);
         chart_.dark = static_cast<bool>(hooks_);
         chart_.describe();
-        seen_starts_ = doujin::start_log.size();
+        seen_generation_ = doujin::start_log.generation();
         SetTimer(window_, stats_timer, 1000, nullptr);
         ready_ = true;
         layout();
@@ -1574,17 +1705,17 @@ private:
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
         chart_.slice.format = format > 0 ? std::optional<Format>(static_cast<Format>(format - 1)) : std::nullopt;
         chart_.slice.recent_only = pick(id_stats_window) == 1;
-        chart_.reset_view();  // a new slice: fit its data
+        chart_.filters_changed();  // a new slice: re-read and fit its data
         InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
         chart_.describe();
     }
 
     // Once a second: redraw only when a start was recorded (or the theme changed).
     void refresh() {
-        const auto starts = doujin::start_log.size();
+        const auto generation = doujin::start_log.generation();
         const bool dark = static_cast<bool>(hooks_);
-        if (starts == seen_starts_ && dark == chart_.dark) return;
-        seen_starts_ = starts;
+        if (generation == seen_generation_ && dark == chart_.dark) return;
+        seen_generation_ = generation;
         chart_.dark = dark;
         InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
         chart_.describe();
@@ -1623,7 +1754,7 @@ private:
             throw std::runtime_error("Location picker unavailable.");
         picker->SetOptions((choose_catalog ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) |
             FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
-        const fs::path current(text_of(window_, field));
+        const auto current = typed_path(text_of(window_, field));
         if (choose_catalog) {
             const COMDLG_FILTERSPEC types[]{{L"SQLite catalogs", L"*.sqlite;*.sqlite3;*.db"},
                                             {L"All files", L"*.*"}};
@@ -1640,13 +1771,13 @@ private:
         PWSTR native = nullptr;
         if (SUCCEEDED(picker->GetResult(selected.receive_ptr())) &&
             SUCCEEDED(selected->GetDisplayName(SIGDN_FILESYSPATH, &native))) {
-            SetDlgItemTextW(window_, field, native);
+            SetDlgItemTextW(window_, field, shown_path(native).c_str());
             CoTaskMemFree(native);
         }
     }
 
     void open_folder(int field) {
-        const fs::path current(text_of(window_, field));
+        const auto current = typed_path(text_of(window_, field));
         const auto folder = field == id_cache ? current.parent_path() : current;
         if (folder.empty() || !folder.is_absolute() || !fs::is_directory(folder) ||
             reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
@@ -1656,7 +1787,7 @@ private:
     static constexpr short nominal_width = 300, nominal_height = 208;
     static constexpr UINT_PTR stats_timer = 1;
     StatsChart chart_;
-    std::size_t seen_starts_ = 0;
+    std::uint64_t seen_generation_ = 0;
     HWND window_ = nullptr;
     HWND tips_ = nullptr;
     HICON folder_icon_ = nullptr;
@@ -1787,6 +1918,13 @@ void report_job(const Handle& job, std::string_view role) noexcept {
 
 void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& job, Handle& running,
                   Handle& reader, fs::path& worker, bool background = false) {
+    // A configured catalog that has gone missing is never silently recreated (owner decision
+    // 2026-12-04); only the default location is created on first use.
+    std::error_code missing;
+    if (!doujin::paths::same_path(cache.wstring(), default_catalog().wstring()) && !fs::exists(cache, missing))
+        throw std::runtime_error(utf8(L"The catalog at " + shown_path(cache) +
+                                      L" is missing. Choose it again in Preferences \x2192 Tools \x2192 DoujinStyle, "
+                                      L"or use Reset page there for the default location."));
     // The entire idle job is a native executable, not a Python entrypoint.
     const bool native_idle = arguments.starts_with(L" --idle-backfill ");
     // Foreground callers construct these fixed prefixes; user-controlled paths

@@ -3181,13 +3181,7 @@ private:
     // track, and the archive requests and bytes it took since `ranges_before` / `bytes_before`.
     void record_start(std::uint64_t us, doujin::stats::Prior prior, doujin::stats::Kind kind,
                       doujin::stats::Outcome outcome, unsigned ranges_before, std::uint64_t bytes_before) const {
-        const auto field = [&](const char* key) {
-            const auto found = descriptor_.metadata.find(key);
-            return found == descriptor_.metadata.end() ? std::string{} : found->second;
-        };
-        auto title = field("TITLE");
-        if (title.empty()) title = descriptor_.filename;
-        const auto track = doujin::start_log.track({descriptor_path_, title, field("ALBUM"), descriptor_.release_id});
+        const auto track = doujin::start_log.track(descriptor_path_);  // the list looks up the rest
         const auto requests = archive_resource_ ? archive_resource_->range_count() - ranges_before : 0U;
         const auto bytes = archive_resource_ ? archive_resource_->body_bytes() - bytes_before : 0;
         const auto host = mediafire_share(descriptor_.url) ? doujin::stats::Host::mediafire
