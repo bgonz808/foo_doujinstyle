@@ -258,6 +258,15 @@ void timeline_event(std::chrono::steady_clock::time_point at, std::chrono::stead
     }
 }
 
+// A lock another reader holds; a wait of 250 ms or more is a timeline event naming it.
+template <class Lock, class Abort>
+void wait_for_lock(Lock& lock, Abort& abort, const char* what) {
+    const auto began = std::chrono::steady_clock::now();
+    while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
+    const auto waited = std::chrono::steady_clock::now() - began;
+    if (waited >= std::chrono::milliseconds(250)) timeline_event(began, waited, what);
+}
+
 // Which stage a named operation is (none: not a start stage).
 std::optional<std::size_t> stage_index(std::string_view stage) {
     if (stage == "MediaFire share-page resolution" || stage == "MEGA public-file resolution") return 0;
@@ -961,7 +970,7 @@ public:
                                                    const std::optional<doujin::ZipLocator>& locator,
                                                    abort_callback& abort) {
         std::unique_lock<std::timed_mutex> lock(member_mutex_, std::defer_lock);
-        while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
+        wait_for_lock(lock, abort, "waited for another read of the archive directory");
         abort.check();
         return members_.locate(name, locator, [&] {
             const doujin::ZipReadAt read = [&](auto offset, auto data) {
@@ -1167,6 +1176,7 @@ private:
                                       "on a new one); a new connection per request this session",
                                       health.stalled_seconds(), health.new_median());
                         console::print(("DoujinStyle: " + key + ": " + text).c_str());
+                        timeline_event(Clock::now(), {}, key + ": " + text);
                     }
                     if (seconds >= 2.0) {
 #ifdef WINHTTP_OPTION_REQUEST_TIMES
@@ -1465,10 +1475,11 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
     }
     const auto queued = PlaybackClock::now();
     std::unique_lock<std::timed_mutex> lock(slot->open, std::defer_lock);
-    while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
+    wait_for_lock(lock, abort, "waited for the archive to open (another start opening it)");
     abort.check();
     if (auto live = slot->resource.lock()) {
         if (reused) *reused = true;
+        timeline_event(std::chrono::steady_clock::now(), {}, "reusing the open archive session");
         console::print(("DoujinStyle: reusing archive session | waited " +
                         elapsed_text(queued) + " for archive open").c_str());
         if (keep) keep_session(url + "\n" + referrer, live);
@@ -1712,7 +1723,7 @@ public:
             std::uint64_t target;
             {
                 std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
-                while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
+                wait_for_lock(lock, abort, "waited for the member's decompressor (checkpoints)");
                 checkpoints_.apply_retention();
                 target = checkpoints_.next_missing_after(checked);
             }
@@ -1738,7 +1749,7 @@ public:
         for (;;) {
             abort.check();
             std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
-            while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
+            wait_for_lock(lock, abort, "waited for the member's decompressor (another reader)");
             if (failure_) std::rethrow_exception(failure_);
             auto* cached = prefix_.contains(at, end, size()) ? &prefix_ : nullptr;
             if (!cached && resumed_ && resumed_->contains(at, end, size())) cached = resumed_.get();
