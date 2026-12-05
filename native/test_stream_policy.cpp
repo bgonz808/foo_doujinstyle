@@ -29,4 +29,23 @@ int main() {
     assert(doujin::stream::stop_reason(settings, 7 * mib, 8 * mib, 20 * mib, 0.5) == Stop::jumped);
     assert(doujin::stream::stop_reason(settings, 20 * mib + settings.max_lead + 1, 8 * mib, 20 * mib, 0.5) == Stop::jumped);
     assert(doujin::stream::stop_reason(settings, 12 * mib, 8 * mib, 20 * mib, settings.idle_seconds + 1) == Stop::idle);
+
+    // At most max_streams per archive; zero turns streaming off.
+    assert(doujin::stream::room_for(settings, settings.max_streams - 1));
+    assert(!doujin::stream::room_for(settings, settings.max_streams));
+    Settings none = settings;
+    none.max_streams = 0;
+    assert(!doujin::stream::room_for(none, 0));
+
+    // Received bytes are released once the reader is keep_behind past them.
+    assert(!doujin::stream::releasable(settings, 10 * mib, 10 * mib + settings.keep_behind - 1));
+    assert(doujin::stream::releasable(settings, 10 * mib, 10 * mib + settings.keep_behind));
+
+    // Readers within one window of the stream's front wait for it; past that they request themselves.
+    const auto zone = doujin::stream::wait_zone(20 * mib, 100 * mib, 2 * mib);
+    assert(zone.first == 20 * mib && zone.second == 22 * mib - 1);
+    const auto near_end = doujin::stream::wait_zone(99 * mib, 100 * mib, 2 * mib);
+    assert(near_end.first == 99 * mib && near_end.second == 100 * mib - 1);
+    const auto done = doujin::stream::wait_zone(100 * mib, 100 * mib, 2 * mib);
+    assert(done.first > done.second);
 }

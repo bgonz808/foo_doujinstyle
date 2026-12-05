@@ -92,4 +92,15 @@ int main() {
         consumed.insert(4000, bytes_at(4000, 1000));
         assert(consumed.copy(2100, out.data(), 1) == 1);
     }
+    {
+        // Where the cached bytes starting at a position end, across adjacent spans.
+        doujin::SpanCache runs(8, 1 << 20);
+        runs.insert(1000, bytes_at(1000, 500));
+        runs.insert(1500, bytes_at(1500, 500));
+        runs.insert(3000, bytes_at(3000, 100));
+        assert(runs.covered_until(1200) == 2000);
+        assert(runs.covered_until(2000) == 2000);
+        assert(runs.covered_until(900) == 900);
+        assert(runs.covered_until(3050) == 3100);
+    }
 }

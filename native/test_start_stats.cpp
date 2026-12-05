@@ -224,7 +224,9 @@ int main() {
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::first_byte)]) == "First byte");
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::throughput)]) == "Throughput");
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::window)]) == "Window");
-    assert(category_count(Kind::first_byte) == 2 && category_count(Kind::throughput) == 2);
+    assert(category_count(Kind::first_byte) == 2);
+    // One long streamed request's speed, apart from windowed requests.
+    assert(category_count(Kind::throughput) == 3 && std::string_view(category_names(Kind::throughput)[2]) == "Streamed");
     assert(std::string_view(category_names(Kind::throughput)[0]) == "New connection (cold)");
     assert(category_count(Kind::window) == 5);
     // A streamed read: one long request serving a sequential reader.
