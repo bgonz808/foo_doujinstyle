@@ -36,8 +36,9 @@ private:
     Clock::time_point next_{};
 };
 
-// At most this many requests a second to DoujinStyle (PROPOSAL 3; the owner floated up to 5).
-inline constexpr int site_requests_per_second = 3;
+// At most this many requests a second to DoujinStyle (owner decision 2026-12-05: "6 per second
+// burst is admissible").
+inline constexpr int site_requests_per_second = 6;
 
 inline Pacer& site_pacer() {
     static Pacer pacer(std::chrono::duration_cast<Pacer::Clock::duration>(std::chrono::seconds(1)) /
