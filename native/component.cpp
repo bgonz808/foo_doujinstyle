@@ -1111,7 +1111,8 @@ OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
 // `keep`: a playback open; the session is kept between tracks and becomes the active one. Other
 // opens (art, background readers) share a live session but never keep or demote one.
 std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const std::string& referrer, abort_callback& abort,
-                                                 OpeningWindow opening = std::nullopt, bool keep = false) {
+                                                 OpeningWindow opening = std::nullopt, bool keep = false,
+                                                 bool* reused = nullptr) {
     struct OpenSlot {
         std::timed_mutex open;
         std::weak_ptr<RangeObject> resource;
@@ -1139,6 +1140,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
     while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
     abort.check();
     if (auto live = slot->resource.lock()) {
+        if (reused) *reused = true;
         console::print(("DoujinStyle: reusing archive session | waited " +
                         elapsed_text(queued) + " for archive open").c_str());
         if (keep) keep_session(url + "\n" + referrer, live);
@@ -1660,7 +1662,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                                       abort_callback& abort, doujin::ReadClass klass,
                                       std::shared_ptr<SeekLearning>* learning,
                                       std::optional<std::uint32_t>* track_kbps = nullptr,
-                                      const SeekMapSaved& saved = {}) {
+                                      const SeekMapSaved& saved = {}, bool* start_known = nullptr) {
     try {
         const auto end = entry.offset + entry.size;
         std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
@@ -1699,6 +1701,8 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                 save_seek_map(file, *meta, known);
             }
         }
+        // For the start log: the first track starts at the audio; a saved point needed no search.
+        if (start_known) *start_known = !frames.start || !learned;
         if (track_kbps) {
             // This track's own average once both of its ends are in the map (else the image's stays).
             std::optional<std::uint64_t> end_sample;
@@ -2603,6 +2607,9 @@ public:
         budgeted_source_.reset();
         seek_learning_.reset();
         track_kbps_.reset();
+        session_reused_ = start_known_ = false;
+        ranges_at_open_ = 0;
+        storage_ = doujin::stats::Storage::plain;
         budgeted_member_.reset();
         archive_resource_.reset();
         first_audio_ = true;
@@ -2624,7 +2631,9 @@ public:
             if (!descriptor_.referrer.empty()) locator += "." + doujin::encode_hex(descriptor_.referrer);
             playback_stage("ZIP member open", [&] {
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort,
-                                                        member_opening(descriptor_.member_data), playback_);
+                                                        member_opening(descriptor_.member_data), playback_,
+                                                        &session_reused_);
+                ranges_at_open_ = archive_resource_->range_count();
                 const auto& resource = archive_resource_;
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data
@@ -2653,6 +2662,9 @@ public:
                     // are excluded: their track-start seek is deliberate and bounded by seek points.
                     const auto storage = entry->method == 0 ? doujin::MemberStorage::stored
                                                             : doujin::MemberStorage::compressed;
+                    storage_ = descriptor_.container == "rar" ? doujin::stats::Storage::rar
+                             : entry->method == 0             ? doujin::stats::Storage::stored
+                                                              : doujin::stats::Storage::compressed;
                     if (metadata_pending_ && !descriptor_.track_frames &&
                         (entry->method == 0 || playback_member_) &&
                         doujin::startup_budget_needed(storage, entry->packed_size)) {
@@ -2681,7 +2693,7 @@ public:
                             std::to_string(entry->offset) + ":" + std::to_string(entry->size) + ":" +
                             std::to_string(entry->crc), *descriptor_.track_frames, abort,
                             doujin::read_class(reader_role(), 0), playback_ ? &seek_learning_ : nullptr,
-                            &track_kbps_, heal);
+                            &track_kbps_, heal, &start_known_);
                         RangeCursor::Observer observer;
                         if (seek_learning_)
                             observer = [learning = seek_learning_](std::uint64_t at, std::span<const std::uint8_t> bytes) {
@@ -2799,6 +2811,13 @@ public:
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(PlaybackClock::now() - started).count();
                 doujin::archive_playback_stats.seek(static_cast<std::uint64_t>(ms), bool(playback_member_),
                                                     after.queries > before.queries, restored != 0, advanced);
+                if (playback_) {
+                    // Start log: a seek served from cache, or one a checkpoint restore made direct.
+                    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - started).count();
+                    const bool cached = archive_resource_ && archive_resource_->range_count() == ranges;
+                    record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, restored != 0, true),
+                                 doujin::stats::Kind::seek);
+                }
                 console::print(("DoujinStyle: seek to first decoded audio | target " + doujin::trace_duration(seconds) +
                                 " | " + elapsed_text(started) +
                                 " | " + std::to_string(archive_resource_->body_bytes() - bytes) +
@@ -2816,14 +2835,24 @@ public:
             if (playback_deflate_.is_valid()) playback_deflate_->start_coalescing();
             if (budgeted_source_.is_valid()) budgeted_source_->permit_playback_reads();
             if (archive_resource_ && metadata_pending_) archive_resource_->report("first decoded audio");
+            bool familiar = false;
             if (archive_resource_ && playback_) {
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(PlaybackClock::now() - decode_started_).count();
                 std::error_code error;
                 const auto saved_metadata = std::filesystem::is_regular_file(metadata_path_, error);
-                const auto familiar = doujin::archive_playback_stats.start(
+                familiar = doujin::archive_playback_stats.start(
                     fingerprint_.empty() ? descriptor_path_ : fingerprint_, saved_metadata, static_cast<std::uint64_t>(ms));
                 console::print((std::string("DoujinStyle: archive startup | ") + (familiar ? "familiar" : "new") +
                                 " reference | " + elapsed_text(decode_started_) + " to first decoded audio").c_str());
+            }
+            if (playback_) {
+                // Start log (start_stats.hpp): a CUE track's start is known when no search was
+                // needed; a whole file's when its reference is familiar (metadata already saved).
+                const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - decode_started_).count();
+                const bool cached = archive_resource_ && archive_resource_->range_count() == ranges_at_open_;
+                const bool known = descriptor_.track_frames ? start_known_ : familiar;
+                record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, known, session_reused_),
+                             descriptor_.track_frames ? doujin::stats::Kind::cue_track : doujin::stats::Kind::file_start);
             }
             if (metadata_pending_)
                 console::print(("DoujinStyle: decode start to first audio " +
@@ -3102,6 +3131,22 @@ private:
     doujin::track_range::Window range_{std::nullopt};  // CUE track window (whole member when absent)
     std::shared_ptr<SeekLearning> seek_learning_;  // saved into the image's seek map when released
     std::optional<std::uint32_t> track_kbps_;      // CUE track's own average bitrate, when resolved
+    // One start or seek in the session's start log, with this reference's host, storage and format.
+    void record_start(std::uint64_t us, doujin::stats::Prior prior, doujin::stats::Kind kind) const {
+        const auto host = mediafire_share(descriptor_.url) ? doujin::stats::Host::mediafire
+                        : mega_share(descriptor_.url)      ? doujin::stats::Host::mega
+                                                           : doujin::stats::Host::direct;
+        const auto codec = descriptor_.technical_text.find("CODEC");
+        doujin::start_log.record({us, prior, host, storage_,
+                                  doujin::stats::format_of(codec == descriptor_.technical_text.end()
+                                                               ? std::string_view{} : std::string_view(codec->second)),
+                                  kind});
+    }
+
+    // For the start log (start_stats.hpp): what was known before this start.
+    bool session_reused_ = false, start_known_ = false;
+    unsigned ranges_at_open_ = 0;
+    doujin::stats::Storage storage_ = doujin::stats::Storage::plain;
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
     // compete with playback for the archive's one transport.
     doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::background; }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "start_stats.hpp"
+
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -64,4 +66,6 @@ private:
 };
 
 inline ArchivePlaybackStats archive_playback_stats;
+// Every start and seek this session, for the preferences page's time-to-first-audio charts.
+inline stats::StartLog start_log;
 }

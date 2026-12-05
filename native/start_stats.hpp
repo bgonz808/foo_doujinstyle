@@ -41,6 +41,14 @@ struct Slice {
     bool recent_only = false;
 };
 
+// The most informed thing that applied to a start: served from cache (no request needed), a start
+// position already known (no search), a warm session (no link resolution or directory read).
+inline Prior prior_of(bool cached, bool known_start, bool warm_session) {
+    if (cached) return Prior::cached;
+    if (known_start) return Prior::known_start;
+    return warm_session ? Prior::warm_session : Prior::nothing;
+}
+
 inline Format format_of(std::string_view codec) {
     if (codec == "FLAC") return Format::flac;
     if (codec == "MP3") return Format::mp3;
