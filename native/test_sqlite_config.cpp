@@ -4,6 +4,27 @@
 // for interfaces we never call (a later use fails to link instead of misbehaving).
 #include "sqlite3.h"
 #include <cassert>
+#include <filesystem>
+#include <string>
+
+namespace {
+// PRAGMA synchronous of a fresh WAL database (what the live catalog runs as).
+int wal_synchronous() {
+    const auto path = std::filesystem::temp_directory_path() / "doujin_test_sqlite_config.sqlite";
+    std::filesystem::remove(path);
+    sqlite3* db = nullptr;
+    assert(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
+    assert(sqlite3_exec(db, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_stmt* row = nullptr;
+    assert(sqlite3_prepare_v2(db, "PRAGMA synchronous", -1, &row, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(row) == SQLITE_ROW);
+    const int level = sqlite3_column_int(row, 0);
+    sqlite3_finalize(row);
+    sqlite3_close(db);
+    for (const auto* suffix : {"", "-wal", "-shm"}) std::filesystem::remove(path.string() + suffix);
+    return level;
+}
+}  // namespace
 
 int main() {
     // Already set before this change.
@@ -17,6 +38,11 @@ int main() {
     assert(sqlite3_compileoption_used("OMIT_SHARED_CACHE"));
     assert(sqlite3_compileoption_used("OMIT_DECLTYPE"));
     assert(sqlite3_compileoption_used("DEFAULT_MEMSTATUS=0"));
+    // USER DECISION 2026-12-04: WAL commits do not wait for the disk (NORMAL, SQLite's own advice
+    // for WAL). A power cut can lose the last few commits but never corrupts the catalog; the
+    // catalog is re-derivable (idle indexing redoes, playback re-sends heals).
+    assert(sqlite3_compileoption_used("DEFAULT_WAL_SYNCHRONOUS=1"));
+    assert(wal_synchronous() == 1);
     // Kept on purpose: the catalog uses the progress handler and several threads.
     assert(!sqlite3_compileoption_used("OMIT_PROGRESS_CALLBACK"));
     assert(!sqlite3_compileoption_used("THREADSAFE=0"));
