@@ -2,11 +2,15 @@
 #include <foobar2000/SDK/coreDarkMode.h>
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
-#include "catalog_status.hpp"
 #include "thread_name.hpp"
 #include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
+#include "prefs_layout.hpp"
+#include "stats_view.hpp"
+#include "trace_time.hpp"
+#include "doujin_settings.hpp"
 #include "descriptor.hpp"
+#include "heal_settle.hpp"
 #include "host_zlib.hpp"
 #include "result_projection.hpp"
 #include "facet_sort.hpp"
@@ -52,6 +56,10 @@ constexpr int id_bangumi = 135;
 constexpr int id_grid = 136, id_month = 137, id_all_time = 138, id_forward = 139;
 constexpr int id_sort = 140, id_tag_filter = 141, id_format_filter = 142, id_ready_filter = 143;
 constexpr int id_sort_label = 144, id_tag_clear = 145, id_format_clear = 146;
+constexpr int id_pref_catalog_title = 147, id_pref_tracks_title = 148, id_pref_tracks_hint = 149;
+constexpr int id_pref_order_title = 150, id_pref_order = 151;
+constexpr int id_stats_title = 152, id_stats_summary = 153, id_stats_kind = 154, id_stats_host = 155;
+constexpr int id_stats_storage = 156, id_stats_format = 157, id_stats_window = 158, id_stats_chart = 159;
 constexpr std::array layer_labels{L"Browse pages", L"Release details", L"Download links",
                                   L"ZIP directories", L"Track metadata", L"Covers"};
 // These indices are persisted as a bitmask. The worker deepens the catalog before browsing.
@@ -249,15 +257,1118 @@ HWND make_control(HWND window, const wchar_t* klass, const wchar_t* value, DWORD
     return item;
 }
 
+// The Catalog Number source order is stored by its Advanced entry; the page edits that entry.
+advconfig_entry_string::ptr catalog_order_entry() {
+    advconfig_entry_string::ptr entry;
+    advconfig_entry::g_find_t(entry, catalog_priority_guid);
+    return entry;
+}
+
+std::wstring catalog_order_text() {
+    pfc::string8 value;
+    if (const auto entry = catalog_order_entry(); entry.is_valid()) entry->get_state(value);
+    else value = catalog_priority_default;
+    return wide(value.c_str());
+}
+
 void open_index_status(HWND owner);
 void configure_catalog_queue();
+
+// foobar2000's colours for our windows, as every DoujinStyle window uses them: the host's own
+// colours (system colours in high contrast) and a field surface a step off the canvas.
+struct HostColors {
+    bool high_contrast = false, dark = false;
+    COLORREF canvas = 0, text = 0, selection = 0, surface = 0;
+};
+
+HostColors host_colors(const ui_config_manager::ptr& ui) {
+    HostColors colors;
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof contrast;
+    colors.high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
+        (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    colors.dark = !colors.high_contrast && ui && ui->is_dark_mode();
+    const auto from_host = [&](const GUID& id, COLORREF fallback) -> COLORREF {
+        t_ui_color result;
+        return !colors.high_contrast && ui && ui->query_color(id, result) ? result : fallback;
+    };
+    colors.canvas = from_host(ui_color_background, colors.dark ? RGB(31, 31, 31) : GetSysColor(COLOR_WINDOW));
+    colors.text = from_host(ui_color_text, colors.dark ? RGB(235, 235, 235) : GetSysColor(COLOR_WINDOWTEXT));
+    colors.selection = from_host(ui_color_selection, GetSysColor(COLOR_HIGHLIGHT));
+    colors.surface = colors.high_contrast ? colors.canvas : mix(colors.canvas, colors.text, colors.dark ? 7 : 3);
+    return colors;
+}
+
+using Bitmap = std::shared_ptr<std::remove_pointer_t<HBITMAP>>;
+
+// A picture file scaled to size x size, 32-bit BGRA (WIC; `wic` is created on first use).
+Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& path, UINT size) {
+    if (!wic.is_valid() && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                                    __uuidof(IWICImagingFactory), wic.receive_void_ptr())))
+        return {};
+    pfc::com_ptr_t<IWICBitmapDecoder> decoder;
+    pfc::com_ptr_t<IWICBitmapFrameDecode> frame;
+    pfc::com_ptr_t<IWICBitmapScaler> scaler;
+    pfc::com_ptr_t<IWICFormatConverter> pixels;
+    UINT width = 0, height = 0;
+    if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                              decoder.receive_ptr())) ||
+        FAILED(decoder->GetFrame(0, frame.receive_ptr())) || FAILED(frame->GetSize(&width, &height)) ||
+        width == 0 || height == 0 || width > 1024 || height > 1024)
+        return {};
+    if (FAILED(wic->CreateBitmapScaler(scaler.receive_ptr())) ||
+        FAILED(scaler->Initialize(frame.get_ptr(), size, size, WICBitmapInterpolationModeFant)) ||
+        FAILED(wic->CreateFormatConverter(pixels.receive_ptr())) ||
+        FAILED(pixels->Initialize(scaler.get_ptr(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+                                  nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return {};
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof info.bmiHeader;
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -static_cast<LONG>(size);
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* data = nullptr;
+    auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
+    if (!bitmap) return {};
+    std::shared_ptr<std::remove_pointer_t<HBITMAP>> image(bitmap, [](HBITMAP value) { DeleteObject(value); });
+    if (FAILED(pixels->CopyPixels(nullptr, size * 4, size * size * 4, static_cast<BYTE*>(data)))) return {};
+    return image;
+}
+
+// The DoujinStyle site icon (the cached favicon) for our windows' title bars: made once the favicon
+// is on disk, then kept for the session.
+HICON site_icon() {
+    static HICON icon = nullptr;
+    if (icon) return icon;
+    pfc::com_ptr_t<IWICImagingFactory> wic;
+    const auto size = static_cast<UINT>(std::max(16, GetSystemMetrics(SM_CXSMICON)));
+    const auto bitmap = decode_image(wic, profile_directory() / L"Artwork" / L"site-icon.img", size);
+    if (!bitmap) return nullptr;
+    const auto stride = ((size + 15) / 16) * 2;
+    std::vector<unsigned char> mask_bits(stride * size, 0);
+    const auto mask = CreateBitmap(static_cast<int>(size), static_cast<int>(size), 1, 1, mask_bits.data());
+    if (!mask) return nullptr;
+    ICONINFO info{TRUE, 0, 0, mask, bitmap.get()};
+    icon = CreateIconIndirect(&info);
+    DeleteObject(mask);
+    return icon;
+}
+
+// The starts in a picked bin (owner decision 2026-12-04): one row each - time, what was known,
+// host, archive, format, kind, release > track, requests, bytes. Ctrl+C copies the selected rows
+// (all when none are selected) as tab-separated text for bug reports; Enter or a double-click
+// shows the track in its playlist; "Open release page" opens it on DoujinStyle. One window,
+// refilled by each pick. It looks like the search window: the site icon, foobar2000's colours and
+// fonts (the list themed by hand, as the search window's are - the core's dark-mode hooks would
+// swap a report ListView for their own list control, losing its header colours and our rows).
+class StartsPopup : private message_filter, private ui_config_callback {
+public:
+    static StartsPopup& get() {
+        static StartsPopup popup;
+        return popup;
+    }
+
+    void show(HWND owner, const std::wstring& title, std::vector<doujin::stats::Detail> rows) {
+        rows_ = std::move(rows);
+        if (!window_) {
+            const DialogTemplate spec{{WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER | DS_SETFONT,
+                                       0, 0, 0, 0, 470, 170}};
+            if (!CreateDialogIndirectParamW(core_api::get_my_instance(), &spec.dialog, owner, dispatch,
+                                            reinterpret_cast<LPARAM>(this)) || !window_)
+                return;
+            message_loop::get()->add_message_filter(this);
+        }
+        SetWindowTextW(window_, title.c_str());
+        fill();
+        ShowWindow(window_, SW_SHOWNORMAL);
+        SetForegroundWindow(window_);
+        SetFocus(GetDlgItem(window_, list_id));
+    }
+
+private:
+    static constexpr int list_id = 201, show_id = 202, release_id = 203, copy_id = 204, status_id = 205,
+                         select_all_id = 206;
+
+    static INT_PTR CALLBACK dispatch(HWND window, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+        auto* self = reinterpret_cast<StartsPopup*>(GetWindowLongPtrW(window, DWLP_USER));
+        if (msg == WM_INITDIALOG) {
+            self = reinterpret_cast<StartsPopup*>(lp);
+            SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(self));
+            self->window_ = window;
+        }
+        if (!self) return FALSE;
+        try {
+            switch (msg) {
+            case WM_INITDIALOG: self->create(); return TRUE;
+            case WM_SIZE: self->layout(); return TRUE;
+            case WM_COMMAND:
+                if (LOWORD(wp) == IDCANCEL) DestroyWindow(window);
+                if (LOWORD(wp) == show_id) self->show_in_playlist();
+                if (LOWORD(wp) == release_id) self->open_release();
+                if (LOWORD(wp) == copy_id) self->copy();
+                return TRUE;
+            case WM_NOTIFY: {
+                const auto* header = reinterpret_cast<const NMHDR*>(lp);
+                if (header->idFrom != list_id || (header->code != NM_DBLCLK && header->code != NM_RETURN)) return FALSE;
+                self->show_in_playlist();
+                return TRUE;
+            }
+            case WM_CONTEXTMENU:
+                if (reinterpret_cast<HWND>(wp) != GetDlgItem(window, list_id)) return FALSE;
+                self->context_menu(lp);
+                return TRUE;
+            case WM_NCDESTROY:
+                message_loop::get()->remove_message_filter(self);
+                if (self->ui_) self->ui_->remove_callback(self);
+                self->ui_.release();
+                self->window_ = nullptr;
+                self->hooks_.reset();
+                return FALSE;
+            default: return FALSE;
+            }
+        } catch (...) {
+            return FALSE;
+        }
+    }
+
+    bool pretranslate_message(MSG* msg) override {
+        if (!window_ || (msg->hwnd != window_ && !IsChild(window_, msg->hwnd))) return false;
+        if (msg->message == WM_KEYDOWN && msg->wParam == 'C' && GetKeyState(VK_CONTROL) < 0) {
+            copy();
+            return true;
+        }
+        if (msg->message == WM_KEYDOWN && msg->wParam == 'A' && GetKeyState(VK_CONTROL) < 0 &&
+            msg->hwnd == GetDlgItem(window_, list_id)) {
+            ListView_SetItemState(msg->hwnd, -1, LVIS_SELECTED, LVIS_SELECTED);
+            return true;
+        }
+        return IsDialogMessageW(window_, msg) != FALSE;
+    }
+
+    // The header's text in the window's text colour (the dark header theme leaves it dark).
+    static LRESULT CALLBACK list_input(HWND list, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) noexcept {
+        const auto* self = reinterpret_cast<const StartsPopup*>(data);
+        if (msg == WM_NOTIFY && lp) {
+            auto* draw = reinterpret_cast<NMCUSTOMDRAW*>(lp);
+            if (draw->hdr.code == NM_CUSTOMDRAW && draw->hdr.hwndFrom == ListView_GetHeader(list)) {
+                if (draw->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (draw->dwDrawStage == CDDS_ITEMPREPAINT) {
+                    SetTextColor(draw->hdc, self->text_);
+                    return CDRF_DODEFAULT;
+                }
+            }
+        }
+        if (msg == WM_NCDESTROY) RemoveWindowSubclass(list, list_input, 1);
+        return DefSubclassProc(list, msg, wp, lp);
+    }
+
+    void ui_colors_changed() override { if (window_) apply_palette(); }
+    void ui_fonts_changed() override { if (window_) apply_fonts(); }
+
+    void apply_palette() {
+        const auto colors = host_colors(ui_);
+        text_ = colors.text;
+        const auto list = GetDlgItem(window_, list_id);
+        SetWindowTheme(list, colors.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+        if (const auto header = ListView_GetHeader(list))
+            SetWindowTheme(header, colors.dark ? L"DarkMode_ItemsView" : nullptr, nullptr);
+        ListView_SetBkColor(list, colors.surface);
+        ListView_SetTextBkColor(list, CLR_NONE);
+        ListView_SetTextColor(list, colors.text);
+        RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+
+    // foobar2000's fonts: its list font for the list, its default font for the rest.
+    void apply_fonts() {
+        const auto standard = reinterpret_cast<HFONT>(SendMessageW(window_, WM_GETFONT, 0, 0));
+        const auto configured = ui_ ? ui_->query_font(ui_font_default) : nullptr;
+        const auto listed = ui_ ? ui_->query_font(ui_font_lists) : nullptr;
+        const auto body = configured ? configured : standard;
+        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL)})
+            SendDlgItemMessageW(window_, id, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
+        SendDlgItemMessageW(window_, list_id, WM_SETFONT, reinterpret_cast<WPARAM>(listed ? listed : body), TRUE);
+        autosize();
+    }
+
+    void autosize() {
+        const auto list = GetDlgItem(window_, list_id);
+        for (int column = 0; column < 9; ++column) ListView_SetColumnWidth(list, column, LVSCW_AUTOSIZE_USEHEADER);
+    }
+
+    // Right-click (or the menu key): the same actions as the buttons and keys.
+    void context_menu(LPARAM at) {
+        const auto list = GetDlgItem(window_, list_id);
+        POINT point{GET_X_LPARAM(at), GET_Y_LPARAM(at)};
+        if (at == -1) {
+            RECT row{};
+            const int focused = current();
+            if (focused < 0 || !ListView_GetItemRect(list, focused, &row, LVIR_BOUNDS)) GetClientRect(list, &row);
+            point = {row.left + 8, row.bottom};
+            ClientToScreen(list, &point);
+        }
+        const auto menu = CreatePopupMenu();
+        if (!menu) return;
+        const UINT row_state = current() >= 0 ? MF_STRING : MF_GRAYED;
+        AppendMenuW(menu, row_state, show_id, L"&Show in playlist\tEnter");
+        AppendMenuW(menu, row_state, release_id, L"Open &release page");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, rows_.empty() ? MF_GRAYED : MF_STRING, copy_id, L"&Copy\tCtrl+C");
+        AppendMenuW(menu, rows_.empty() ? MF_GRAYED : MF_STRING, select_all_id, L"Select &all\tCtrl+A");
+        const auto chosen = static_cast<int>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window_, nullptr));
+        DestroyMenu(menu);
+        if (chosen == select_all_id) {
+            ListView_SetItemState(list, -1, LVIS_SELECTED, LVIS_SELECTED);  // a block macro: keep the braces
+        } else if (chosen) {
+            SendMessageW(window_, WM_COMMAND, static_cast<WPARAM>(chosen), 0);
+        }
+    }
+
+    void create() {
+        const auto add = [&](const wchar_t* klass, const wchar_t* text, DWORD style, int id, DWORD ex = 0) {
+            const auto child = make_control(window_, klass, text, style, id, {0, 0, 10, 10}, ex);
+            SendMessageW(child, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), TRUE);
+            return child;
+        };
+        const auto list = add(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS, list_id, WS_EX_CLIENTEDGE);
+        ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        constexpr std::array<const wchar_t*, 9> columns{L"Time", L"Known before", L"Host", L"Archive", L"Format",
+                                                        L"Kind", L"Release \x203a track", L"Requests", L"Bytes"};
+        for (int column = 0; column < static_cast<int>(columns.size()); ++column) {
+            LVCOLUMNW spec{};
+            spec.mask = LVCF_TEXT | LVCF_FMT;
+            spec.fmt = column >= 7 || column == 0 ? LVCFMT_RIGHT : LVCFMT_LEFT;
+            spec.pszText = const_cast<wchar_t*>(columns[static_cast<std::size_t>(column)]);
+            ListView_InsertColumn(list, column, &spec);
+        }
+        add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, status_id);
+        add(L"BUTTON", L"&Show in playlist", WS_TABSTOP | BS_DEFPUSHBUTTON, show_id);
+        add(L"BUTTON", L"Open &release page", WS_TABSTOP, release_id);
+        add(L"BUTTON", L"&Copy", WS_TABSTOP, copy_id);
+        add(L"BUTTON", L"Close", WS_TABSTOP, IDCANCEL);
+        // The dialog and its buttons through the core's dark-mode hooks; the list by hand (above).
+        hooks_ = std::make_unique<fb2k::CCoreDarkModeHooks>();
+        hooks_->AddDialog(window_);
+        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL)})
+            hooks_->AddCtrlAuto(GetDlgItem(window_, id));
+        SetWindowSubclass(list, list_input, 1, reinterpret_cast<DWORD_PTR>(this));
+        ui_ = ui_config_manager::tryGet();
+        if (ui_) ui_->add_callback(this);
+        if (const auto icon = site_icon()) SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+        apply_fonts();
+        apply_palette();
+        layout();
+    }
+
+    void layout() {
+        RECT client{}, units{0, 0, 4, 8};
+        if (!GetClientRect(window_, &client) || !MapDialogRect(window_, &units) || !units.right) return;
+        const auto w = static_cast<int>(client.right * 4 / units.right), h = static_cast<int>(client.bottom * 8 / units.bottom);
+        const auto place = [&](int id, int left, int top, int right, int bottom) {
+            RECT box{left, top, right, bottom};
+            MapDialogRect(window_, &box);
+            MoveWindow(GetDlgItem(window_, id), box.left, box.top, std::max<LONG>(0, box.right - box.left),
+                       std::max<LONG>(0, box.bottom - box.top), TRUE);
+        };
+        const int row = h - 6 - 14;
+        place(list_id, 6, 6, w - 6, row - 4);
+        place(IDCANCEL, w - 6 - 40, row, w - 6, row + 14);
+        place(copy_id, w - 6 - 84, row, w - 6 - 44, row + 14);
+        place(release_id, w - 6 - 160, row, w - 6 - 88, row + 14);
+        place(show_id, w - 6 - 228, row, w - 6 - 164, row + 14);
+        place(status_id, 6, row + 3, std::max(6, w - 6 - 232), row + 14);
+    }
+
+    void fill() {
+        const auto list = GetDlgItem(window_, list_id);
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+        ListView_DeleteAllItems(list);
+        const auto name = [](const auto& names, auto value) { return wide(names[static_cast<std::size_t>(value)]); };
+        for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
+            const auto& row = rows_[static_cast<std::size_t>(index)];
+            const std::wstring what = wide(row.track.album.empty() ? row.track.title
+                                                                   : row.track.album + " \xe2\x80\xba " + row.track.title);
+            const std::array<std::wstring, 9> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
+                name(doujin::stats::prior_names, row.prior), name(doujin::stats::host_names, row.host),
+                name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
+                name(doujin::stats::kind_names, row.kind), what, std::to_wstring(row.requests), std::to_wstring(row.bytes)};
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.iItem = index;
+            item.pszText = const_cast<wchar_t*>(cells[0].c_str());
+            ListView_InsertItem(list, &item);
+            for (int column = 1; column < static_cast<int>(cells.size()); ++column)
+                ListView_SetItemText(list, index, column, const_cast<wchar_t*>(cells[static_cast<std::size_t>(column)].c_str()));
+        }
+        autosize();
+        if (!rows_.empty()) ListView_SetItemState(list, 0, LVIS_FOCUSED | LVIS_SELECTED, LVIS_FOCUSED | LVIS_SELECTED);
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        status(std::to_wstring(rows_.size()) + (rows_.size() == 1 ? L" start" : L" starts"));
+    }
+
+    void status(const std::wstring& text) { SetDlgItemTextW(window_, status_id, text.c_str()); }
+
+    int current() const {
+        return ListView_GetNextItem(GetDlgItem(window_, list_id), -1, LVNI_FOCUSED);
+    }
+
+    void show_in_playlist() {
+        const auto index = current();
+        if (index < 0 || index >= static_cast<int>(rows_.size())) return;
+        const auto& wanted = rows_[static_cast<std::size_t>(index)].track.path;
+        const auto manager = playlist_manager::get();
+        const auto count = manager->get_playlist_count();
+        const auto active = manager->get_active_playlist();
+        // The active playlist first, then the others.
+        for (t_size step = 0; step < count; ++step) {
+            const auto playlist = active < count ? (active + step) % count : step;
+            const auto items = manager->playlist_get_item_count(playlist);
+            for (t_size item = 0; item < items; ++item) {
+                const auto handle = manager->playlist_get_item_handle(playlist, item);
+                if (!handle.is_valid() || pfc::stricmp_ascii(handle->get_path(), wanted.c_str()) != 0) continue;
+                manager->set_active_playlist(playlist);
+                manager->playlist_clear_selection(playlist);
+                manager->playlist_set_selection_single(playlist, item, true);
+                manager->playlist_set_focus_item(playlist, item);
+                manager->playlist_ensure_visible(playlist, item);
+                status(L"Shown in playlist");
+                return;
+            }
+        }
+        status(L"Not in any playlist");
+    }
+
+    void open_release() {
+        const auto index = current();
+        if (index < 0 || index >= static_cast<int>(rows_.size())) return;
+        const auto& id = rows_[static_cast<std::size_t>(index)].track.release_id;
+        if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos) {
+            status(L"No release page for this track");
+            return;
+        }
+        const auto url = L"https://doujinstyle.com/?p=page&type=1&id=" + wide(id);
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+            status(L"Could not open the release page");
+    }
+
+    void copy() {
+        const auto list = GetDlgItem(window_, list_id);
+        std::wstring text = L"Time\tKnown before\tHost\tArchive\tFormat\tKind\tRelease \x203a track\tRequests\tBytes\tReference\r\n";
+        std::size_t copied = 0;
+        const bool any_selected = ListView_GetSelectedCount(list) > 0;
+        for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
+            if (any_selected && !(ListView_GetItemState(list, index, LVIS_SELECTED) & LVIS_SELECTED)) continue;
+            text += wide(doujin::stats::row_text(rows_[static_cast<std::size_t>(index)])) + L"\r\n";
+            ++copied;
+        }
+        if (!OpenClipboard(window_)) return;
+        EmptyClipboard();
+        const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+        if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+            if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
+                std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
+                GlobalUnlock(memory);
+                if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+            } else {
+                GlobalFree(memory);
+            }
+        }
+        CloseClipboard();
+        status(L"Copied " + std::to_wstring(copied) + (copied == 1 ? L" row" : L" rows"));
+    }
+
+    HWND window_ = nullptr;
+    std::vector<doujin::stats::Detail> rows_;
+    std::unique_ptr<fb2k::CCoreDarkModeHooks> hooks_;  // fresh for each window
+    ui_config_manager::ptr ui_;
+    COLORREF text_ = 0;
+};
+
+// The preferences page's session histogram (owner requests 2026-12-04): time to first audio or to
+// a seek's first audio, stacked by what was known beforehand, drawn from every start's exact time
+// (stats_view.hpp computes every position). The first view fits the data's decades; the scroll
+// wheel zooms around the pointer (re-binning up to 80 per decade), dragging pans, double-click
+// toggles fitted/full; with the chart focused, + and - zoom, 0 resets, Ctrl+Left/Right pan.
+// Colours: the dataviz reference palette's first four slots, validated for both surfaces (adjacent
+// CVD dE >= 11; light contrast relieved by the legend's labels and the summary line); high
+// contrast uses system colours and hatching, so a category never depends on colour alone.
+class StatsChart {
+public:
+    enum class What { first_audio, file_starts, cue_starts, seeks };
+    What what = What::first_audio;
+    doujin::stats::Slice slice{};
+    bool dark = false;
+    HWND summary = nullptr;
+
+    static HWND create(HWND parent, int id, StatsChart* self) {
+        static const ATOM atom = [] {
+            WNDCLASSW type{};
+            type.style = CS_DBLCLKS;
+            type.lpfnWndProc = procedure;
+            type.hInstance = core_api::get_my_instance();
+            type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            type.lpszClassName = L"DoujinStyleStatsChart";
+            return RegisterClassW(&type);
+        }();
+        if (!atom) return nullptr;
+        return CreateWindowExW(0, L"DoujinStyleStatsChart", L"Time to first audio histogram",
+                               WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 0, 0, parent,
+                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), core_api::get_my_instance(), self);
+    }
+
+    std::vector<doujin::stats::Timed> query() const {
+        using doujin::stats::Kind;
+        auto filter = slice;
+        const auto one = [&](Kind kind) {
+            filter.kind = kind;
+            return doujin::start_log.samples(filter);
+        };
+        if (what == What::seeks) return one(Kind::seek);
+        if (what == What::file_starts) return one(Kind::file_start);
+        if (what == What::cue_starts) return one(Kind::cue_track);
+        auto both = one(Kind::file_start);
+        const auto cue = one(Kind::cue_track);
+        both.insert(both.end(), cue.begin(), cue.end());
+        return both;
+    }
+
+    // A filter changed: the next paint fits the new data.
+    void reset_view() {
+        view_.reset();
+        full_ = false;
+        selected_bar_ = -1;
+    }
+
+    // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
+    void describe() const {
+        if (!summary) return;
+        const auto samples = query();
+        const auto sorted = by_series(samples);
+        const auto& all = sorted[doujin::stats::priors];
+        std::vector<std::uint64_t> cancelled;
+        std::size_t failed = 0;
+        for (const auto& sample : samples) {
+            if (sample.outcome == doujin::stats::Outcome::cancelled) cancelled.push_back(sample.us);
+            if (sample.outcome == doujin::stats::Outcome::failed) ++failed;
+        }
+        std::sort(cancelled.begin(), cancelled.end());
+        const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
+        std::wstring text;
+        if (all.empty() && cancelled.empty() && !failed) {
+            text = L"No" + noun + L" yet this session";
+        } else {
+            text = std::to_wstring(all.size()) + noun;
+            if (!all.empty()) {
+                text += L" \x00b7 median " + time(doujin::charts::quantile(all, 0.5));
+                // Kaplan-Meier: cancellations as "at least this long" (owner decision 2026-12-04).
+                if (!cancelled.empty()) {
+                    const auto corrected = doujin::charts::km_quantile(all, cancelled, 0.5);
+                    text += L" (" + (corrected ? time(*corrected) : std::wstring(L"\x2014")) + L" \x00b7 " +
+                            std::to_wstring(cancelled.size()) + L" cancelled)";
+                }
+                text += L" \x00b7 p95 " + time(doujin::charts::quantile(all, 0.95));
+            } else if (!cancelled.empty()) {
+                text += L" \x00b7 " + std::to_wstring(cancelled.size()) + L" cancelled";
+            }
+            if (failed) text += L" \x00b7 " + std::to_wstring(failed) + L" failed";
+        }
+        SetWindowTextW(summary, text.c_str());
+    }
+
+private:
+    static constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
+                                                                            L"Start known", L"Cached"};
+    using Sorted = std::array<std::vector<std::uint64_t>, doujin::stats::priors + 1>;
+    struct Row {
+        int top, bottom, series;  // series: a prior, or priors for all shown
+    };
+    struct Colors {
+        COLORREF surface, text, muted, grid;
+        std::array<COLORREF, doujin::stats::priors> series;
+        bool hatch;
+    };
+
+    static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
+
+    // Each prior's completed times, then all shown, sorted (exact quantiles).
+    static Sorted by_series(const std::vector<doujin::stats::Timed>& samples) {
+        Sorted sorted;
+        for (const auto& sample : samples) {
+            if (sample.outcome != doujin::stats::Outcome::completed) continue;
+            sorted[static_cast<std::size_t>(sample.prior)].push_back(sample.us);
+            sorted[doujin::stats::priors].push_back(sample.us);
+        }
+        for (auto& values : sorted) std::sort(values.begin(), values.end());
+        return sorted;
+    }
+
+    doujin::charts::View current(const std::vector<doujin::stats::Timed>& samples) const {
+        if (view_) return *view_;
+        return full_ ? doujin::charts::full_view() : doujin::charts::fit_view(samples);
+    }
+
+    // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
+    // and its count per category. Empty over nothing.
+    std::wstring hover_text() const {
+        using doujin::charts::quantile;
+        if (hover_row_ >= 0 && hover_row_ < static_cast<int>(sorted_.size())) {
+            const auto& values = sorted_[static_cast<std::size_t>(hover_row_)];
+            if (values.empty()) return {};
+            const bool category = hover_row_ < static_cast<int>(names.size());
+            return (category ? std::wstring(names[static_cast<std::size_t>(hover_row_)]) : std::wstring(L"All shown")) +
+                   L" (" + std::to_wstring(values.size()) + L")\nmedian " + time(quantile(values, 0.5)) +
+                   L"\nmiddle half " + time(quantile(values, 0.25)) + L"\x2013" + time(quantile(values, 0.75)) +
+                   L"\np5\x2013p95 " + time(quantile(values, 0.05)) + L"\x2013" + time(quantile(values, 0.95));
+        }
+        if (hover_end_ > 0) {
+            const auto& counts = hover_end_ == 1 ? plot_.cancelled : plot_.failed;
+            std::uint64_t total = 0;
+            for (const auto count : counts) total += count;
+            std::wstring text = std::wstring(hover_end_ == 1 ? L"Cancelled before first audio: "
+                                                             : L"Failed before first audio: ") +
+                                std::to_wstring(total);
+            for (std::size_t prior = 0; prior < counts.size(); ++prior)
+                if (counts[prior]) text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(counts[prior]);
+            return text;
+        }
+        if (hover_ < 0 || hover_ >= static_cast<int>(plot_.bars.size())) return {};
+        const auto& bar = plot_.bars[static_cast<std::size_t>(hover_)];
+        std::uint64_t total = 0;
+        std::uint64_t censored = 0;
+        for (const auto count : bar.counts) total += count;
+        for (const auto count : bar.censored) censored += count;
+        if (!total && !censored) return {};
+        std::wstring text = time(bar.low_us) + L"\x2013" + time(bar.high_us) + L": " + std::to_wstring(total) +
+                            (what == What::seeks ? L" seeks" : L" starts");
+        for (std::size_t prior = 0; prior < bar.counts.size(); ++prior)
+            if (bar.counts[prior]) text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(bar.counts[prior]);
+        if (censored) text += L"\n" + std::to_wstring(censored) + L" cancelled at this time";
+        return text;
+    }
+
+    Colors colors() const {
+        HIGHCONTRASTW contrast{};
+        contrast.cbSize = sizeof contrast;
+        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
+            (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+            const auto text = GetSysColor(COLOR_WINDOWTEXT);
+            return {GetSysColor(COLOR_WINDOW), text, text, text, {text, text, text, text}, true};
+        }
+        if (dark)
+            return {RGB(0x20, 0x20, 0x20), RGB(0xef, 0xef, 0xef), RGB(0x9c, 0x9c, 0x9c), RGB(0x3a, 0x3a, 0x3a),
+                    {RGB(0x33, 0x8c, 0xed), RGB(0xe7, 0x66, 0x24), RGB(0x00, 0xa8, 0x88), RGB(0xd2, 0x8e, 0x05)}, false};
+        return {GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_WINDOWTEXT), RGB(0x66, 0x66, 0x66), RGB(0xd9, 0xd9, 0xd9),
+                {RGB(0x25, 0x7d, 0xe0), RGB(0xf4, 0x72, 0x30), RGB(0x00, 0xb8, 0x94), RGB(0xf2, 0xa6, 0x00)}, false};
+    }
+
+    // What a click at (x, y) picks: an end bin, or a bar (and the segment under the pointer).
+    bool pick(int x, int y) {
+        selected_prior_.reset();
+        for (int which = 0; which < 2; ++which)
+            if (x >= end_left_[which] && x < end_left_[which] + end_width) {
+                selected_end_ = which + 1;
+                selected_bar_ = -1;
+                return true;
+            }
+        for (std::size_t index = 0; index < plot_.bars.size(); ++index) {
+            const auto& bar = plot_.bars[index];
+            if (x < bar.left || x >= bar.right + 2) continue;
+            std::uint64_t total = 0;
+            for (const auto count : bar.counts) total += count;
+            if (!total) return false;
+            int top = plot_bottom_;
+            for (std::size_t prior = 0; prior < bar.heights.size(); ++prior) {
+                const int height = bar.heights[prior];
+                if (height && y < top && y >= top - height) selected_prior_ = prior;
+                top -= height;
+            }
+            selected_bar_ = static_cast<int>(index);
+            selected_end_ = 0;
+            return true;
+        }
+        return false;
+    }
+
+    // Left/Right: the previous or next bar that has starts.
+    void step_selection(HWND window, int direction) {
+        const auto count = static_cast<int>(plot_.bars.size());
+        int at = selected_bar_ >= 0 ? selected_bar_ : (direction > 0 ? -1 : count);
+        for (at += direction; at >= 0 && at < count; at += direction) {
+            std::uint64_t total = 0;
+            for (const auto value : plot_.bars[static_cast<std::size_t>(at)].counts) total += value;
+            if (!total) continue;
+            selected_bar_ = at;
+            selected_end_ = 0;
+            selected_prior_.reset();
+            InvalidateRect(window, nullptr, FALSE);
+            return;
+        }
+    }
+
+    // The picked starts in the popup list (owner decision 2026-12-04).
+    void open_selected(HWND window) {
+        using namespace doujin::stats;
+        Pick wanted;
+        wanted.prior = selected_prior_ ? std::optional<Prior>(static_cast<Prior>(*selected_prior_)) : std::nullopt;
+        std::wstring title;
+        if (selected_end_ > 0) {
+            wanted.outcome = selected_end_ == 1 ? Outcome::cancelled : Outcome::failed;
+            title = selected_end_ == 1 ? L"Cancelled before first audio" : L"Failed before first audio";
+        } else if (selected_bar_ >= 0 && selected_bar_ < static_cast<int>(plot_.bars.size())) {
+            const auto& bar = plot_.bars[static_cast<std::size_t>(selected_bar_)];
+            wanted.low_us = bar.low_us;
+            wanted.high_us = bar.high_us;
+            title = time(bar.low_us) + L"\x2013" + time(bar.high_us);
+        } else {
+            return;
+        }
+        if (wanted.prior) title += L" \x00b7 " + wide(prior_names[static_cast<std::size_t>(*wanted.prior)]);
+        auto filter = slice;
+        const auto one = [&](Kind kind) {
+            filter.kind = kind;
+            return doujin::start_log.details(filter, wanted);
+        };
+        std::vector<Detail> rows;
+        if (what == What::seeks) rows = one(Kind::seek);
+        else if (what == What::file_starts) rows = one(Kind::file_start);
+        else if (what == What::cue_starts) rows = one(Kind::cue_track);
+        else {
+            rows = one(Kind::file_start);
+            const auto cue = one(Kind::cue_track);
+            rows.insert(rows.end(), cue.begin(), cue.end());
+        }
+        StartsPopup::get().show(GetAncestor(window, GA_ROOT), title, std::move(rows));
+    }
+
+    void change_view(HWND window, doujin::charts::View next) {
+        view_ = next;
+        selected_bar_ = -1;
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    static LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+        if (msg == WM_NCCREATE) {
+            const auto create = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto* self = reinterpret_cast<StatsChart*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        try {
+            if (self && self->handle(window, msg, wp, lp)) return 0;
+        } catch (...) {
+        }
+        if (msg == WM_ERASEBKGND) return 1;
+        if (msg == WM_GETDLGCODE) {
+            const auto* key = reinterpret_cast<const MSG*>(lp);
+            const bool selected = self && (self->selected_bar_ >= 0 || self->selected_end_ > 0);
+            const bool wanted = key && key->message == WM_KEYDOWN &&
+                                (key->wParam == VK_RETURN || (key->wParam == VK_ESCAPE && selected));
+            return DLGC_WANTARROWS | DLGC_WANTCHARS | (wanted ? DLGC_WANTMESSAGE : 0);
+        }
+        return DefWindowProcW(window, msg, wp, lp);
+    }
+
+    // True when handled.
+    bool handle(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+        using namespace doujin::charts;
+        const int width = std::max(right_ - left_, 1);
+        const auto at = [&](int x) { return std::clamp(static_cast<double>(x - left_) / width, 0.0, 1.0); };
+        switch (msg) {
+        case WM_CREATE: make_tip(window); return false;
+        case WM_DESTROY:
+            if (tip_) DestroyWindow(tip_);
+            if (font_) DeleteObject(font_);
+            tip_ = nullptr;
+            font_ = nullptr;
+            return false;
+        case WM_PAINT: paint(window); return true;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS: InvalidateRect(window, nullptr, FALSE); return false;
+        case WM_MOUSEWHEEL: {
+            POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            ScreenToClient(window, &point);
+            const auto notches = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+            change_view(window, zoom(current(samples_), at(point.x), std::pow(0.8, notches)));
+            return true;
+        }
+        case WM_LBUTTONDOWN:
+            SetFocus(window);
+            SetCapture(window);
+            dragging_ = true;
+            moved_ = false;
+            drag_x_ = static_cast<short>(LOWORD(lp));
+            drag_view_ = current(samples_);
+            return true;
+        case WM_LBUTTONUP: {
+            const bool clicked = dragging_ && !moved_;
+            if (dragging_) ReleaseCapture();
+            dragging_ = false;
+            if (clicked && pick(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)))) {
+                InvalidateRect(window, nullptr, FALSE);
+                open_selected(window);
+            }
+            return true;
+        }
+        case WM_CAPTURECHANGED: dragging_ = false; return false;
+        case WM_CONTEXTMENU: {
+            POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            if (point.x == -1 && point.y == -1) {  // from the keyboard: at the chart
+                RECT box{};
+                GetWindowRect(window, &box);
+                point = {box.left + 8, box.top + 8};
+            }
+            const auto menu = CreatePopupMenu();
+            if (!menu) return true;
+            AppendMenuW(menu, MF_STRING | (cancelled_at_time_ ? MF_CHECKED : 0U), 1,
+                        L"Show cancelled at their cancel time");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, 2, L"Fit to data\t0");
+            AppendMenuW(menu, MF_STRING, 3, L"Full axis (100 \x00b5s\x2013" L"100 s)");
+            const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
+            DestroyMenu(menu);
+            if (choice == 1) cancelled_at_time_ = !cancelled_at_time_;
+            if (choice == 2) reset_view();
+            if (choice == 3) {
+                view_.reset();
+                full_ = true;
+            }
+            if (choice) InvalidateRect(window, nullptr, FALSE);
+            return true;
+        }
+        case WM_LBUTTONDBLCLK:
+            // Back to the fitted view; from the fitted view, the full axis (and back).
+            if (view_) reset_view();
+            else full_ = !full_;
+            InvalidateRect(window, nullptr, FALSE);
+            return true;
+        case WM_KEYDOWN: {
+            const bool control = GetKeyState(VK_CONTROL) < 0;
+            if (wp == VK_ADD || wp == VK_OEM_PLUS) change_view(window, zoom(current(samples_), 0.5, 0.8));
+            else if (wp == VK_SUBTRACT || wp == VK_OEM_MINUS) change_view(window, zoom(current(samples_), 0.5, 1.25));
+            else if (wp == '0' || wp == VK_NUMPAD0) { reset_view(); InvalidateRect(window, nullptr, FALSE); }
+            else if (control && (wp == VK_LEFT || wp == VK_RIGHT))
+                change_view(window, pan(current(samples_), wp == VK_LEFT ? -0.1 : 0.1));
+            else if (wp == VK_LEFT || wp == VK_RIGHT) step_selection(window, wp == VK_LEFT ? -1 : 1);
+            else if (wp == VK_RETURN && (selected_bar_ >= 0 || selected_end_ > 0)) open_selected(window);
+            else if (wp == VK_ESCAPE && (selected_bar_ >= 0 || selected_end_ > 0)) {
+                selected_bar_ = -1;
+                selected_end_ = 0;
+                selected_prior_.reset();
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            else return false;
+            return true;
+        }
+        case WM_MOUSEMOVE: {
+            const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+            if (dragging_) {
+                if (std::abs(x - drag_x_) > 2) moved_ = true;
+                if (moved_) change_view(window, pan(drag_view_, -static_cast<double>(x - drag_x_) / width));
+            }
+            int row = -1;
+            for (const auto& band : rows_)
+                if (y >= band.top - 1 && y <= band.bottom + 1) row = band.series;
+            int bar = -1, end = 0;
+            if (row < 0) {
+                for (std::size_t i = 0; i < plot_.bars.size(); ++i)
+                    if (x >= plot_.bars[i].left && x < plot_.bars[i].right + 2) bar = static_cast<int>(i);
+                for (int which = 0; which < 2; ++which)
+                    if (x >= end_left_[which] && x < end_left_[which] + end_width) end = which + 1;
+            }
+            if (bar != hover_ || row != hover_row_ || end != hover_end_) {
+                hover_ = bar;
+                hover_row_ = row;
+                hover_end_ = end;
+                TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
+                TrackMouseEvent(&track);
+                InvalidateRect(window, nullptr, FALSE);
+                update_tip(window);
+            }
+            move_tip(window, x, y);
+            return true;
+        }
+        case WM_MOUSELEAVE:
+            hover_ = hover_row_ = -1;
+            hover_end_ = 0;
+            InvalidateRect(window, nullptr, FALSE);
+            update_tip(window);
+            return true;
+        default: return false;
+        }
+    }
+
+    void paint(HWND window) {
+        PAINTSTRUCT ps{};
+        const auto target = BeginPaint(window, &ps);
+        RECT client{};
+        GetClientRect(window, &client);
+        const auto canvas = CreateCompatibleDC(target);
+        const auto bitmap = CreateCompatibleBitmap(target, std::max<LONG>(client.right, 1), std::max<LONG>(client.bottom, 1));
+        const auto old_bitmap = SelectObject(canvas, bitmap);
+        const auto font = chart_font(window);
+        const auto old_font = font ? SelectObject(canvas, font) : nullptr;
+        const auto palette = colors();
+        const auto fill = [&](RECT box, COLORREF color, int hatch = -1) {
+            const auto brush = hatch >= 0 ? CreateHatchBrush(hatch, color) : CreateSolidBrush(color);
+            FillRect(canvas, &box, brush);
+            DeleteObject(brush);
+        };
+        const auto line = [&](int x0, int y0, int x1, int y1, COLORREF color, int style = PS_SOLID) {
+            const auto pen = CreatePen(style, 1, color);
+            const auto old = SelectObject(canvas, pen);
+            MoveToEx(canvas, x0, y0, nullptr);
+            LineTo(canvas, x1, y1);
+            SelectObject(canvas, old);
+            DeleteObject(pen);
+        };
+        const auto outline = [&](int l, int t, int r, int b, COLORREF color) {
+            const auto pen = CreatePen(PS_SOLID, 1, color);
+            const auto old_pen = SelectObject(canvas, pen);
+            const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+            Rectangle(canvas, l, t, r, b);
+            SelectObject(canvas, old_brush);
+            SelectObject(canvas, old_pen);
+            DeleteObject(pen);
+        };
+        const auto extent = [&](const std::wstring& text) {
+            SIZE size{};
+            GetTextExtentPoint32W(canvas, text.c_str(), static_cast<int>(text.size()), &size);
+            return size;
+        };
+        const auto write = [&](int x, int y, const std::wstring& text, COLORREF color) {
+            SetTextColor(canvas, color);
+            TextOutW(canvas, x, y, text.c_str(), static_cast<int>(text.size()));
+        };
+        fill(client, palette.surface);
+        SetBkMode(canvas, TRANSPARENT);
+        samples_ = query();
+        sorted_ = by_series(samples_);
+        const int text_height = extent(L"0").cy;
+        constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
+        // Legend: every series named with its count and exact median; entries wrap, never cut off.
+        int x = 0, legend_top = 0;
+        for (std::size_t prior = 0; prior < names.size(); ++prior) {
+            const auto& values = sorted_[prior];
+            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(values.size());
+            if (!values.empty()) label += L" \x00b7 " + time(doujin::charts::quantile(values, 0.5));
+            const int swatch = std::max(text_height - 4, 6);
+            const int width = swatch + 4 + extent(label).cx;
+            if (x > 0 && x + width > client.right) {
+                x = 0;
+                legend_top += text_height + 1;
+            }
+            const int swatch_top = legend_top + (text_height - swatch) / 2;
+            fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.series[prior], palette.hatch ? hatches[prior] : -1);
+            write(x + swatch + 4, legend_top, label, palette.text);
+            x += width + 12;
+        }
+        // Cancelled and failed starts get their own outlined bins at the right edge, when present.
+        std::size_t unfinished[2]{};
+        for (const auto& sample : samples_) {
+            if (sample.outcome == doujin::stats::Outcome::cancelled) ++unfinished[0];
+            if (sample.outcome == doujin::stats::Outcome::failed) ++unfinished[1];
+        }
+        const int ends = (unfinished[0] ? 1 : 0) + (unfinished[1] ? 1 : 0);
+        left_ = 0;
+        right_ = client.right - ends * (end_width + 4) - (ends ? 4 : 0);
+        end_left_[0] = end_left_[1] = -1000;
+        const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
+        int rows = 0;
+        for (const auto& values : sorted_) rows += values.empty() ? 0 : 1;
+        const int band_top = legend_top + text_height + 4;
+        const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
+        rows_.clear();
+        plot_ = {};
+        if (bottom - top < 8 || right_ - left_ < 60) {
+            finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
+            return;
+        }
+        plot_bottom_ = bottom;
+        const auto view = current(samples_);
+        plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
+                                        [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
+                                        cancelled_at_time_);
+        // Box and whiskers on the same axis: one row per category with data, then all shown.
+        int band = band_top;
+        for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
+            const auto& box = plot_.boxes[series];
+            if (!box) continue;
+            const bool category = series < names.size();
+            const auto color = category ? palette.series[series] : palette.text;
+            const int mid = band + row_height / 2;
+            line(box->low, mid, box->high, mid, color);
+            line(box->low, band, box->low, band + row_height, palette.muted);
+            line(box->high, band, box->high, band + row_height, palette.muted);
+            if (category) fill({box->q1, band, std::max(box->q3, box->q1 + 2), band + row_height}, color,
+                               palette.hatch ? hatches[series] : -1);
+            else outline(box->q1, band, std::max(box->q3, box->q1 + 2) + 1, band + row_height + 1, palette.text);
+            fill({box->median - 1, band - 1, box->median + 1, band + row_height + 1}, palette.text);
+            if (static_cast<int>(series) == hover_row_) line(left_, band + row_height + 1, right_, band + row_height + 1, palette.grid);
+            rows_.push_back({band, band + row_height, static_cast<int>(series)});
+            band += row_height + 2;
+        }
+        for (const auto& mark : plot_.grid) {
+            line(mark.x, top, mark.x, bottom, palette.grid);
+            if (mark.label_left) write(*mark.label_left, bottom + 2, wide(mark.label), palette.muted);
+        }
+        line(left_, bottom, right_, bottom, palette.muted);
+        for (int index = 0; index < static_cast<int>(plot_.bars.size()); ++index) {
+            const auto& bar = plot_.bars[static_cast<std::size_t>(index)];
+            int y = bottom;
+            for (std::size_t prior = 0; prior < bar.heights.size(); ++prior) {
+                const int height = bar.heights[prior];
+                if (!height) continue;
+                fill({bar.left, y - height, bar.right, y}, palette.series[prior], palette.hatch ? hatches[prior] : -1);
+                y -= height;
+                // A 1 px surface gap above a segment that has another on top of it.
+                bool more = false;
+                for (auto next = prior + 1; next < bar.heights.size(); ++next) more = more || bar.heights[next] > 0;
+                if (more && height >= 3) line(bar.left, y, bar.right, y, palette.surface);
+            }
+            if (bar.censored_height) {  // cancelled at this time: hollow, dotted (incomplete)
+                const auto pen = CreatePen(PS_DOT, 1, palette.text);
+                const auto old_pen = SelectObject(canvas, pen);
+                const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+                Rectangle(canvas, bar.left, y - bar.censored_height, bar.right, y + 1);
+                SelectObject(canvas, old_brush);
+                SelectObject(canvas, old_pen);
+                DeleteObject(pen);
+                y -= bar.censored_height;
+            }
+            if (index == hover_ && y < bottom) outline(bar.left - 1, y - 1, bar.right + 1, bottom + 1, palette.text);
+            if (index == selected_bar_ && y < bottom) {
+                outline(bar.left - 2, y - 2, bar.right + 2, bottom + 2, palette.text);
+                outline(bar.left - 1, y - 1, bar.right + 1, bottom + 1, palette.text);
+            }
+        }
+        // The end bins: cancelled (x) then failed (!), outlined, stacked by prior, on the same scale.
+        int end_x = right_ + 8;
+        for (int which = 0; which < 2; ++which) {
+            const auto& counts = which == 0 ? plot_.cancelled : plot_.failed;
+            if (!unfinished[which]) continue;
+            end_left_[which] = end_x;
+            const auto peak = std::max<std::uint64_t>(plot_.peak, 1);
+            int y = bottom;
+            for (std::size_t prior = 0; prior < counts.size(); ++prior) {
+                if (!counts[prior]) continue;
+                const int height = std::clamp(static_cast<int>(std::lround(static_cast<double>(counts[prior]) *
+                                                                            (bottom - top) / static_cast<double>(peak))),
+                                              1, std::max(y - top, 1));
+                outline(end_x, y - height, end_x + end_width, y + 1, palette.series[prior]);
+                y -= height;
+            }
+            if (hover_end_ == which + 1 || selected_end_ == which + 1)
+                outline(end_x - 1, y - 1, end_x + end_width + 1, bottom + 2, palette.text);
+            if (selected_end_ == which + 1) outline(end_x - 2, y - 2, end_x + end_width + 2, bottom + 3, palette.text);
+            const std::wstring mark = which == 0 ? L"\x00d7" : L"!";
+            write(end_x + (end_width - extent(mark).cx) / 2, bottom + 2, mark, palette.text);
+            end_x += end_width + 4;
+        }
+        if (plot_.median_x) line(*plot_.median_x, top, *plot_.median_x, bottom, palette.text);
+        if (plot_.p95_x) line(*plot_.p95_x, top, *plot_.p95_x, bottom, palette.text, PS_DOT);
+        if (plot_.peak) write(2, top, std::to_wstring(plot_.peak), palette.muted);
+        // Starts outside the view (and the axis' faster/slower overflow): counted at its edges.
+        if (plot_.before) write(2, bottom - text_height - 1, L"\x2039 " + std::to_wstring(plot_.before), palette.text);
+        if (plot_.after) {
+            const auto text = std::to_wstring(plot_.after) + L" \x203a";
+            write(right_ - extent(text).cx - 2, bottom - text_height - 1, text, palette.text);
+        }
+        if (sorted_[doujin::stats::priors].empty() && !ends) {
+            const std::wstring empty = what == What::seeks ? L"No seeks yet this session" : L"No starts yet this session";
+            const auto size = extent(empty);
+            write((client.right - size.cx) / 2, top + (bottom - top - size.cy) / 2, empty, palette.muted);
+        }
+        if (GetFocus() == window) {
+            RECT focus{left_, top, right_, bottom + 1};
+            DrawFocusRect(canvas, &focus);
+        }
+        finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
+    }
+
+    // Hover details in a tracking tooltip beside the pointer (multi-line; dark when the page is).
+    void make_tip(HWND window) {
+        tip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                               CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr,
+                               core_api::get_my_instance(), nullptr);
+        if (!tip_) return;
+        TTTOOLINFOW info{sizeof info};
+        info.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+        info.hwnd = window;
+        info.uId = 1;
+        info.lpszText = tip_text_.data();
+        SendMessageW(tip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+        SendMessageW(tip_, TTM_SETMAXTIPWIDTH, 0, 480);
+    }
+
+    void update_tip(HWND window) {
+        if (!tip_) return;
+        tip_text_ = hover_text();
+        TTTOOLINFOW info{sizeof info};
+        info.hwnd = window;
+        info.uId = 1;
+        info.lpszText = tip_text_.data();
+        SetWindowTheme(tip_, dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+        SendMessageW(tip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&info));
+        SendMessageW(tip_, TTM_TRACKACTIVATE, !tip_text_.empty(), reinterpret_cast<LPARAM>(&info));
+    }
+
+    void move_tip(HWND window, int x, int y) const {
+        if (!tip_ || tip_text_.empty()) return;
+        POINT at{x + 16, y + 20};
+        ClientToScreen(window, &at);
+        SendMessageW(tip_, TTM_TRACKPOSITION, 0, MAKELPARAM(at.x, at.y));
+    }
+
+    // Legend and axis text a step smaller than the dialog's font (owner request 2026-12-04).
+    HFONT chart_font(HWND window) {
+        if (font_) return font_;
+        const auto base = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
+        LOGFONTW spec{};
+        if (!base || GetObjectW(base, sizeof spec, &spec) != sizeof spec) return base;
+        spec.lfHeight = MulDiv(spec.lfHeight, 9, 10);
+        font_ = CreateFontIndirectW(&spec);
+        return font_ ? font_ : base;
+    }
+
+    static void finish(HWND window, HDC target, PAINTSTRUCT& ps, HDC canvas, HBITMAP bitmap, HGDIOBJ old_bitmap,
+                       HGDIOBJ old_font, const RECT& client) {
+        BitBlt(target, 0, 0, client.right, client.bottom, canvas, 0, 0, SRCCOPY);
+        if (old_font) SelectObject(canvas, old_font);
+        SelectObject(canvas, old_bitmap);
+        DeleteObject(bitmap);
+        DeleteDC(canvas);
+        EndPaint(window, &ps);
+    }
+
+    static constexpr int end_width = 10;
+    std::optional<doujin::charts::View> view_;  // set by zooming or panning
+    bool cancelled_at_time_ = false;            // the context menu's toggle
+    int end_left_[2]{-1000, -1000};             // the cancelled and failed bins' left edges
+    int hover_end_ = 0;                         // 1: over the cancelled bin, 2: the failed bin
+    int selected_bar_ = -1, selected_end_ = 0;  // the picked bar, or end bin (1 cancelled, 2 failed)
+    std::optional<std::size_t> selected_prior_; // one coloured segment of it
+    int plot_bottom_ = 0;
+    bool full_ = false;                         // double-click: the full axis instead of the fitted view
+    bool dragging_ = false, moved_ = false;
+    int drag_x_ = 0;
+    doujin::charts::View drag_view_{100, 1e8};
+    std::vector<doujin::stats::Timed> samples_;
+    Sorted sorted_;
+    doujin::charts::ViewPlot plot_;
+    int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
+    std::vector<Row> rows_;
+    HWND tip_ = nullptr;
+    HFONT font_ = nullptr;
+    std::wstring tip_text_;
+};
 
 class StoragePreferences : public preferences_page_instance {
 public:
     explicit StoragePreferences(preferences_page_callback::ptr callback) : callback_(std::move(callback)) {}
 
     void open(HWND parent) {
-        const DialogTemplate spec{{WS_CHILD | DS_CONTROL | DS_SETFONT, WS_EX_CONTROLPARENT, 0, 0, 0, 300, 208}};
+        const DialogTemplate spec{{WS_CHILD | DS_CONTROL | DS_SETFONT, WS_EX_CONTROLPARENT, 0, 0, 0,
+                                   nominal_width, nominal_height}};
         HWND window = CreateDialogIndirectParamW(core_api::get_my_instance(), &spec.dialog, parent,
                                                  dispatch, reinterpret_cast<LPARAM>(this));
         if (!window || failed_) {
@@ -272,7 +1383,8 @@ public:
         auto state = preferences_state::resettable | preferences_state::dark_mode_supported;
         if (window_ && (text_of(window_, id_cache) != configured_path(cache_path, default_catalog).wstring() ||
                         text_of(window_, id_output) != configured_path(export_path, default_output).wstring() ||
-                        (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get()))
+                        (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get() ||
+                        text_of(window_, id_pref_order) != catalog_order_text()))
             state |= preferences_state::changed;
         return state;
     }
@@ -287,6 +1399,8 @@ public:
         cache_path = utf8(cache).c_str();
         export_path = utf8(tracks).c_str();
         join_bangumi = IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED;
+        if (const auto entry = catalog_order_entry(); entry.is_valid())
+            entry->set_state(utf8(text_of(window_, id_pref_order)).c_str());
         configure_catalog_queue();
         callback_->on_state_changed();
     }
@@ -295,6 +1409,7 @@ public:
         SetDlgItemTextW(window_, id_cache, default_catalog().c_str());
         SetDlgItemTextW(window_, id_output, default_output().c_str());
         CheckDlgButton(window_, id_bangumi, BST_UNCHECKED);
+        SetDlgItemTextW(window_, id_pref_order, wide(catalog_priority_default).c_str());
         callback_->on_state_changed();
     }
 
@@ -318,9 +1433,16 @@ private:
                 if (id == id_catalog_folder) self->open_folder(id_cache);
                 if (id == id_tracks_folder) self->open_folder(id_output);
                 if (id == id_pref_status) open_index_status(GetAncestor(window, GA_ROOT));
-                if ((id == id_cache || id == id_output) && HIWORD(wp) == EN_CHANGE)
+                if ((id == id_cache || id == id_output || id == id_pref_order) && HIWORD(wp) == EN_CHANGE)
                     self->callback_->on_state_changed();
                 if (id == id_bangumi && HIWORD(wp) == BN_CLICKED) self->callback_->on_state_changed();
+                if (is_list(id) && HIWORD(wp) == CBN_SELCHANGE) self->refilter();
+            }
+            if (msg == WM_TIMER && wp == stats_timer && self->ready_) self->refresh();
+            if (msg == WM_DESTROY) KillTimer(window, stats_timer);
+            if (msg == WM_DESTROY && self->folder_icon_) {
+                DestroyIcon(self->folder_icon_);
+                self->folder_icon_ = nullptr;
             }
             if (msg == WM_NCDESTROY) self->window_ = nullptr;
         } catch (const std::exception&) {
@@ -330,46 +1452,156 @@ private:
         return FALSE;
     }
 
+    // Every control and the layout slot that places it (prefs_layout.hpp), for creation and resizing.
+    struct Placed {
+        doujin::prefs_layout::Slot slot;
+        int id;
+    };
+    static constexpr std::array placed{
+        Placed{doujin::prefs_layout::catalog_title, id_pref_catalog_title},
+        Placed{doujin::prefs_layout::catalog_path, id_cache},
+        Placed{doujin::prefs_layout::catalog_browse, id_cache_browse},
+        Placed{doujin::prefs_layout::catalog_open, id_catalog_folder},
+        Placed{doujin::prefs_layout::tracks_title, id_pref_tracks_title},
+        Placed{doujin::prefs_layout::tracks_path, id_output},
+        Placed{doujin::prefs_layout::tracks_browse, id_tracks_browse},
+        Placed{doujin::prefs_layout::tracks_open, id_tracks_folder},
+        Placed{doujin::prefs_layout::tracks_hint, id_pref_tracks_hint},
+        Placed{doujin::prefs_layout::order_title, id_pref_order_title},
+        Placed{doujin::prefs_layout::order_edit, id_pref_order},
+        Placed{doujin::prefs_layout::index_status, id_pref_status},
+        Placed{doujin::prefs_layout::bangumi, id_bangumi},
+        Placed{doujin::prefs_layout::stats_title, id_stats_title},
+        Placed{doujin::prefs_layout::stats_summary, id_stats_summary},
+        Placed{doujin::prefs_layout::stats_kind, id_stats_kind},
+        Placed{doujin::prefs_layout::stats_host, id_stats_host},
+        Placed{doujin::prefs_layout::stats_storage, id_stats_storage},
+        Placed{doujin::prefs_layout::stats_format, id_stats_format},
+        Placed{doujin::prefs_layout::stats_window, id_stats_window},
+        Placed{doujin::prefs_layout::stats_plot, id_stats_chart},
+    };
+    // Drop-down lists are created taller than their row: the extra is the opened list.
+    static constexpr int list_extra = 96;
+    static bool is_list(int id) {
+        return id == id_stats_kind || id == id_stats_host || id == id_stats_storage || id == id_stats_format ||
+               id == id_stats_window;
+    }
+
     void init() {
         const auto catalog = configured_path(cache_path, default_catalog), tracks = configured_path(export_path, default_output);
-        const auto add = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id, RECT position, DWORD ex = 0) {
-            const auto child = make_control(window_, type, label, style, id, position, ex);
+        const auto boxes = doujin::prefs_layout::place(nominal_width, nominal_height);
+        const auto add = [&](const wchar_t* type, const wchar_t* label, DWORD style, int id, doujin::prefs_layout::Slot slot,
+                             DWORD ex = 0) {
+            const auto& box = boxes[slot];
+            const auto child = make_control(window_, type, label, style, id, {box.left, box.top, box.right, box.bottom}, ex);
             SendMessageW(child, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), TRUE);
+            return child;
         };
-        add(L"STATIC", L"SQLite &catalog", 0, -1, {8, 8, 290, 20});
-        add(L"EDIT", catalog.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, {8, 22, 234, 39}, WS_EX_CLIENTEDGE);
-        add(L"BUTTON", L"&Browse…", WS_TABSTOP, id_cache_browse, {240, 24, 292, 38});
-        add(L"BUTTON", L"Open catalog folder", WS_TABSTOP, id_catalog_folder, {8, 43, 95, 57});
-        add(L"STATIC", L"Published &tracks", 0, -1, {8, 67, 210, 79});
-        add(L"EDIT", tracks.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, {8, 81, 234, 98}, WS_EX_CLIENTEDGE);
-        add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, {240, 83, 292, 97});
-        add(L"BUTTON", L"Open tracks folder", WS_TABSTOP, id_tracks_folder, {8, 102, 95, 116});
-        add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, -1, {8, 126, 228, 140});
-        add(L"STATIC", L"Index coverage and idle backfill", 0, -1, {8, 145, 228, 157});
-        add(L"BUTTON", L"&Index status…", WS_TABSTOP, id_pref_status, {8, 160, 95, 174});
-        add(L"BUTTON", L"Look up release metadata in Bangumi", WS_TABSTOP | BS_AUTOCHECKBOX,
-            id_bangumi, {8, 184, 263, 200});
+        using namespace doujin::prefs_layout;
+        add(L"STATIC", L"SQLite &catalog", 0, id_pref_catalog_title, catalog_title);
+        add(L"EDIT", catalog.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
+        add(L"BUTTON", L"&Browse…", WS_TABSTOP, id_cache_browse, catalog_browse);
+        // The folder buttons show the shell's folder icon; their text stays their accessible name.
+        const auto catalog_folder = add(L"BUTTON", L"Open catalog folder", WS_TABSTOP | BS_ICON, id_catalog_folder, catalog_open);
+        add(L"STATIC", L"Published &tracks", 0, id_pref_tracks_title, tracks_title);
+        add(L"EDIT", tracks.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
+        add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, tracks_browse);
+        const auto tracks_folder = add(L"BUTTON", L"Open tracks folder", WS_TABSTOP | BS_ICON, id_tracks_folder, tracks_open);
+        add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, id_pref_tracks_hint, tracks_hint);
+        add(L"STATIC", L"Catalog &Number source order", 0, id_pref_order_title, order_title);
+        const auto order = add(L"EDIT", catalog_order_text().c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_pref_order,
+                               order_edit, WS_EX_CLIENTEDGE);
+        const auto status = add(L"BUTTON", L"&Index status…", WS_TABSTOP, id_pref_status, index_status);
+        add(L"BUTTON", L"Look up release metadata in Bangumi", WS_TABSTOP | BS_AUTOCHECKBOX, id_bangumi, bangumi);
         CheckDlgButton(window_, id_bangumi, join_bangumi.get() ? BST_CHECKED : BST_UNCHECKED);
+        SHSTOCKICONINFO folder{sizeof folder};
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &folder))) {
+            folder_icon_ = folder.hIcon;
+            SendMessageW(catalog_folder, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(folder_icon_));
+            SendMessageW(tracks_folder, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(folder_icon_));
+        }
+        tips_ = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window_, nullptr,
+                                core_api::get_my_instance(), nullptr);
+        const auto tip = [&](HWND control, const wchar_t* text) {
+            if (!tips_) return;
+            TTTOOLINFOW info{sizeof info};
+            info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            info.hwnd = window_;
+            info.uId = reinterpret_cast<UINT_PTR>(control);
+            info.lpszText = const_cast<wchar_t*>(text);
+            SendMessageW(tips_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+        };
+        tip(catalog_folder, L"Open catalog folder");
+        tip(tracks_folder, L"Open tracks folder");
+        tip(status, L"Index coverage and idle backfill");
+        tip(order, L"First available source wins: track, release, lookup, album");
+        // Session statistics: what to chart, then filters; the summary is the chart's text.
+        add(L"STATIC", L"Session statistics", SS_NOPREFIX, id_stats_title, stats_title);
+        chart_.summary = add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, id_stats_summary, stats_summary);
+        const auto list = [&](int id, doujin::prefs_layout::Slot slot, std::initializer_list<const wchar_t*> items) {
+            auto box = boxes[slot];
+            box.bottom += list_extra;
+            const auto child = make_control(window_, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, id,
+                                            {box.left, box.top, box.right, box.bottom});
+            SendMessageW(child, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), TRUE);
+            for (const auto* item : items) SendMessageW(child, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
+            SendMessageW(child, CB_SETCURSEL, 0, 0);
+        };
+        list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
+                                         L"Seeks"});
+        list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
+        list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
+        list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
+        list(id_stats_window, stats_window, {L"Session", L"Recent"});
+        StatsChart::create(window_, id_stats_chart, &chart_);
         hooks_.AddDialogWithControls(window_);
+        chart_.dark = static_cast<bool>(hooks_);
+        chart_.describe();
+        seen_starts_ = doujin::start_log.size();
+        SetTimer(window_, stats_timer, 1000, nullptr);
         ready_ = true;
         layout();
     }
 
+    // A filter changed: read every list into the chart's slice.
+    void refilter() {
+        const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
+        using namespace doujin::stats;
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 3));
+        const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
+        chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
+        chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
+        chart_.slice.format = format > 0 ? std::optional<Format>(static_cast<Format>(format - 1)) : std::nullopt;
+        chart_.slice.recent_only = pick(id_stats_window) == 1;
+        chart_.reset_view();  // a new slice: fit its data
+        InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
+        chart_.describe();
+    }
+
+    // Once a second: redraw only when a start was recorded (or the theme changed).
+    void refresh() {
+        const auto starts = doujin::start_log.size();
+        const bool dark = static_cast<bool>(hooks_);
+        if (starts == seen_starts_ && dark == chart_.dark) return;
+        seen_starts_ = starts;
+        chart_.dark = dark;
+        InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
+        chart_.describe();
+    }
+
     void layout() {
-        RECT client{}, nominal{0, 0, 300, 160};
-        if (!GetClientRect(window_, &client) || !MapDialogRect(window_, &nominal)) return;
-        const LONG delta = client.right - nominal.right;
-        const auto fit = [&](int id, RECT bounds, bool move) {
+        RECT client{}, units{0, 0, 4, 8};
+        if (!GetClientRect(window_, &client) || !MapDialogRect(window_, &units) || !units.right || !units.bottom) return;
+        const auto boxes = doujin::prefs_layout::place(static_cast<int>(client.right * 4 / units.right),
+                                                       static_cast<int>(client.bottom * 8 / units.bottom));
+        for (const auto& [slot, id] : placed) {
+            const auto& box = boxes[slot];
+            RECT bounds{box.left, box.top, box.right, box.bottom + (is_list(id) ? list_extra : 0)};
             MapDialogRect(window_, &bounds);
-            if (move) bounds.left += delta;
-            bounds.right += delta;
             MoveWindow(GetDlgItem(window_, id), bounds.left, bounds.top,
                        std::max<LONG>(0, bounds.right - bounds.left), bounds.bottom - bounds.top, TRUE);
-        };
-        fit(id_cache, {8, 22, 234, 39}, false);
-        fit(id_cache_browse, {240, 21, 292, 40}, true);
-        fit(id_output, {8, 81, 234, 98}, false);
-        fit(id_tracks_browse, {240, 80, 292, 99}, true);
+        }
     }
 
     static fs::path existing_ancestor(fs::path path) {
@@ -421,7 +1653,13 @@ private:
             throw std::runtime_error("Folder unavailable.");
     }
 
+    static constexpr short nominal_width = 300, nominal_height = 208;
+    static constexpr UINT_PTR stats_timer = 1;
+    StatsChart chart_;
+    std::size_t seen_starts_ = 0;
     HWND window_ = nullptr;
+    HWND tips_ = nullptr;
+    HICON folder_icon_ = nullptr;
     bool ready_ = false, failed_ = false;
     preferences_page_callback::ptr callback_;
     fb2k::CCoreDarkModeHooks hooks_;
@@ -582,6 +1820,48 @@ std::string read_child_output(HANDLE pipe) {
            ReadFile(pipe, buffer.data(), static_cast<DWORD>(std::min<std::size_t>(available, buffer.size())), &read, nullptr) && read)
         output.append(buffer.data(), read);
     return output;
+}
+
+// The component's catalog reads (Index status report, tag suggestions) run in the worker, which
+// carries SQLite; the component only reads the printed lines. Nullopt on any failure or stop.
+std::optional<std::vector<std::string>> worker_catalog_read(const fs::path& cache, std::wstring_view mode,
+                                                            std::stop_token stop) {
+    const auto profile = profile_directory();
+    const auto worker = install_worker(profile);
+    Handle job, running, reader;
+    std::optional<std::vector<std::string>> result;
+    try {
+        launch_process(worker, profile, quote_command_arg(worker.wstring()) + L" " + std::wstring(mode) +
+                       L" --cache " + quote_command_arg(cache.wstring()), job, running, reader, true);
+        std::string output;
+        while (!stop.stop_requested()) {
+            output += read_child_output(reader.value);
+            if (WaitForSingleObject(running.value, 25) != WAIT_OBJECT_0) continue;
+            output += read_child_output(reader.value);
+            DWORD code = 1;
+            if (GetExitCodeProcess(running.value, &code) && code == 0) {
+                std::vector<std::string> lines;
+                std::string_view rest(output);
+                while (!rest.empty()) {
+                    const auto end = rest.find('\n');
+                    auto line = rest.substr(0, end);
+                    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                    lines.emplace_back(line);
+                    if (end == rest.npos) break;
+                    rest.remove_prefix(end + 1);
+                }
+                result = std::move(lines);
+            }
+            break;
+        }
+    } catch (const std::exception&) {
+    }
+    job.reset();  // closing the job ends the worker if it is still running
+    if (running.value) WaitForSingleObject(running.value, 100);
+    running.reset();
+    reader.reset();
+    DeleteFileW(worker.c_str());
+    return result;
 }
 
 class CatalogLookupQueue {
@@ -749,6 +2029,147 @@ private:
     std::string output_text_;
 };
 
+// Playback heals the reference library (owner direction 2026-12-04). When a disc image's saved
+// seek map has points the catalog may not, the worker records them in the catalog and republishes
+// that release (each CUE track then carries its own bitrate), and the references that changed are
+// reloaded. Requests settle per image (one worker run per disc, not per learned point); one run at
+// a time; a map is not sent again this session while its point count is what was last healed.
+struct SeekHeal {
+    std::string release;
+    fs::path map;
+    std::string url, member;
+    std::uint32_t crc = 0;
+    std::uint64_t size = 0;
+    std::size_t points = 0;
+};
+
+class SeekHealQueue {
+public:
+    static SeekHealQueue& get() {
+        static SeekHealQueue queue;
+        return queue;
+    }
+
+    void signal(SeekHeal heal) {
+        if (closed_ || heal.release.empty() || heal.release.size() > 16 ||
+            heal.release.find_first_not_of("0123456789") != heal.release.npos || heal.url.empty() ||
+            heal.member.empty() || heal.map.empty() || !heal.points)
+            return;
+        auto key = utf8(heal.map.wstring());
+        if (const auto healed = healed_.find(key); healed != healed_.end() && healed->second == heal.points) return;
+        settle_.signal(std::move(key), std::move(heal), std::chrono::steady_clock::now());
+        arm();
+    }
+
+    void shutdown() {
+        closed_ = true;
+        disarm();
+        settle_.clear();
+        clear_child();
+    }
+
+private:
+    void arm() {
+        if (!timer_) timer_ = SetTimer(nullptr, 0, 500, tick);
+    }
+
+    void disarm() {
+        if (timer_) KillTimer(nullptr, timer_);
+        timer_ = 0;
+    }
+
+    static void CALLBACK tick(HWND, UINT, UINT_PTR, DWORD) noexcept {
+        auto& queue = get();
+        try { queue.run(); }
+        catch (const std::exception& error) {
+            console::print((std::string("DoujinStyle: reference heal unavailable: ") + error.what()).c_str());
+            queue.clear_child();
+        } catch (...) {
+            queue.clear_child();
+        }
+    }
+
+    void run() {
+        if (process_.value) {
+            output_text_ += read_child_output(reader_.value);
+            if (WaitForSingleObject(process_.value, 0) != WAIT_OBJECT_0) return;
+            output_text_ += read_child_output(reader_.value);
+            DWORD code = 1;
+            if (!GetExitCodeProcess(process_.value, &code)) code = 1;
+            finish(code == 0);
+            clear_child();
+        }
+        if (settle_.empty()) {
+            disarm();
+            return;
+        }
+        auto heal = settle_.take(std::chrono::steady_clock::now());
+        if (!heal) return;
+        const auto cache = configured_path(cache_path, default_catalog);
+        output_ = configured_path(export_path, default_output);
+        if (!cache.is_absolute() || !output_.is_absolute() || !fs::exists(cache)) return;
+        const auto profile = profile_directory();
+        worker_ = install_worker(profile);
+        current_ = std::move(*heal);
+        std::wstring command = quote_command_arg(worker_.wstring()) + L" --heal-seek-map --cache " +
+            quote_command_arg(cache.wstring()) + L" --output " + quote_command_arg(output_.wstring()) +
+            L" --release " + wide(current_.release) + L" --map " + quote_command_arg(current_.map.wstring()) +
+            L" --crc " + std::to_wstring(current_.crc) + L" --size " + std::to_wstring(current_.size) +
+            L" --url " + quote_command_arg(wide(current_.url)) + L" --member " + quote_command_arg(wide(current_.member));
+        launch_process(worker_, profile, std::move(command), job_, process_, reader_, true);
+    }
+
+    void finish(bool ok) {
+        if (!ok) {
+            console::print("DoujinStyle: reference heal from playback could not complete");
+            return;
+        }
+        healed_[utf8(current_.map.wstring())] = current_.points;
+        std::string_view all(output_text_);
+        metadb_handle_list tracks;
+        while (!all.empty()) {
+            const auto end = all.find('\n');
+            auto line = all.substr(0, end);
+            all.remove_prefix(end == all.npos ? all.size() : end + 1);
+            if (line.ends_with('\r')) line.remove_suffix(1);
+            if (!line.starts_with('\x19')) continue;
+            line.remove_prefix(1);
+            const auto tab = line.find('\t');
+            if (tab == line.npos) continue;
+            const auto id = line.substr(0, tab), name = line.substr(tab + 1);
+            if (id != current_.release || doujin::release_id_from_reference_path(name) != id) continue;
+            pfc::string8 path;
+            filesystem::g_get_canonical_path(utf8((output_ / wide(name)).wstring()).c_str(), path);
+            tracks.add_item(metadb::get()->handle_create(path.c_str(), 0));
+        }
+        if (!tracks.get_count()) return;
+        console::print(("DoujinStyle: references healed from playback | " + std::to_string(tracks.get_count()) +
+                        " updated").c_str());
+        metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_force, core_api::get_main_window(),
+                                            metadb_io_v2::op_flag_silent, nullptr);
+    }
+
+    void clear_child() {
+        report_job(job_, "heal");
+        job_.reset();
+        if (process_.value) WaitForSingleObject(process_.value, 100);
+        process_.reset();
+        reader_.reset();
+        if (!worker_.empty()) DeleteFileW(worker_.c_str());
+        worker_.clear();
+        output_text_.clear();
+    }
+
+    doujin::heal::Settle<SeekHeal> settle_{std::chrono::seconds(8)};
+    std::map<std::string, std::size_t> healed_;
+    SeekHeal current_;
+    UINT_PTR timer_ = 0;
+    bool closed_ = false;
+    Handle job_, process_, reader_;
+    fs::path worker_, output_;
+    std::string output_text_;
+};
+
 class CatalogPlaylistObserver : public playlist_callback_impl_base {
 public:
     CatalogPlaylistObserver() : playlist_callback_impl_base(flag_on_items_added | flag_on_items_replaced) {}
@@ -817,7 +2238,6 @@ public:
         if (accent_brush_) DeleteObject(accent_brush_);
         if (bold_font_) DeleteObject(bold_font_);
         if (tiles_) ImageList_Destroy(tiles_);
-        if (site_icon_) DestroyIcon(site_icon_);
     }
 
 private:
@@ -1110,21 +2530,14 @@ private:
     }
 
     void apply_palette() {
-        HIGHCONTRASTW contrast{};
-        contrast.cbSize = sizeof contrast;
-        const bool high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
-            (contrast.dwFlags & HCF_HIGHCONTRASTON);
-        const bool dark = !high_contrast && ui_config_ && ui_config_->is_dark_mode();
-        const auto from_host = [&](const GUID& id, COLORREF fallback) -> COLORREF {
-            t_ui_color result;
-            return !high_contrast && ui_config_ && ui_config_->query_color(id, result) ? result : fallback;
-        };
-        canvas_ = from_host(ui_color_background, dark ? RGB(31, 31, 31) : GetSysColor(COLOR_WINDOW));
-        text_ = from_host(ui_color_text, dark ? RGB(235, 235, 235) : GetSysColor(COLOR_WINDOWTEXT));
-        selected_ = from_host(ui_color_selection, GetSysColor(COLOR_HIGHLIGHT));
+        const auto host = host_colors(ui_config_);
+        const bool high_contrast = host.high_contrast, dark = host.dark;
+        canvas_ = host.canvas;
+        text_ = host.text;
+        selected_ = host.selection;
         selected_text_ = high_contrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) :
             (luminance(selected_) >= .179 ? RGB(0, 0, 0) : RGB(255, 255, 255));
-        surface_color_ = high_contrast ? canvas_ : mix(canvas_, text_, dark ? 7 : 3);
+        surface_color_ = host.surface;
         muted_ = legible(mix(text_, surface_color_, 23), surface_color_, text_);
         accent_ = high_contrast ? text_ :
             legible(mix(text_, dark ? RGB(114, 179, 195) : RGB(40, 68, 88), 64), canvas_, text_);
@@ -1277,56 +2690,11 @@ private:
             InvalidateRect(list, &rect, FALSE);
     }
 
-    using Bitmap = std::shared_ptr<std::remove_pointer_t<HBITMAP>>;
-
-    Bitmap decode_bitmap(const fs::path& path, UINT size) {
-        if (!wic_.is_valid() && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                                        __uuidof(IWICImagingFactory), wic_.receive_void_ptr())))
-            return {};
-        pfc::com_ptr_t<IWICBitmapDecoder> decoder;
-        pfc::com_ptr_t<IWICBitmapFrameDecode> frame;
-        pfc::com_ptr_t<IWICBitmapScaler> scaler;
-        pfc::com_ptr_t<IWICFormatConverter> pixels;
-        UINT width = 0, height = 0;
-        if (FAILED(wic_->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                                  decoder.receive_ptr())) ||
-            FAILED(decoder->GetFrame(0, frame.receive_ptr())) || FAILED(frame->GetSize(&width, &height)) ||
-            width == 0 || height == 0 || width > 1024 || height > 1024)
-            return {};
-        if (FAILED(wic_->CreateBitmapScaler(scaler.receive_ptr())) ||
-            FAILED(scaler->Initialize(frame.get_ptr(), size, size, WICBitmapInterpolationModeFant)) ||
-            FAILED(wic_->CreateFormatConverter(pixels.receive_ptr())) ||
-            FAILED(pixels->Initialize(scaler.get_ptr(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
-                                      nullptr, 0, WICBitmapPaletteTypeCustom)))
-            return {};
-        BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof info.bmiHeader;
-        info.bmiHeader.biWidth = size;
-        info.bmiHeader.biHeight = -static_cast<LONG>(size);
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        void* data = nullptr;
-        auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
-        if (!bitmap) return {};
-        std::shared_ptr<std::remove_pointer_t<HBITMAP>> image(bitmap, [](HBITMAP value) { DeleteObject(value); });
-        if (FAILED(pixels->CopyPixels(nullptr, size * 4, size * size * 4, static_cast<BYTE*>(data)))) return {};
-        return image;
-    }
+    Bitmap decode_bitmap(const fs::path& path, UINT size) { return decode_image(wic_, path, size); }
 
     void apply_site_icon() {
-        if (site_icon_ || !window_) return;
-        const auto size = static_cast<UINT>(std::max(16, GetSystemMetrics(SM_CXSMICON)));
-        const auto bitmap = decode_bitmap(profile_directory() / L"Artwork" / L"site-icon.img", size);
-        if (!bitmap) return;
-        const auto stride = ((size + 15) / 16) * 2;
-        std::vector<unsigned char> mask_bits(stride * size, 0);
-        const auto mask = CreateBitmap(size, size, 1, 1, mask_bits.data());
-        if (!mask) return;
-        ICONINFO icon{TRUE, 0, 0, mask, bitmap.get()};
-        site_icon_ = CreateIconIndirect(&icon);
-        DeleteObject(mask);
-        if (site_icon_) SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(site_icon_));
+        if (!window_) return;
+        if (const auto icon = site_icon()) SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     }
 
     void sync_tile(int index, bool insert = false) {
@@ -1794,7 +3162,8 @@ private:
                 throw std::runtime_error("Set full paths in Preferences → Tools → DoujinStyle.");
             append(L"Rechecking archive headers for release " + id + L"…");
             auto arguments = L" --repair-release " + quote_command_arg(id) +
-                L" --output " + quote_command_arg(track_folder_.wstring());
+                L" --output " + quote_command_arg(track_folder_.wstring()) +
+                L" --art-cache " + quote_command_arg((profile_directory() / L"Artwork").wstring());
             launch_worker(cache, arguments, false);
             repairing_release_ = id;
         }
@@ -1900,9 +3269,9 @@ private:
             const auto cache = configured_path(cache_path, default_catalog);
             if (!cache.is_absolute() || !fs::is_regular_file(cache)) return;
             tags_ready_.store(false);
-            tags_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+            tags_thread_ = std::jthread([this, cache](std::stop_token stop) {
                 doujin::thread_name::set("catalog-tags");
-                try { tags_native_ = doujin::catalog_tags(filename, stop); } catch (const std::exception&) {}
+                try { tags_native_ = worker_catalog_read(cache, L"--catalog-tags", stop); } catch (const std::exception&) {}
                 tags_ready_.store(true);
             });
             if (!SetTimer(window_, tags_timer, 100, nullptr)) clear_tags_worker();
@@ -2092,9 +3461,9 @@ private:
         }
         if (index_text_.empty()) SetDlgItemTextW(window_, id_index_contents, L"Reading catalog coverage…");
         index_ready_.store(false);
-        index_thread_ = std::jthread([this, filename = utf8(cache.wstring())](std::stop_token stop) {
+        index_thread_ = std::jthread([this, cache](std::stop_token stop) {
             doujin::thread_name::set("catalog-status");
-            try { index_native_ = doujin::catalog_status(filename, stop); } catch (const std::exception&) {}
+            try { index_native_ = worker_catalog_read(cache, L"--catalog-status", stop); } catch (const std::exception&) {}
             index_ready_.store(true);
         });
         if (!SetTimer(window_, index_timer, 100, nullptr)) {
@@ -2383,6 +3752,26 @@ private:
 
     bool pretranslate_message(MSG* msg) override {
         if (!window_ || (msg->hwnd != window_ && !IsChild(window_, msg->hwnd))) return false;
+        // Ctrl+A selects everything where the focus is (owner, 2026-12-04: "We can't select all
+        // inside of the search results"): every result row or tile, or all of a text field.
+        if (msg->message == WM_KEYDOWN && msg->wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) &&
+            !(GetKeyState(VK_MENU) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+            const auto results = GetDlgItem(window_, id_results), grid = GetDlgItem(window_, id_grid);
+            if (msg->hwnd == results) {
+                SendMessageW(results, LB_SETSEL, TRUE, -1);
+                SendMessageW(window_, WM_COMMAND, MAKEWPARAM(id_results, LBN_SELCHANGE), reinterpret_cast<LPARAM>(results));
+                return true;
+            }
+            if (msg->hwnd == grid) {
+                ListView_SetItemState(grid, -1, LVIS_SELECTED, LVIS_SELECTED);
+                return true;
+            }
+            if (msg->hwnd == query_edit_ || msg->hwnd == GetDlgItem(window_, id_log) ||
+                msg->hwnd == GetDlgItem(window_, id_index_contents)) {
+                SendMessageW(msg->hwnd, EM_SETSEL, 0, -1);
+                return true;
+            }
+        }
         if (!index_visible_ && msg->message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000)) {
             const auto key = msg->wParam;
             if (key == '0' || key == VK_NUMPAD0) {
@@ -2588,7 +3977,6 @@ private:
     std::atomic_bool index_ready_ = false;
     std::jthread index_thread_;
     HIMAGELIST tiles_ = nullptr;
-    HICON site_icon_ = nullptr;
     HBRUSH background_ = nullptr, surface_ = nullptr, accent_brush_ = nullptr;
     HFONT body_font_ = nullptr, list_font_ = nullptr, bold_font_ = nullptr;
     COLORREF canvas_ = 0, surface_color_ = 0, text_ = 0, muted_ = 0, accent_ = 0;
@@ -2635,6 +4023,7 @@ class SearchShutdown : public initquit {
     void on_quit() override {
         observer_.reset();
         CatalogLookupQueue::get().shutdown();
+        SeekHealQueue::get().shutdown();
         if (search_dialog) search_dialog->close();
         search_dialog.reset();
     }
@@ -2668,4 +4057,12 @@ mainmenu_commands_factory_t<SearchMenu> search_menu;
 
 void doujin_lookup_on_playback(std::string id) {
     if(!doujin::live_smoke_enabled()) CatalogLookupQueue::get().signal(std::move(id));
+}
+
+// Main thread only (posted by playback): a disc image's saved seek map for the catalog.
+void doujin_heal_seek_map(std::string release, std::wstring map, std::string url, std::string member,
+                          std::uint32_t crc, std::uint64_t size, std::size_t points) {
+    if (doujin::live_smoke_enabled()) return;
+    SeekHealQueue::get().signal({std::move(release), fs::path(std::move(map)), std::move(url), std::move(member), crc,
+                                 size, points});
 }

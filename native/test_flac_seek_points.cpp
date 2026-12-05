@@ -103,4 +103,152 @@ int main() {
     auto unsorted = points;
     std::swap(unsorted.front(), unsorted.back());
     assert(!seektable_overlay(*metadata->padding, unsorted));
+
+    // Known points (e.g. other CUE track starts) bound the search: fewer reads than from scratch.
+    unsigned cold = 0, warm = 0;
+    for (const std::uint64_t target : {1500000ull, 2500000ull, 600000ull}) {
+        reads = 0;
+        const auto scratch = locate(target, *metadata, image.bytes.size(), read, 16384, 24);
+        cold += reads;
+        reads = 0;
+        const auto bounded = locate(target, *metadata, image.bytes.size(), read, 16384, 24, points);
+        warm += reads;
+        assert(scratch && bounded && *scratch == *bounded);
+    }
+    assert(warm <= cold);  // never worse; the gain on real VBR images is measured on the specimen
+    // A target inside an already-known frame needs no read at all.
+    reads = 0;
+    assert(locate(points[1].sample + 1, *metadata, image.bytes.size(), read, 16384, 24, points) == points[1]);
+    assert(reads == 0);
+
+    // Merging learned points: sorted, de-duplicated, capped to what the PADDING block can hold.
+    const std::vector<SeekPoint> learned{SeekPoint{123 * 4096, image.frame_offsets[123] - metadata->audio_offset, 4096},
+                                         points[2]};
+    const auto merged = merge_points(points, learned, 1000);
+    assert(merged.size() == points.size() + 1 && std::is_sorted(merged.begin(), merged.end(),
+           [](const auto& a, const auto& b) { return a.sample < b.sample; }));
+    assert(merge_points(merged, {}, 3).size() == 3);
+    assert(seektable_capacity(*metadata->padding) == (8192 - 4) / 18);
+
+    // Saved map: binary round trip bound to the stream it describes; anything else is rejected.
+    const auto saved = encode_seek_map(*metadata, merged);
+    const auto loaded = decode_seek_map(saved, *metadata);
+    assert(loaded && *loaded == merged);
+    auto other = *metadata;
+    other.total_samples += 1;
+    assert(!decode_seek_map(saved, other));  // a different stream
+    auto corrupt = saved;
+    corrupt.back() ^= 0x40;
+    assert(!decode_seek_map(corrupt, *metadata) || *decode_seek_map(corrupt, *metadata) != merged);
+    assert(!decode_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1), *metadata));
+    assert(!decode_seek_map({}, *metadata));
+    // Read without the image head (the catalog has none): the map carries its own stream binding.
+    const auto bound = read_seek_map(saved);
+    assert(bound && bound->points == merged && bound->meta.sample_rate == metadata->sample_rate &&
+           bound->meta.total_samples == metadata->total_samples && bound->meta.audio_offset == metadata->audio_offset &&
+           bound->meta.padding && bound->meta.padding->header_offset == metadata->padding->header_offset &&
+           bound->meta.padding->length == metadata->padding->length);
+    assert(!read_seek_map(corrupt) || read_seek_map(corrupt)->points != merged);
+    assert(!read_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1)) && !read_seek_map({}));
+
+    // Overlay patch over arbitrary read windows (only the intersecting bytes change).
+    std::vector<std::uint8_t> window(image.bytes.begin() + 40, image.bytes.begin() + 40 + 100);
+    apply_overlay(40, window, 42, *overlay);
+    assert(window[0] == image.bytes[40] && window[1] == image.bytes[41]);
+    assert(std::equal(window.begin() + 2, window.end(), overlay->begin()));
+    std::vector<std::uint8_t> untouched(image.bytes.begin() + 20000, image.bytes.begin() + 20100);
+    apply_overlay(20000, untouched, 42, *overlay);
+    assert(std::equal(untouched.begin(), untouched.end(), image.bytes.begin() + 20000));
+
+    // Passive learning from bytes playback reads anyway (no extra requests): sparse points about
+    // every `spacing` bytes, and the exact frame holding a target sample (the track's end, where
+    // the next CUE track starts), so starting that track needs no search read. A frame counts
+    // only when a later header continues its samples: a header-shaped byte run inside audio
+    // (valid CRC-8) is never learned.
+    {
+        auto noisy = image;
+        const auto forged = frame_header(500);
+        std::copy(forged.begin(), forged.end(),
+                  noisy.bytes.begin() + static_cast<std::ptrdiff_t>(noisy.frame_offsets[10] + 200));
+        const std::uint64_t target = 300ull * 4096 + 17;  // inside frame 300
+        constexpr std::uint64_t spacing = 64 * 1024;
+        PassiveLearner learner(*metadata, spacing, {target});
+        std::uint64_t at = noisy.frame_offsets[5];  // a CUE track start
+        const std::uint64_t stop = noisy.frame_offsets[320];
+        std::mt19937 chunks(3);
+        while (at < stop) {  // uneven sequential reads, as a decoder or buffer makes them
+            const auto n = std::min<std::uint64_t>(stop - at, 1000 + chunks() % 30000);
+            learner.observe(at, std::span<const std::uint8_t>(noisy.bytes).subspan(at, n));
+            at += n;
+        }
+        const auto learned = learner.points();
+        assert(!learned.empty());
+        for (const auto& p : learned) {
+            assert(p.sample % 4096 == 0 && p.frame_samples == 4096 && p.sample != 500u * 4096);
+            assert(noisy.frame_offsets[p.sample / 4096] == metadata->audio_offset + p.offset);
+        }
+        assert(std::is_sorted(learned.begin(), learned.end(),
+                              [](const auto& a, const auto& b) { return a.sample < b.sample; }));
+        reads = 0;
+        const auto next = locate(target, *metadata, noisy.bytes.size(), read, 16384, 24, learned);
+        assert(next && next->sample == 300u * 4096 && reads == 0);
+        const auto covered = stop - noisy.frame_offsets[5];
+        assert(learned.size() + 1 >= covered / spacing && learned.size() <= covered / spacing + 2);
+
+        // Metadata bytes teach nothing; a jump (seek) starts over without inventing frames.
+        PassiveLearner head(*metadata, spacing, {});
+        head.observe(0, std::span<const std::uint8_t>(image.bytes).first(metadata->audio_offset));
+        assert(head.points().empty());
+        // Sparse points sit on a fixed grid (the first frame after each multiple of `spacing` from
+        // the audio start, only when that boundary was observed), so listens that start in
+        // different places learn the same points instead of piling near-duplicates into the map.
+        const auto listen = [&](std::uint32_t from, std::uint32_t to) {
+            PassiveLearner run(*metadata, spacing, {});
+            for (auto f = from; f < to; ++f) {
+                const auto first = image.frame_offsets[f];
+                const auto last = image.frame_offsets[f + 1];
+                run.observe(first, std::span<const std::uint8_t>(image.bytes).subspan(first, last - first));
+            }
+            return run.points();
+        };
+        const auto early = listen(20, 200), late = listen(60, 260);
+        for (const auto& run : {early, late})
+            for (const auto& p : run) {
+                const auto grid = p.offset / spacing * spacing;
+                const auto index = p.sample / 4096;
+                assert(index > 0 && image.frame_offsets[index - 1] - metadata->audio_offset < grid);
+            }
+        std::vector<SeekPoint> early_overlap, late_overlap;
+        for (const auto& p : early) if (p.sample >= late.front().sample) early_overlap.push_back(p);
+        for (const auto& p : late) if (p.sample <= early.back().sample) late_overlap.push_back(p);
+        assert(!early_overlap.empty() && early_overlap == late_overlap);
+
+        // Per-track average bitrate (owner: every CUE track shows the whole image's 906 kbps; show
+        // the image average first, then each track's own once its start and end are resolved).
+        // Bytes from the frame holding the first sample to the frame holding the end (or the end of
+        // the audio for the last track), over the track's samples, rounded to whole kbps.
+        {
+            const auto point = [&](std::uint32_t frame) {
+                return SeekPoint{std::uint64_t{frame} * 4096, image.frame_offsets[frame] - metadata->audio_offset, 4096};
+            };
+            const std::vector<SeekPoint> map{point(10), point(20), point(690)};
+            const std::uint64_t start = 10ull * 4096 + 17, end = 20ull * 4096 + 5;
+            const auto expect = [&](std::uint64_t bytes, std::uint64_t samples) {
+                return static_cast<std::uint32_t>((bytes * 8 * 44100 + samples * 500) / (samples * 1000));
+            };
+            const auto inner = track_bitrate_kbps(map, *metadata, image.bytes.size(), start, end);
+            assert(inner && *inner == expect(image.frame_offsets[20] - image.frame_offsets[10], end - start));
+            const std::uint64_t last = 690ull * 4096 + 100;
+            const auto tail = track_bitrate_kbps(map, *metadata, image.bytes.size(), last, std::nullopt);
+            assert(tail && *tail == expect(image.bytes.size() - image.frame_offsets[690], 700ull * 4096 - last));
+            assert(!track_bitrate_kbps(map, *metadata, image.bytes.size(), start, 30ull * 4096));  // end unresolved
+            assert(!track_bitrate_kbps(map, *metadata, image.bytes.size(), 15ull * 4096, end));    // start unresolved
+            assert(!track_bitrate_kbps({}, *metadata, image.bytes.size(), start, end));
+        }
+
+        PassiveLearner jumpy(*metadata, spacing, {});
+        jumpy.observe(image.frame_offsets[50], std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[50], 100));
+        jumpy.observe(image.frame_offsets[400] + 50, std::span<const std::uint8_t>(image.bytes).subspan(image.frame_offsets[400] + 50, 100));
+        assert(jumpy.points().empty());
+    }
 }

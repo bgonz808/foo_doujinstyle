@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
-#include <regex>
+#include "text_match.hpp"
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -93,10 +93,7 @@ inline std::string destination(std::string_view url, const ParsedUrl& parsed) {
         (parsed.hostname == "mediafire.com" || parsed.hostname == "www.mediafire.com" ||
          parsed.hostname == "m.mediafire.com") &&
         (!parsed.port || parsed.port == 80 || parsed.port == 443)) {
-        static const std::regex share(R"(^/file/([A-Za-z0-9]+)(?:/[^/]+)?(?:/file)?/?$)");
-        std::smatch matched;
-        if (std::regex_match(parsed.path, matched, share))
-            return "mediafire:file:" + matched[1].str();
+        if (const auto key = text_match::mediafire_share_key(parsed.path)) return "mediafire:file:" + *key;
     }
     return "url:" + std::string(url);
 }

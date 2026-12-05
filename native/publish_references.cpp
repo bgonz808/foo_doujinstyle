@@ -34,6 +34,7 @@
 #include "catalog_search_frontend.hpp"
 #include "catalog_chart_frontend.hpp"
 #include "catalog_explicit_job_frontend.hpp"
+#include "catalog_status.hpp"
 #include "catalog_legacy_links.hpp"
 
 #ifdef _WIN32
@@ -45,6 +46,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -54,10 +56,12 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -835,6 +839,7 @@ public:
                 request.value("exclude", ""));
         }
         if (operation == "bangumi") return bangumi_job(db_path, request);
+        if (operation == "heal_seek_map") return heal_seek_map(db_path, request);
         if (operation == "bangumi_idle") {
             const auto db = doujin::connect(db_path, SQLITE_OPEN_READONLY);
             return doujin::bangumi::idle_candidates(db.get(), doujin::bangumi::unix_seconds());
@@ -1201,8 +1206,10 @@ private:
         const auto id = request.at("id").dump();
         if (!digits(id)) throw std::runtime_error("Invalid release ID for publication");
         const auto& url = snapshot.at(1).get_ref<const std::string&>();
-        const doujin::projection::ReleaseProjection projection(release, archive, snapshot.at(3));
         const auto db = doujin::connect(db_path, SQLITE_OPEN_READONLY);
+        doujin::projection::ReleaseProjection projection(release, archive, snapshot.at(3));
+        // What playback measured in this copy's members (each CUE track's own bitrate).
+        projection.measured(doujin::measured::for_url(db.get(), doujin::projection::reference_url(url)));
         auto lookup = doujin::prepare(db.get(), "SELECT path FROM published_references WHERE root=? AND filename=?");
         std::optional<std::vector<std::string>> shards;
         const auto file_name = [&](std::string_view member) {
@@ -1255,6 +1262,42 @@ private:
             references.push_back({std::move(filename), std::move(descriptor), {}});
         }
         return publish_references(db_path, output, root_key, references);
+    }
+
+    // Playback measured a member's seek map: record it in the catalog (the source of truth), then
+    // republish the release from it, so each CUE track's reference carries its own bitrate. Only
+    // references whose text changed are returned (for foobar2000 to reload); republishing also
+    // heals a stale reference when the catalog already knew.
+    static Json heal_seek_map(const std::string& db_path, const Json& request) {
+        const auto& id = request.at("id");
+        const auto& crc = request.at("crc32");
+        const auto& size = request.at("size");
+        if (!id.is_number_integer() || id.get<std::int64_t>() < 0 || !crc.is_number_unsigned() ||
+            crc.get<std::uint64_t>() > UINT32_MAX || !size.is_number_unsigned())
+            throw std::runtime_error("Invalid measured seek map request");
+        const auto& url = request.at("url").get_ref<const std::string&>();
+        const auto& member = request.at("member").get_ref<const std::string&>();
+        if (!url.starts_with("http://") && !url.starts_with("https://"))
+            throw std::runtime_error("Invalid measured seek map URL");
+        const auto map = doujin::decode_hex(request.at("map").get_ref<const std::string&>(),
+                                            doujin::measured::max_map_bytes);
+        const auto source = publication_output(request).u8string();
+        const auto [output_name, root_key] = canonical_output_and_key(std::string(source.begin(), source.end()));
+        {
+            const auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
+            const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            (void)doujin::measured::record(db.get(), url, member, static_cast<std::uint32_t>(crc.get<std::uint64_t>()),
+                size.get<std::uint64_t>(), doujin::measured::method_version,
+                std::span(reinterpret_cast<const std::uint8_t*>(map.data()), map.size()), now);
+        }
+        auto references = Json::array();
+        doujin::PublicationLock lock(fs::path(std::u8string(db_path.begin(), db_path.end())));
+        const auto published = publish_release(db_path, {{"id", id}, {"output", output_name}, {"root", root_key}});
+        if (published.is_array())
+            for (const auto& entry : published)
+                if (entry.at(1) == true) references.push_back(Json::array({id, entry.at(0)}));
+        return {{"references", std::move(references)}};
     }
 
     static Json publish_many(const std::string& db_path, const Json& request) {
@@ -1469,6 +1512,16 @@ private:
     }
 };
 
+// The archive's front cover saved at index time, read by the component's art provider for
+// archives without a directory (no network at playback).
+void write_archive_cover(const std::string& directory, std::int64_t release, const std::string& hex) {
+    if (directory.empty()) return;
+    const auto bytes = doujin::decode_hex(hex, 128 * 1024);
+    const auto filename = std::to_string(release) + "-archive.img";
+    (void)write_reference(fs::path(std::u8string(directory.begin(), directory.end())) /
+                              fs::path(std::u8string(filename.begin(), filename.end())), bytes);
+}
+
 int native_foreground(const std::vector<std::string>& args) {
     try {
         doujin::search_frontend::Options options;
@@ -1595,12 +1648,7 @@ int native_foreground(const std::vector<std::string>& args) {
             if (art) art->enqueue(id, std::move(url));
         };
         const auto write_archive_art = [&](std::int64_t id, const std::string& hex) {
-            if (options.artwork.empty()) return;
-            const auto bytes = doujin::decode_hex(hex, 128 * 1024);
-            const auto filename = std::to_string(id) + "-archive.img";
-            const auto path = fs::path(std::u8string(options.artwork.begin(), options.artwork.end())) /
-                fs::path(std::u8string(filename.begin(), filename.end()));
-            (void)write_reference(path, bytes);
+            write_archive_cover(options.artwork, id, hex);
         };
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,
@@ -1624,6 +1672,69 @@ int native_foreground(const std::vector<std::string>& args) {
     }
 }
 
+// Catalog reads printed for the component, which carries no SQLite of its own: the Index status
+// report (--catalog-status) and the search window's tag suggestions (--catalog-tags).
+int native_catalog_read(const std::vector<std::string>& args) {
+    try {
+        if (args.size() != 4 || args[2] != "--cache") throw std::runtime_error("usage");
+        const auto& cache = args[3];
+        const auto path = fs::path(std::u8string(cache.begin(), cache.end()));
+        if (!path.is_absolute() || !fs::is_regular_file(path)) throw std::runtime_error("catalog");
+        const auto lines = args[1] == "--catalog-tags" ? doujin::catalog_tags(cache) : doujin::catalog_status(cache);
+        if (!lines) throw std::runtime_error("status");
+        for (const auto& line : *lines) {
+            if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() || std::fputc('\n', stdout) == EOF)
+                throw std::runtime_error("output");
+        }
+        return std::fflush(stdout) == 0 ? 0 : 2;
+    } catch (const std::exception&) {
+        std::fputs("Catalog read unavailable.\n", stderr);
+        return 2;
+    }
+}
+
+// Playback's heal request (Publisher::heal_seek_map): every named flag exactly once, the map read
+// from the file the component saved. Prints \x19<release>\t<file> per changed reference. Fails
+// closed without echoing a value, and never creates a missing catalog.
+int native_heal_seek_map(const std::vector<std::string>& args) {
+    try {
+        constexpr std::array<std::string_view, 8> keys{"--cache", "--output", "--release", "--map",
+                                                       "--crc", "--size", "--url", "--member"};
+        if (args.size() != 2 + 2 * keys.size()) throw std::runtime_error("usage");
+        std::map<std::string, std::string, std::less<>> values;
+        for (std::size_t i = 2; i < args.size(); i += 2)
+            if (std::find(keys.begin(), keys.end(), args[i]) == keys.end() || !values.emplace(args[i], args[i + 1]).second)
+                throw std::runtime_error("usage");
+        const auto number = [&](std::string_view key) {
+            const auto& text = values.find(key)->second;
+            std::uint64_t value = 0;
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+            if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+                throw std::runtime_error("number");
+            return value;
+        };
+        const auto& cache = values.find("--cache")->second;
+        const auto catalog = fs::path(std::u8string(cache.begin(), cache.end()));
+        if (!catalog.is_absolute() || !fs::is_regular_file(catalog)) throw std::runtime_error("catalog");
+        const auto& map_name = values.find("--map")->second;
+        std::ifstream in(fs::path(std::u8string(map_name.begin(), map_name.end())), std::ios::binary);
+        std::string map(doujin::measured::max_map_bytes + 1, '\0');
+        in.read(map.data(), static_cast<std::streamsize>(map.size()));
+        map.resize(static_cast<std::size_t>(in.gcount()));
+        if (map.empty() || map.size() > doujin::measured::max_map_bytes) throw std::runtime_error("map");
+        const auto result = Publisher{}.run({{"operation", "heal_seek_map"}, {"db", cache},
+            {"output", values.find("--output")->second}, {"id", number("--release")}, {"crc32", number("--crc")},
+            {"size", number("--size")}, {"url", values.find("--url")->second},
+            {"member", values.find("--member")->second}, {"map", doujin::encode_hex(map)}});
+        for (const auto& entry : result.at("references"))
+            std::printf("\x19%s\t%s\n", entry.at(0).dump().c_str(), entry.at(1).get_ref<const std::string&>().c_str());
+        return std::fflush(stdout) == 0 ? 0 : 2;
+    } catch (const std::exception&) {
+        std::fputs("Seek map heal unavailable.\n", stderr);
+        return 2;
+    }
+}
+
 int native_explicit_archive(const std::vector<std::string>& args) {
     try {
         doujin::explicit_job::Options options;
@@ -1637,6 +1748,7 @@ int native_explicit_archive(const std::vector<std::string>& args) {
             if (key == "--cache") options.db = value;
             else if (key == "--output") options.output = value;
             else if (key == "--host-zlib") options.host_zlib = value;
+            else if (key == "--art-cache") options.artwork = value;
             else if (key == "--download-archive" || key == "--repair-release") {
                 if (have_action) throw std::runtime_error("Ambiguous native archive action");
                 have_action = true;
@@ -1653,7 +1765,9 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         doujin::explicit_job::check_options(options);
         const auto cache = fs::path(std::u8string(options.db.begin(), options.db.end()));
         const auto output = fs::path(std::u8string(options.output.begin(), options.output.end()));
-        if (!cache.is_absolute() || !output.is_absolute())
+        if (!cache.is_absolute() || !output.is_absolute() ||
+            (!options.artwork.empty() &&
+             !fs::path(std::u8string(options.artwork.begin(), options.artwork.end())).is_absolute()))
             throw std::runtime_error("Native archive paths must be absolute");
         fs::create_directories(cache.parent_path());
         const auto [canonical, root] = canonical_output_and_key(options.output);
@@ -1688,7 +1802,8 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         if (options.action == doujin::explicit_job::Action::download)
             doujin::explicit_job::download(options, submit, read_listing, emit);
         else
-            doujin::explicit_job::repair(options, submit, read_listing, emit);
+            doujin::explicit_job::repair(options, submit, read_listing, emit,
+                [&](std::int64_t id, const std::string& hex) { write_archive_cover(options.artwork, id, hex); });
         return 0;
     } catch (const std::exception&) {
         // Provider exception text can include MEGA keys or signed MediaFire
@@ -1705,6 +1820,10 @@ int worker_main(const std::vector<std::string>& args) {
     }
     if (args.size() >= 2 && args[1] == "--foreground-search")
         return native_foreground(args);
+    if (args.size() >= 2 && (args[1] == "--catalog-status" || args[1] == "--catalog-tags"))
+        return native_catalog_read(args);
+    if (args.size() >= 2 && args[1] == "--heal-seek-map")
+        return native_heal_seek_map(args);
     if (args.size() >= 2 && args[1] == "--explicit-archive")
         return native_explicit_archive(args);
     if (args.size() >= 2 && args[1] == "--idle-backfill") {
@@ -1742,9 +1861,7 @@ int worker_main(const std::vector<std::string>& args) {
                 [&](const Json& command, const std::function<void(const Json&)>& event) {
                     return worker.run(command, event);
                 }, emit, [&](const std::string& directory, std::int64_t release, const std::string& hex) {
-                    const auto binary = doujin::decode_hex(hex, 128 * 1024);
-                    (void)write_reference(fs::path(std::u8string(directory.begin(), directory.end())) /
-                            (std::to_string(release) + "-archive.img"), binary);
+                    write_archive_cover(directory, release, hex);
                 });
             return 0;
         } catch (const std::exception& error) {

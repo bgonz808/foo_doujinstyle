@@ -108,10 +108,26 @@ inline std::vector<SeekPoint> parse_seektable(std::span<const std::uint8_t> head
 using ReadAt = std::function<std::vector<std::uint8_t>(std::uint64_t, std::size_t)>;
 
 // Frame containing `target`, or nullopt (past the end, read failure, or max_reads exhausted).
+// Known points (e.g. other CUE track starts) bound the search; a known frame containing the
+// target is returned without any read.
 inline std::optional<SeekPoint> locate(std::uint64_t target, const Metadata& m, std::uint64_t member_size,
-                                       const ReadAt& read, std::size_t window, unsigned max_reads) {
+                                       const ReadAt& read, std::size_t window, unsigned max_reads,
+                                       std::span<const SeekPoint> known = {}) {
     if (target >= m.total_samples || member_size <= m.audio_offset || window < 64) return std::nullopt;
     std::uint64_t lo = m.audio_offset, hi = member_size, lo_sample = 0, hi_sample = m.total_samples;
+    for (const auto& point : known) {
+        const auto at = m.audio_offset + point.offset;
+        if (at >= member_size) continue;
+        if (point.sample <= target && target < point.sample + point.frame_samples) return point;
+        if (point.sample <= target && at + 1 > lo) {
+            lo = at + 1;
+            lo_sample = point.sample + point.frame_samples;
+        } else if (point.sample > target && at < hi) {
+            hi = at;
+            hi_sample = point.sample;
+        }
+    }
+    if (lo >= hi || lo_sample > hi_sample) return std::nullopt;
     for (unsigned reads = 0; reads < max_reads && lo < hi; ++reads) {
         std::uint64_t pos = lo;
         std::uint64_t n = window;
@@ -150,6 +166,254 @@ inline std::optional<SeekPoint> locate(std::uint64_t target, const Metadata& m, 
         if (!moved) window = std::min<std::size_t>(window * 2, std::size_t{1} << 20);
     }
     return std::nullopt;
+}
+
+// How many seek points a SEEKTABLE carved out of this PADDING block can hold.
+inline std::size_t seektable_capacity(const Padding& padding) {
+    return padding.length < 4 + 18 ? 0 : (padding.length - 4) / 18;
+}
+
+// Union of known and newly learned points: sorted by sample, one per sample, offsets strictly
+// increasing (inconsistent entries dropped), evenly thinned to `capacity`.
+inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, std::span<const SeekPoint> added,
+                                           std::size_t capacity) {
+    std::vector<SeekPoint> all(existing.begin(), existing.end());
+    all.insert(all.end(), added.begin(), added.end());
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+        return a.sample != b.sample ? a.sample < b.sample : a.offset < b.offset;
+    });
+    std::vector<SeekPoint> merged;
+    for (const auto& point : all) {
+        if (!merged.empty() && (point.sample == merged.back().sample || point.offset <= merged.back().offset)) continue;
+        merged.push_back(point);
+    }
+    if (capacity == 0) return {};
+    if (merged.size() <= capacity) return merged;
+    std::vector<SeekPoint> thinned;
+    for (std::size_t i = 0; i < capacity; ++i)
+        thinned.push_back(merged[capacity == 1 ? 0 : i * (merged.size() - 1) / (capacity - 1)]);
+    return thinned;
+}
+
+// A CUE track's own average bitrate from the image's seek points: bytes from the frame holding its
+// first sample to the frame holding its end sample (or the end of the audio for the last track,
+// end_sample absent or at the image's end), over its samples, rounded to whole kbps. Accurate to a
+// frame. Nullopt while either end is not in the map.
+inline std::optional<std::uint32_t> track_bitrate_kbps(std::span<const SeekPoint> points, const Metadata& m,
+                                                       std::uint64_t member_size, std::uint64_t start_sample,
+                                                       std::optional<std::uint64_t> end_sample) {
+    const auto frame_at = [&](std::uint64_t sample) -> std::optional<std::uint64_t> {
+        for (const auto& point : points)
+            if (point.sample <= sample && sample < point.sample + point.frame_samples)
+                return m.audio_offset + point.offset;
+        return std::nullopt;
+    };
+    const auto first = frame_at(start_sample);
+    const bool to_end = !end_sample || *end_sample >= m.total_samples;
+    const auto last = to_end ? std::optional<std::uint64_t>(member_size) : frame_at(*end_sample);
+    const auto stop = to_end ? m.total_samples : *end_sample;
+    if (!first || !last || *last <= *first || stop <= start_sample || !m.sample_rate) return std::nullopt;
+    const auto bytes = *last - *first, samples = stop - start_sample;
+    return static_cast<std::uint32_t>((bytes * 8 * m.sample_rate + samples * 500) / (samples * 1000));
+}
+
+// Seek points learned from bytes playback reads anyway (no extra requests): sparse points on a
+// fixed grid (the first frame after each multiple of `spacing` from the audio start, learned only
+// when that boundary was observed, so every listen learns the same frames), plus the exact frame
+// holding each target sample (a CUE track's end, where the next track starts). A frame is accepted only when a later header in the same
+// contiguous bytes continues its samples, so a CRC-valid header-shaped run inside audio is never
+// learned. Memory is bounded: at most `max_frame` undecided bytes are carried; a jump clears them.
+class PassiveLearner {
+public:
+    static constexpr std::size_t max_frame = 128 * 1024;
+
+    PassiveLearner(const Metadata& m, std::uint64_t spacing, std::vector<std::uint64_t> targets) :
+        meta_(m), spacing_(std::max<std::uint64_t>(spacing, 1)), targets_(std::move(targets)),
+        next_(m.audio_offset) {}
+
+    // `bytes` are the member's bytes at member offset `at`, as playback read them.
+    void observe(std::uint64_t at, std::span<const std::uint8_t> bytes) {
+        const auto end = at + bytes.size();
+        if (at != run_end_) {  // a new contiguous run (the first bytes, or a seek)
+            carry_.clear();
+            next_ = grid_at_or_after(std::max<std::uint64_t>(at, meta_.audio_offset));
+        }
+        run_end_ = end;
+        if (end <= meta_.audio_offset) return;
+        if (at < meta_.audio_offset) {
+            bytes = bytes.subspan(static_cast<std::size_t>(meta_.audio_offset - at));
+            at = meta_.audio_offset;
+        }
+        if (carry_.empty()) {
+            if (targets_.empty() && end <= next_) return;  // nothing to learn from these bytes
+            carry_at_ = at;
+        }
+        carry_.insert(carry_.end(), bytes.begin(), bytes.end());
+        scan();
+    }
+
+    std::vector<SeekPoint> points() const {
+        auto out = points_;
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.sample < b.sample; });
+        out.erase(std::unique(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.sample == b.sample; }),
+                  out.end());
+        return out;
+    }
+
+private:
+    void scan() {
+        const std::span<const std::uint8_t> buf(carry_);
+        std::size_t pos = 0;
+        std::optional<std::size_t> undecided;
+        while (pos < buf.size()) {
+            const auto first = find_frame(buf.subspan(pos), meta_.shape);
+            if (!first) break;
+            const auto i = pos + first->offset;
+            const auto expected = first->header.first_sample + first->header.block_size;
+            const auto limit = std::min(buf.size(), i + max_frame);
+            std::optional<std::size_t> confirmed;
+            for (auto j = i + 1; j < limit;) {
+                const auto next = find_frame(buf.subspan(j, limit - j), meta_.shape);
+                if (!next) break;
+                if (next->header.first_sample == expected) {
+                    confirmed = j + next->offset;
+                    break;
+                }
+                j += next->offset + 1;
+            }
+            if (!confirmed) {
+                if (limit == buf.size() && i + max_frame > buf.size()) {
+                    undecided = i;  // its successor may arrive with the next bytes
+                    break;
+                }
+                pos = i + 1;
+                continue;
+            }
+            learn(carry_at_ + i, first->header);
+            pos = *confirmed;
+        }
+        // Keep undecided bytes, or the last few (a header may straddle the end).
+        const auto tail = buf.size() > 32 ? buf.size() - 32 : 0;
+        const auto keep = undecided ? *undecided : std::max(std::min(pos, buf.size()), tail);
+        carry_.erase(carry_.begin(), carry_.begin() + static_cast<std::ptrdiff_t>(keep));
+        carry_at_ += keep;
+    }
+
+    void learn(std::uint64_t at, const FrameHeader& header) {
+        if (header.block_size > 0xFFFF) return;
+        bool wanted = false;
+        std::erase_if(targets_, [&](std::uint64_t target) {
+            const bool inside = header.first_sample <= target && target < header.first_sample + header.block_size;
+            wanted = wanted || inside;
+            return inside;
+        });
+        if (at >= next_) {
+            wanted = true;
+            next_ = grid_at_or_after(at + 1);
+        }
+        if (wanted)
+            points_.push_back({header.first_sample, at - meta_.audio_offset, static_cast<std::uint16_t>(header.block_size)});
+    }
+
+    std::uint64_t grid_at_or_after(std::uint64_t at) const {
+        const auto relative = at - meta_.audio_offset;
+        return meta_.audio_offset + (relative + spacing_ - 1) / spacing_ * spacing_;
+    }
+
+    Metadata meta_;
+    std::uint64_t spacing_;
+    std::vector<std::uint64_t> targets_;
+    std::uint64_t next_;
+    std::vector<std::uint8_t> carry_;
+    std::uint64_t carry_at_ = 0;
+    std::uint64_t run_end_ = ~std::uint64_t{0};
+    std::vector<SeekPoint> points_;
+};
+
+namespace detail {
+inline std::uint32_t crc32(std::span<const std::uint8_t> bytes) {
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (const auto byte : bytes) {
+        crc ^= byte;
+        for (int i = 0; i < 8; ++i) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+inline constexpr std::uint8_t map_magic[4] = {'D', 'J', 'S', 'K'};
+inline constexpr std::size_t map_header = 4 + 1 + 4 + 8 + 8 + 8 + 4 + 2;
+}  // namespace detail
+
+// Saved seek map for one member: bound to the stream it was learned from (rate, length, audio
+// offset, PADDING location), CRC-protected. Tens of bytes plus 18 per point.
+inline std::vector<std::uint8_t> encode_seek_map(const Metadata& m, std::span<const SeekPoint> points) {
+    std::vector<std::uint8_t> out(detail::map_magic, detail::map_magic + 4);
+    out.push_back(1);
+    detail::put(out, m.sample_rate, 4);
+    detail::put(out, m.total_samples, 8);
+    detail::put(out, m.audio_offset, 8);
+    detail::put(out, m.padding ? m.padding->header_offset : 0, 8);
+    detail::put(out, m.padding ? m.padding->length : 0, 4);
+    detail::put(out, points.size(), 2);
+    for (const auto& point : points) {
+        detail::put(out, point.sample, 8);
+        detail::put(out, point.offset, 8);
+        detail::put(out, point.frame_samples, 2);
+    }
+    detail::put(out, detail::crc32(out), 4);
+    return out;
+}
+
+// A saved map read on its own, with the stream binding it carries (no image head needed: the
+// catalog has none). Its PADDING's last-block flag is not recorded.
+struct SavedMap {
+    Metadata meta;
+    std::vector<SeekPoint> points;
+};
+
+inline std::optional<SavedMap> read_seek_map(std::span<const std::uint8_t> data) {
+    if (data.size() < detail::map_header + 4 || !std::equal(detail::map_magic, detail::map_magic + 4, data.begin()) ||
+        data[4] != 1)
+        return std::nullopt;
+    const auto body = data.first(data.size() - 4);
+    if (detail::crc32(body) != static_cast<std::uint32_t>(detail::be(data, data.size() - 4, 4))) return std::nullopt;
+    SavedMap saved;
+    saved.meta.sample_rate = static_cast<unsigned>(detail::be(data, 5, 4));
+    saved.meta.total_samples = detail::be(data, 9, 8);
+    saved.meta.audio_offset = static_cast<std::size_t>(detail::be(data, 17, 8));
+    saved.meta.padding = Padding{static_cast<std::size_t>(detail::be(data, 25, 8)),
+                                 static_cast<std::uint32_t>(detail::be(data, 33, 4)), false};
+    const auto count = detail::be(data, 37, 2);
+    if (body.size() != detail::map_header + 18 * count || count > seektable_capacity(*saved.meta.padding))
+        return std::nullopt;
+    for (std::size_t at = detail::map_header; at < body.size(); at += 18) {
+        SeekPoint point{detail::be(data, at, 8), detail::be(data, at + 8, 8), static_cast<std::uint16_t>(detail::be(data, at + 16, 2))};
+        if (!saved.points.empty() &&
+            (point.sample <= saved.points.back().sample || point.offset <= saved.points.back().offset))
+            return std::nullopt;
+        saved.points.push_back(point);
+    }
+    return saved;
+}
+
+inline std::optional<std::vector<SeekPoint>> decode_seek_map(std::span<const std::uint8_t> data, const Metadata& m) {
+    auto saved = read_seek_map(data);
+    if (!saved || !m.padding || saved->meta.sample_rate != m.sample_rate ||
+        saved->meta.total_samples != m.total_samples || saved->meta.audio_offset != m.audio_offset ||
+        saved->meta.padding->header_offset != m.padding->header_offset ||
+        saved->meta.padding->length != m.padding->length)
+        return std::nullopt;
+    return std::move(saved->points);
+}
+
+// Patch the bytes of `buffer` (member bytes starting at `at`) that fall inside the overlay.
+inline void apply_overlay(std::uint64_t at, std::span<std::uint8_t> buffer, std::uint64_t overlay_at,
+                          std::span<const std::uint8_t> overlay) {
+    const auto begin = std::max(at, overlay_at);
+    const auto end = std::min(at + buffer.size(), overlay_at + overlay.size());
+    if (begin >= end) return;
+    std::copy(overlay.begin() + static_cast<std::ptrdiff_t>(begin - overlay_at),
+              overlay.begin() + static_cast<std::ptrdiff_t>(end - overlay_at),
+              buffer.begin() + static_cast<std::ptrdiff_t>(begin - at));
 }
 
 // SEEKTABLE + shorter PADDING with exactly 4 + padding.length bytes; nullopt when the points

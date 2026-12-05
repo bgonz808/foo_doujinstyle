@@ -575,7 +575,7 @@ Descriptor parse_descriptor(std::string_view text) {
     constexpr std::array multi_tags{"GENRE", "RELEASE GENRE", "RELEASE EVENT", "DOUJINSTYLE TAG", "COMMENT"};
     constexpr std::array tech{"DURATION_MS", "SAMPLERATE", "CHANNELS", "BITSPERSAMPLE", "BITRATE_KBPS",
                               "SOURCE_BYTES", "ZIP_MEMBER_COMPRESSED_BYTES"};
-    constexpr std::array tech_text{"CODEC", "ENCODING"};
+    constexpr std::array tech_text{"CODEC", "ENCODING", "BITRATE_SOURCE"};
     while (!text.empty()) {
         auto line = take_line(text);
         if (line.empty()) continue;

@@ -65,13 +65,12 @@ int main() {
     assert(sniff(std::string("7z\xbc\xaf\x27\x1c", 6), "x").kind == Kind::seven_zip);
     assert(sniff(std::string("PK\x03\x04", 4), "x").kind == Kind::zip);
 
-    // Registries: archive host-reader types and decoder startup policy are data, not call-site literals.
+    // Registry: archive host-reader types are data, not call-site literals. (Decoder startup
+    // policy is by member storage for every format; see test_mp3_startup.)
     assert(doujin::content::archive_format(Kind::zip)->unpack_type == "zip");
     assert(doujin::content::archive_format(Kind::zip)->outer_suffix == ".zip");
     assert(doujin::content::archive_format(Kind::rar5)->unpack_type == "rar");
     assert(doujin::content::archive_format(Kind::flac) == nullptr);
-    assert(doujin::content::bounded_decoder_startup(Kind::mp3));
-    assert(!doujin::content::bounded_decoder_startup(Kind::flac));
     assert(doujin::content::name(Kind::rar5) == "rar5");
 
     // Catalog probe routes MP3 by content: a mislabelled MP3 is parsed and flagged...

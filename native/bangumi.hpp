@@ -6,7 +6,7 @@
 
 #include <chrono>
 #include <random>
-#include <regex>
+#include "text_match.hpp"
 
 namespace doujin::bangumi {
 using projection::get;
@@ -32,20 +32,16 @@ inline bool word_at(std::string_view value, std::size_t pos) {
 }
 
 inline void add_event_ids(StringSet& ids, const std::vector<std::string>& values) {
-    static const std::regex pattern(
-        R"((?:M3(?:-|‐|‑|–| )?[0-9]{1,3}|C(?:-|‐|‑|–| )?[0-9]{2,3}|(?:ARTS|RTS|THK|TMKS)[0-9]{1,2}|RTSSP[0-9]?))",
-        std::regex::icase);
     for (const auto& value : values) {
-        for (std::sregex_iterator it(value.begin(), value.end(), pattern), end; it != end; ++it) {
-            const auto start = static_cast<std::size_t>(it->position());
+        for (const auto& [start, length] : text_match::event_codes(value)) {
             auto previous = start;
             if (previous > 0) {
                 --previous;
                 while (previous > 0 && (static_cast<unsigned char>(value[previous]) & 0xc0) == 0x80) --previous;
             }
-            if ((start > 0 && word_at(value, previous)) ||
-                word_at(value, start + static_cast<std::size_t>(it->length()))) continue;
-            if (auto code = projection::event_id(it->str()); !code.empty()) ids.insert(std::move(code));
+            if ((start > 0 && word_at(value, previous)) || word_at(value, start + length)) continue;
+            if (auto code = projection::event_id(std::string_view(value).substr(start, length)); !code.empty())
+                ids.insert(std::move(code));
         }
     }
 }

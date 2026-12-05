@@ -1,0 +1,99 @@
+// Every playback start and seek this session, with what was known beforehand, so the preferences
+// page can chart time to first audio sliced any way (owner request 2026-12-04: colour by prior
+// knowledge; slice by host, archive storage, audio format, kind of start; session vs recent).
+#include "start_stats.hpp"
+#include <cassert>
+
+int main() {
+    using namespace doujin::stats;
+    StartLog log(3, 5);  // recent = the last 3 starts; the session keeps at most 5
+    const auto total = [](const std::array<Histogram, priors>& by_prior) {
+        std::uint64_t n = 0;
+        for (const auto& h : by_prior) n += h.total();
+        return n;
+    };
+    assert(total(log.histograms({})) == 0 && log.size() == 0);
+
+    log.record({2'000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start});
+    log.record({900, Prior::cached, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track});
+    log.record({40'000, Prior::warm_session, Host::mega, Storage::compressed, Format::mp3, Kind::file_start});
+    log.record({300, Prior::known_start, Host::direct, Storage::plain, Format::wav, Kind::seek});
+
+    // Colour (stack) by prior knowledge; every slice is a filter over the same samples.
+    const auto all = log.histograms({});
+    assert(total(all) == 4);
+    assert(all[static_cast<std::size_t>(Prior::nothing)].total() == 1 && all[static_cast<std::size_t>(Prior::cached)].total() == 1);
+    assert(total(log.histograms({.host = Host::mediafire})) == 2);
+    assert(total(log.histograms({.storage = Storage::compressed})) == 1);
+    assert(total(log.histograms({.format = Format::flac, .kind = Kind::cue_track})) == 1);
+    assert(total(log.histograms({.kind = Kind::seek})) == 1);
+    // Starts that ended before first audio keep their elapsed time and how they ended (owner
+    // decision 2026-12-04: right-censored, never mixed into completed starts).
+    {
+        StartLog censored;
+        censored.record({1'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start});
+        censored.record({7'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                         Outcome::cancelled});
+        censored.record({9'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                         Outcome::failed});
+        const auto all = censored.samples({});
+        assert(all.size() == 3 && all[0].outcome == Outcome::completed && all[1].outcome == Outcome::cancelled &&
+               all[2].outcome == Outcome::failed && all[1].us == 7'000);
+        assert(total(censored.histograms({})) == 1);  // the bins hold completed starts only
+    }
+    // Picking a bin (owner decision 2026-12-04): each start names its track (one shared entry per
+    // reference), with the requests and bytes it took, so a bin lists what is in it.
+    {
+        StartLog picked;
+        const auto album = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
+        const auto again = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
+        const auto other = picked.track({"C:\\refs\\7-bb.djt", "Closing", "Other album", "7"});
+        assert(album == again && album != other && picked.track_ref(other).title == "Closing");
+        picked.record({1'200'000, Prior::known_start, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
+                       Outcome::completed, album, 3, 196'608});
+        picked.record({1'300'000, Prior::warm_session, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
+                       Outcome::completed, other, 1, 65'536});
+        picked.record({9'000'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                       Outcome::completed, other, 9, 6'291'456});
+        picked.record({2'000'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                       Outcome::cancelled, album, 2, 131'072});
+        // A bar: completed starts in [low, high); optionally one prior (a clicked segment).
+        const auto bar = picked.details({}, {1'000'000, 1'500'000});
+        assert(bar.size() == 2 && bar[0].track.title == "Opening" && bar[0].requests == 3 && bar[1].track.release_id == "7");
+        assert(picked.details({}, {1'000'000, 1'500'000, Prior::warm_session}).size() == 1);
+        // The cancelled bin: its own outcome.
+        const auto cancelled = picked.details({}, {0, 1e18, std::nullopt, Outcome::cancelled});
+        assert(cancelled.size() == 1 && cancelled[0].us == 2'000'000);
+        // A row for the clipboard: tab-separated, the time first, the reference path last.
+        const auto row = row_text(bar[0]);
+        assert(row.starts_with("1.20 s\tStart known\tMediaFire\tZIP stored\tFLAC\tCUE track\tAlbum \xe2\x80\xba Opening\t3\t196608\t"));
+        assert(row.ends_with("C:\\refs\\5-aa.djt"));
+    }
+    // Raw samples for the zoomable chart: each matching start's exact time and prior, in order.
+    const auto mediafire = log.samples({.host = Host::mediafire});
+    assert(mediafire.size() == 2 && mediafire[0].us == 2'000 && mediafire[0].prior == Prior::nothing &&
+           mediafire[1].us == 900 && mediafire[1].prior == Prior::cached);
+    assert(log.samples({.recent_only = true}).size() == 3 && log.samples({.kind = Kind::seek}).size() == 1);
+    // Recent: only the last 3 starts.
+    assert(total(log.histograms({.recent_only = true})) == 3);
+    assert(total(log.histograms({.host = Host::mediafire, .recent_only = true})) == 1);
+    // The session is bounded: past the cap the oldest go.
+    log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
+    log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
+    assert(log.size() == 5 && total(log.histograms({.storage = Storage::stored})) == 1);  // first start gone
+
+    // Audio format from a reference's CODEC.
+    assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
+    assert(format_of("PCM") == Format::wav && format_of("IEEE float PCM") == Format::wav);
+    assert(format_of("Opus") == Format::other && format_of("") == Format::other);
+    log.clear();
+    assert(log.size() == 0);
+
+    // A start is coloured by the most informed thing that applied: served from cache (no request),
+    // then a start position already known (no search), then a warm session (no link resolution or
+    // directory read), else nothing known.
+    assert(prior_of(true, true, true) == Prior::cached);
+    assert(prior_of(false, true, true) == Prior::known_start);
+    assert(prior_of(false, false, true) == Prior::warm_session);
+    assert(prior_of(false, false, false) == Prior::nothing);
+}

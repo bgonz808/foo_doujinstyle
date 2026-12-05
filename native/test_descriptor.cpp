@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
         "MEMBER=disc/夜桜.flac\r\nRELEASE_ID=19746\r\nREFERRER=https://doujinstyle.com/?p=page&id=19746\r\n"
         "TITLE=夜桜\r\nDURATION_MS=12001\r\n"
         "GENRE=Electronic\r\nGENRE=Breakcore\r\nRELEASE GENRE=Breakcore\r\nRELEASE EVENT=M3-54\r\n"
-        "CODEC=FLAC\r\nENCODING=lossless\r\nSOURCE_BYTES=4294967296\r\n"
+        "CODEC=FLAC\r\nENCODING=lossless\r\nSOURCE_BYTES=4294967296\r\nBITRATE_SOURCE=track\r\n"
         "CATALOG SOURCES=1\r\nCATALOG SOURCE RELEASE=AB-123\r\n");
     assert(d.filename == "夜桜.flac");
     assert(d.metadata.at("TITLE") == "夜桜");
@@ -134,6 +134,7 @@ int main(int argc, char** argv) {
     assert(d.technical.at("DURATION_MS") == 12001);
     assert(d.technical.at("SOURCE_BYTES") == 4294967296ULL);
     assert(d.technical_text.at("CODEC") == "FLAC");
+    assert(d.technical_text.at("BITRATE_SOURCE") == "track");  // CUE track bitrate: its own, or the disc's
     assert(d.release_id == "19746");
     assert(d.referrer == "https://doujinstyle.com/?p=page&id=19746");
     assert(doujin::release_id_from_filename("file://C:/Music/19746-805d66664fe992f16ee485a3.djt") == "19746");

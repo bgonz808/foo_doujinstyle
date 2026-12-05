@@ -22,6 +22,7 @@ struct Options {
     std::string output;
     std::string root;
     std::string host_zlib;
+    std::string artwork;  // art cache directory; when set, repair saves the archive cover
     std::int64_t release_id = 0;
     Action action = Action::download;
 };
@@ -141,12 +142,12 @@ inline Json checked_copy(const Json& plan, std::int64_t id) {
 }
 
 template<class Submit, class Emit>
-Json probe(const Options& option, const Json& copy, Submit submit, Emit emit) {
+Json probe(const Options& option, const Json& copy, Submit submit, Emit emit, Json* cover = nullptr) {
     Json observed = Json::array();
     Json ids = Json::array({option.release_id});
     const Json request{{"operation", "catalog_archive_dispatch"}, {"db", option.db},
         {"jobs", Json::array({Json{{"id", copy.at("id")}, {"share_url", copy.at("url")}}})},
-        {"ids", ids}, {"workers", 1}, {"headers", true}, {"cover", false},
+        {"ids", ids}, {"workers", 1}, {"headers", true}, {"cover", !option.artwork.empty()},
         {"host_zlib", option.host_zlib}, {"stream_events", true}};
     const auto completed = submit(request, std::function<void(const Json&)>([&](const Json& event) {
         if (!event.is_object() || !event.contains("id") || event.at("id") != copy.at("id") ||
@@ -164,6 +165,8 @@ Json probe(const Options& option, const Json& copy, Submit submit, Emit emit) {
         }
         if (!contains_release || !observed.empty())
             throw std::runtime_error("Unexpected native archive event identity/count");
+        if (cover && event.at("ok") == true && event.value("cover_payload", Json()).is_string())
+            *cover = Json{{"ids", event.at("ids")}, {"payload", event.at("cover_payload")}};
         auto compact = event;
         compact.erase("cover_payload");
         observed.push_back(std::move(compact));
@@ -188,8 +191,9 @@ Json probe(const Options& option, const Json& copy, Submit submit, Emit emit) {
     return event;
 }
 
-template<class Submit, class ReadListing, class Emit>
-void repair(const Options& option, Submit submit, ReadListing read_listing, Emit emit) {
+template<class Submit, class ReadListing, class Emit, class WriteArtwork>
+void repair(const Options& option, Submit submit, ReadListing read_listing, Emit emit,
+            WriteArtwork write_archive_art) {
     check_options(option);
     if (option.root.empty()) throw std::runtime_error("Native repair publication root missing");
     if (!read_listing(option.release_id).is_object())
@@ -207,7 +211,8 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
     }
     if (copy.is_null())
         throw std::runtime_error("No supported current archive offer for repair");
-    auto event = probe(option, copy, submit, emit);
+    Json cover;
+    auto event = probe(option, copy, submit, emit, &cover);
     const auto error = event.at("error").is_string()
         ? event.at("error").template get<std::string>() : std::string{};
     if (event.at("ok") == false && copy.at("host") == "mediafire.com" &&
@@ -219,10 +224,13 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
         if (alternative.is_null() || alternative.at("id") == copy.at("id"))
             throw std::runtime_error("MediaFire 403; no distinct replacement offer was found");
         copy = alternative;
-        event = probe(option, copy, submit, emit);
+        event = probe(option, copy, submit, emit, &cover);
     }
     if (event.at("ok") != true)
         throw std::runtime_error("Native archive metadata repair could not complete");
+    if (!option.artwork.empty() && cover.is_object())
+        for (const auto& id : cover.at("ids"))
+            write_archive_art(id.template get<std::int64_t>(), cover.at("payload").template get<std::string>());
 
     const auto published = submit(Json{{"operation", "publish_many"}, {"db", option.db},
         {"ids", Json::array({option.release_id})}, {"output", option.output},
@@ -249,6 +257,11 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
     for (const auto& line : notices) emit(line);
     emit("Repair complete  •  " + published.at("written").dump() +
          " references updated, " + std::to_string(notices.size()) + " queued for reload");
+}
+
+template<class Submit, class ReadListing, class Emit>
+void repair(const Options& option, Submit submit, ReadListing read_listing, Emit emit) {
+    repair(option, submit, read_listing, emit, [](std::int64_t, const std::string&) {});
 }
 
 } // namespace doujin::explicit_job

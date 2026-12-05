@@ -98,6 +98,35 @@ timed track_range_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I nat
 timed track_range_run build-linux/test_track_range
 timed range_retry_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_range_retry.cpp -o build-linux/test_range_retry
 timed range_retry_run build-linux/test_range_retry
+# Archive range windows and member cache (previously never built in CI).
+timed archive_range_policy_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_archive_range_policy.cpp -o build-linux/test_archive_range_policy
+timed archive_range_policy_run build-linux/test_archive_range_policy
+timed fetch_gate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_fetch_gate.cpp -o build-linux/test_fetch_gate
+timed fetch_gate_run build-linux/test_fetch_gate
+timed span_cache_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_span_cache.cpp -o build-linux/test_span_cache
+timed span_cache_run build-linux/test_span_cache
+timed prefs_layout_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_prefs_layout.cpp -o build-linux/test_prefs_layout
+timed prefs_layout_run build-linux/test_prefs_layout
+timed session_linger_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_session_linger.cpp -o build-linux/test_session_linger
+timed session_linger_run build-linux/test_session_linger
+timed link_reuse_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_link_reuse.cpp -o build-linux/test_link_reuse
+timed link_reuse_run build-linux/test_link_reuse
+timed sqlite_config_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I build-linux/sqlite native/test_sqlite_config.cpp build-linux/sqlite3.o -o build-linux/test_sqlite_config
+timed sqlite_config_run build-linux/test_sqlite_config
+timed heal_settle_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_heal_settle.cpp -o build-linux/test_heal_settle
+timed heal_settle_run build-linux/test_heal_settle
+timed log_histogram_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_log_histogram.cpp -o build-linux/test_log_histogram
+timed log_histogram_run build-linux/test_log_histogram
+timed start_stats_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_start_stats.cpp -o build-linux/test_start_stats
+timed start_stats_run build-linux/test_start_stats
+timed stats_chart_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_stats_chart.cpp -o build-linux/test_stats_chart
+timed stats_chart_run build-linux/test_stats_chart
+timed search_layout_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_search_layout.cpp -o build-linux/test_search_layout
+timed search_layout_run build-linux/test_search_layout
+timed stats_view_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_stats_view.cpp -o build-linux/test_stats_view
+timed stats_view_run build-linux/test_stats_view
+timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
+timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
 timed flac_frames_run build-linux/test_flac_frames
 timed flac_seek_points_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_seek_points.cpp -o build-linux/test_flac_seek_points
@@ -134,6 +163,14 @@ fi
 # Index re-probe eligibility (previously only exercised through the Windows worker IPC test).
 timed catalog_index_plan_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_index_plan.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_index_plan
 timed catalog_index_plan_run build-linux/test_catalog_index_plan
+# Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
+timed measured_seek_maps_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
+timed measured_seek_maps_run build-linux/test_measured_seek_maps
+timed audio_bitrate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_audio_bitrate.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_audio_bitrate
+timed audio_bitrate_run build-linux/test_audio_bitrate
+# Hand matchers that replaced std::regex, checked against the former regexes (test-only oracles).
+timed hand_matchers_compile "$CXX" -std=c++20 -O1 -g0 -Wall -Wextra -Werror -I native native/test_hand_matchers.cpp -o build-linux/test_hand_matchers
+timed hand_matchers_run build-linux/test_hand_matchers
 timed decoder_budget_compile "$CXX" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I native native/test_mp3_startup.cpp -o build-linux/test_decoder_io_budget
 timed decoder_budget_contract build-linux/test_decoder_io_budget
 for contract in catalog_search_frontend catalog_chart_frontend catalog_legacy_links catalog_explicit_job_frontend; do
@@ -159,6 +196,21 @@ print('Legacy parity fixture only:', legacy['python_lines'], 'lines (not shipped
 assert x['fallback_python_lines'] == 0
 print('Runtime Python:', x['python_lines'], 'lines; fallbacks:', x['fallback_python_lines'])
 __INVENTORY_PY__
+# Python guard (owner direction 2026-12-04: "Anything Python should be caught in CI/CD"; new tests
+# are compiled C++). No Python file may be added: tools/python_files.txt lists the ones that exist
+# and may only shrink. And nothing shipped starts a process but our own worker (one launch site).
+git ls-files '*.py' | LC_ALL=C sort > build-linux/python-files.txt
+added_python=$(LC_ALL=C comm -13 tools/python_files.txt build-linux/python-files.txt)
+if [[ -n "$added_python" ]]; then
+  printf 'New Python files are not allowed (write the test in C++):\n%s\n' "$added_python" >&2
+  exit 1
+fi
+launch_sites=$(grep -l 'CreateProcess' native/*.cpp native/*.hpp | grep -v '^native/test_' || true)
+if [[ "$launch_sites" != "native/search.cpp" || $(grep -c 'CreateProcessW(' native/search.cpp) -ne 1 ]]; then
+  printf 'Shipped code may start only its own worker (one CreateProcessW in native/search.cpp): %s\n' "$launch_sites" >&2
+  exit 1
+fi
+echo "PYTHON-GUARD existing_python_files=$(wc -l < tools/python_files.txt) added=0 launch_sites=1"
 # Time-boxed libFuzzer smoke of the archive/CUE/FLAC/descriptor/UnRAR parsers (CI runners only;
 # the pinned fuzz runtime is privately unpacked, see tools/fuzz_portable.sh).
 if [[ -n "${RUNNER_TEMP:-}" ]]; then

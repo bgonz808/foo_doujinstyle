@@ -1,5 +1,6 @@
 """Ensure Visual Studio project references and custom targets remain well-formed."""
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
 import unittest
 
@@ -98,6 +99,25 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
         self.assertEqual(script.count("native/sqlite_amalgamation.c"), 1)
         self.assertIn('"$CC" -shared build-linux/sqlite3.o -o build-linux/libsqlite3.so', script)
+
+    def test_worker_is_built_for_size(self):
+        # USER DECISION 2026-12-04 ("we could optimize around size"): the worker waits on the
+        # network and the disk, not the CPU. Measured locally: /O1 saves 212 KB of the DLL (the
+        # worker is embedded) and 96 KB of the package. The component keeps /O2 (playback path).
+        worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
+        self.assertEqual({e.text for e in worker.iter(NS + "Optimization")}, {"MinSpace"})
+        component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
+        self.assertEqual({e.text for e in component.iter(NS + "Optimization")}, {"MaxSpeed"})
+
+    def test_shipped_code_has_no_regex(self):
+        # Owner direction 2026-12-04 ("we don't need regex"): MSVC's <regex> is large and the two
+        # patterns were small; hand matchers are checked against them in test_hand_matchers.cpp.
+        shipped = [p for p in ROOT.iterdir() if p.suffix in {".cpp", ".hpp", ".h", ".inc"} and
+                   not p.name.startswith("test_")]
+        self.assertTrue(shipped)
+        including = [p.name for p in shipped
+                     if re.search(r"^\s*#\s*include\s*<regex>", p.read_text(encoding="utf-8", errors="replace"), re.M)]
+        self.assertEqual(including, [])
 
 if __name__ == "__main__":
     unittest.main()
