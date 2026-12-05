@@ -507,15 +507,14 @@ public:
             const auto end = cue->end ? static_cast<double>(*cue->end) / 75.0 : total;
             const auto length = end - static_cast<double>(cue->start) / 75.0;
             if (length > 0) add("DURATION_MS", static_cast<std::uint64_t>(std::nearbyint(length * 1000)));
-            auto average = get(stream, "file_average_bitrate_bps");
-            if (average.is_null() && bytes.is_number() && total > 0) average = bytes.get<double>() * 8 / total;
-            // The track's own bitrate once playback has measured both of its ends; else the disc's.
-            // BITRATE_SOURCE says which (PROPOSAL name/values), so healing can be seen and sorted.
+            // The track's own bitrate once playback has measured both of its ends; else the disc's
+            // audio average. Both count audio only. BITRATE_SOURCE says which span (PROPOSAL
+            // name/values), so healing can be seen and sorted.
             if (const auto own = measured_kbps(item, stream, *cue)) {
                 add("BITRATE_KBPS", static_cast<std::uint64_t>(*own));
                 add_text("BITRATE_SOURCE", "track");
-            } else if (average.is_number() && truthy(average)) {
-                add("BITRATE_KBPS", static_cast<std::uint64_t>(std::nearbyint(average.get<double>() / 1000)));
+            } else if (const auto average = audio_average_bps(existing, observed, stream, bytes, total)) {
+                add("BITRATE_KBPS", static_cast<std::uint64_t>(std::nearbyint(*average / 1000)));
                 add_text("BITRATE_SOURCE", "disc");
             }
         } else if (seconds.is_number() && seconds.get<double>() > 0) {
@@ -525,9 +524,8 @@ public:
                 if (n >= 0 && n < std::ldexp(1.0, 64)) add(key, static_cast<std::uint64_t>(n));
             };
             rounded("DURATION_MS", duration * 1000);
-            auto average = get(stream, "file_average_bitrate_bps");
-            if (average.is_null() && bytes.is_number()) average = bytes.get<double>() * 8 / duration;
-            if (average.is_number() && truthy(average)) rounded("BITRATE_KBPS", average.get<double>() / 1000);
+            if (const auto average = audio_average_bps(existing, observed, stream, bytes, duration))
+                rounded("BITRATE_KBPS", *average / 1000);
         }
         for (const auto& value : tags["GENRE"].empty() ? genres_ : tags["GENRE"]) add_text("GENRE", value);
         for (const auto& value : genres_) add_text("RELEASE GENRE", value);
@@ -541,6 +539,42 @@ public:
     void measured(doujin::measured::Members members) { measured_ = std::move(members); }
 
 private:
+    // A member's audio bitrate in bits per second, metadata excluded where the probe measured it:
+    // PCM WAV's exact rate; else its size less FLAC's 42-byte header, seek table (18 bytes a point)
+    // and pictures, or less MP3's ID3v2 tag (cover art included), over its length. Without that
+    // knowledge, the probe's whole-member average (tags and art included), else size over length.
+    // (FLAC's comments and padding, typically a few KiB, stay counted: well under 1 kbps.)
+    static std::optional<double> audio_average_bps(const Json& existing, const Json& observed, const Json& stream,
+                                                   const Json& bytes, double duration) {
+        const auto probe = [&](const char* key) -> const Json& {
+            const auto& value = get(observed, key);
+            return value.is_null() ? get(existing, key) : value;
+        };
+        const auto codec = text(get(stream, "codec"));
+        if (codec == "PCM" || codec == "IEEE float PCM") {
+            const auto& nominal = get(stream, "nominal_bitrate_bps");
+            if (nominal.is_number() && truthy(nominal)) return nominal.get<double>();
+        }
+        if (duration > 0 && bytes.is_number_unsigned() && (codec == "FLAC" || codec == "MP3")) {
+            double metadata = 0;
+            if (codec == "FLAC") {
+                metadata = 42;
+                if (const auto& points = probe("seek_table_entries"); points.is_number_unsigned())
+                    metadata += 4 + 18 * points.get<double>();
+                for (const auto& picture : probe("artwork"))
+                    if (text(get(picture, "source")) == "FLAC PICTURE" && get(picture, "block_bytes").is_number_unsigned())
+                        metadata += 4 + get(picture, "block_bytes").get<double>();
+            } else if (const auto& tag = probe("id3v2_bytes"); tag.is_number_unsigned()) {
+                metadata = tag.get<double>();
+            }
+            if (metadata < bytes.get<double>()) return (bytes.get<double>() - metadata) * 8 / duration;
+        }
+        const auto& average = get(stream, "file_average_bitrate_bps");
+        if (average.is_number() && truthy(average)) return average.get<double>();
+        if (duration > 0 && bytes.is_number()) return bytes.get<double>() * 8 / duration;
+        return std::nullopt;
+    }
+
     // A CUE track's own bitrate from its member's measured map: only while the member is the one
     // measured (CRC and size as the catalog lists it) and the stream agrees; nullopt while either
     // end of the track is unmeasured.
