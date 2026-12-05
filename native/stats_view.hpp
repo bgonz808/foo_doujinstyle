@@ -225,11 +225,15 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
         const auto at = [&](double q) { return pixel(*bins.quantile(q)); };
         return Whisker{at(0.05), at(0.25), at(0.5), at(0.75), at(0.95)};
     };
+    int categories = 0;
     for (std::size_t prior = 0; prior < stats::priors; ++prior)
-        if (binned.completed[prior].total()) plot.boxes[prior] = box_of(binned.completed[prior]);
+        if (binned.completed[prior].total()) {
+            plot.boxes[prior] = box_of(binned.completed[prior]);
+            ++categories;
+        }
     const auto all = all_priors(binned.completed);
     if (all.total()) {
-        plot.boxes[stats::priors] = box_of(all);
+        if (categories > 1) plot.boxes[stats::priors] = box_of(all);  // one category: its row says it all
         plot.median_x = pixel(*all.quantile(0.5));
         plot.p95_x = pixel(*all.quantile(0.95));
     }

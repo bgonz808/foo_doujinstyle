@@ -1147,7 +1147,8 @@ private:
         refresh_data();
         const int text_height = extent(L"0").cy;
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
-        // Legend: every series named with its count and median; entries wrap, never cut off.
+        // Legend: every series named with its count and median; entries wrap, never cut off. A series
+        // with no starts is dimmed: muted text and an outlined swatch (its "0" says so in words).
         int x = 0, legend_top = 0;
         for (std::size_t prior = 0; prior < names.size(); ++prior) {
             const auto& values = series_[prior];
@@ -1160,8 +1161,14 @@ private:
                 legend_top += text_height + 1;
             }
             const int swatch_top = legend_top + (text_height - swatch) / 2;
-            fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.series[prior], palette.hatch ? hatches[prior] : -1);
-            write(x + swatch + 4, legend_top, label, palette.text);
+            if (values.total()) {
+                fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.series[prior],
+                     palette.hatch ? hatches[prior] : -1);
+                write(x + swatch + 4, legend_top, label, palette.text);
+            } else {
+                outline(x, swatch_top, x + swatch, swatch_top + swatch, palette.series[prior]);
+                write(x + swatch + 4, legend_top, label, palette.muted);
+            }
             x += width + 12;
         }
         // Cancelled and failed starts get their own outlined bins at the right edge, when present.
@@ -1172,7 +1179,8 @@ private:
         end_left_[0] = end_left_[1] = -1000;
         const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
         int rows = 0;
-        for (const auto& values : series_) rows += values.total() ? 1 : 0;
+        for (std::size_t prior = 0; prior < doujin::stats::priors; ++prior) rows += series_[prior].total() ? 1 : 0;
+        if (rows > 1) ++rows;  // all shown, only beside two or more categories
         const int band_top = legend_top + text_height + 4;
         const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
         rows_.clear();
