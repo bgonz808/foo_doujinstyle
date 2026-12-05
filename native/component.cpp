@@ -143,6 +143,16 @@ advconfig_checkbox_factory_cached coalesce_deflate_ranges("Coalesce DEFLATE play
 advconfig_integer_factory_cached checkpoint_spacing("Checkpoint spacing in MiB (rounded up to 2/4/8/16/32)",
     "doujinstyle.checkpoint_spacing", {0x425eaeec, 0xe30d, 0x4f5e, {0x9e,0x99,0x1d,0x60,0x60,0x59,0xd5,0x36}},
     http_diagnostics_id, 6, 4, 2, 32);
+advconfig_integer_factory_cached window_playback_ms("Read window target for playback (ms)", "doujinstyle.window_playback_ms",
+    {0x62b11155, 0xffc0, 0x4592, {0x91,0xac,0xf0,0x4d,0xf1,0xd0,0xe0,0xbd}}, http_diagnostics_id, 7, 1500, 250, 10000);
+advconfig_integer_factory_cached window_bulk_ms("Read window target for conversions and scans (ms)", "doujinstyle.window_bulk_ms",
+    {0x924a61f8, 0x9b71, 0x441c, {0xa0,0xc3,0xdd,0xc3,0x79,0x3e,0x87,0xbb}}, http_diagnostics_id, 8, 4000, 250, 30000);
+advconfig_integer_factory_cached window_min_kib("Read window minimum (KiB)", "doujinstyle.window_min_kib",
+    {0x53cc1102, 0x9cf9, 0x48c0, {0x8b,0x4e,0xf2,0x63,0x35,0xc5,0x30,0x1d}}, http_diagnostics_id, 9, 64, 16, 1024);
+advconfig_integer_factory_cached window_max_kib("Read window maximum (KiB)", "doujinstyle.window_max_kib",
+    {0xf7ef7039, 0x3f8c, 0x431c, {0xbb,0xdc,0x5a,0xea,0x65,0x74,0x2e,0xd6}}, http_diagnostics_id, 10, 2048, 256, 16384);
+advconfig_integer_factory_cached link_weight_percent("Link estimate weight of each new request (%)", "doujinstyle.link_weight",
+    {0x3ec09b00, 0xd4a6, 0x4a76, {0x87,0x8d,0xe4,0x84,0x70,0xe7,0x90,0x77}}, http_diagnostics_id, 11, 25, 5, 100);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -1028,10 +1038,35 @@ public:
         stats_format_.store(static_cast<std::uint8_t>(format), std::memory_order_relaxed);
     }
 
+    std::size_t sized_window(std::size_t base, doujin::ReadClass klass) {
+        if (!base || klass == doujin::ReadClass::interactive || klass == doujin::ReadClass::metadata) return base;
+        doujin::link::Policy policy;
+        policy.target_seconds =
+            static_cast<double>(klass == doujin::ReadClass::bulk ? window_bulk_ms.get() : window_playback_ms.get()) / 1000.0;
+        policy.minimum = static_cast<std::uint64_t>(window_min_kib.get()) * 1024;
+        policy.maximum = std::max<std::uint64_t>(policy.minimum, static_cast<std::uint64_t>(window_max_kib.get()) * 1024);
+        const auto key = reuse_key();
+        const auto estimate = doujin::link::registry().estimate(key);
+        const bool fresh = !doujin::connection_reuse::registry().reuse(key);
+        const auto sized = doujin::link::window(estimate, fresh, policy);
+        if (!sized) return base;
+        const auto chosen = static_cast<std::size_t>(std::clamp<std::uint64_t>(std::min<std::uint64_t>(base, *sized),
+                                                                              policy.minimum, policy.maximum));
+        if (chosen != base && chosen != last_sized_.exchange(chosen)) {
+            char text[160];
+            std::snprintf(text, sizeof text, " window %zu KiB (asked %zu KiB; %.0f KB/s, first byte %.0f ms)",
+                          chosen / 1024, base / 1024, estimate.throughput(fresh).value_or(0) / 1000.0,
+                          estimate.first_byte(fresh).value_or(0) * 1000.0);
+            timeline_event(std::chrono::steady_clock::now(), {}, key + text);
+        }
+        return chosen;
+    }
+
     std::size_t read_at(std::uint64_t at, void* output, std::size_t requested, abort_callback& abort,
                         std::size_t read_ahead = block_size, std::uint64_t end_limit = UINT64_MAX,
                         std::size_t exact_range_limit = stream_block_size,
                         doujin::ReadClass klass = doujin::ReadClass::metadata) {
+        read_ahead = sized_window(read_ahead, klass);
         // Steady playback reads that had to wait are next-chunk samples; cache hits are not.
         const auto asked = Clock::now();
         g_read_effort = 0;
@@ -1186,7 +1221,8 @@ private:
                         : std::chrono::duration<double>(response->headers_at - asked).count();
                     if (response->headers_at != PlaybackClock::time_point{} &&
                         std::uncaught_exceptions() == exceptions)
-                        doujin::link::registry().record(key, {fresh, first_byte, std::max(0.0, seconds - first_byte), bytes});
+                        doujin::link::registry().record(key, {fresh, first_byte, std::max(0.0, seconds - first_byte), bytes},
+                                                        static_cast<double>(link_weight_percent.get()) / 100.0);
                     if (doujin::connection_reuse::registry().record(key, fresh, first_byte)) {
                         const auto health = doujin::connection_reuse::registry().health(key);
                         char text[160];
@@ -1364,6 +1400,7 @@ private:
     std::atomic<const char*> last_protocol_{""};
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
+    std::atomic<std::size_t> last_sized_{0};
     doujin::FetchGate gate_{doujin::archive_lanes};
     doujin::PlaybackFollow follow_;
     std::timed_mutex member_mutex_;
@@ -1845,6 +1882,7 @@ private:
             const auto need = end > lane.ready ? end - lane.ready : 0;
             auto input_window = doujin::deflate_input_window(need, playback, sequential, lane.fetched - lane.opened);
             if (klass == doujin::ReadClass::background) input_window = std::min(input_window, doujin::background_window);
+            input_window = resource_->sized_window(static_cast<std::size_t>(input_window), klass);
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {
                 budget->reject();

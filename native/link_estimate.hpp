@@ -71,9 +71,9 @@ inline std::optional<std::uint64_t> window(const Estimate& estimate, bool new_co
 
 class Registry {
 public:
-    void record(const std::string& host, const Sample& sample) {
+    void record(const std::string& host, const Sample& sample, double weight = Estimate::default_weight) {
         std::lock_guard lock(mutex_);
-        hosts_[host].record(sample);
+        hosts_.try_emplace(host, weight).first->second.record(sample);
     }
     Estimate estimate(const std::string& host) const {
         std::lock_guard lock(mutex_);
