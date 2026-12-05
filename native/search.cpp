@@ -41,6 +41,9 @@
 #include <unordered_map>
 #include <stdexcept>
 #include <string>
+#include <condition_variable>
+#include <deque>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -2474,6 +2477,106 @@ public:
 
 void configure_catalog_queue() { CatalogLookupQueue::get().configure(); }
 
+// Covers decoded off the window's thread (owner, 2026-12-05: scrolling and dropdowns stuttered while
+// covers arrived - each was decoded on the window's thread and re-projected every result).
+constexpr UINT cover_ready_message = WM_APP + 0x31;
+
+class CoverDecoder {
+public:
+    struct Job {
+        std::wstring id;
+        fs::path folder;
+        UINT size;
+        COLORREF background;
+        int have;  // the rank already shown; only better sources are tried
+    };
+    struct Done {
+        std::wstring id;
+        Bitmap cover;
+        int rank;
+    };
+
+    ~CoverDecoder() { stop(); }
+
+    void ask(HWND window, Job job) {
+        {
+            std::lock_guard lock(mutex_);
+            window_ = window;
+            if (!asked_.insert(job.id).second) return;  // asked already; one decode at a time per release
+            jobs_.push_back(std::move(job));
+            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+        }
+        ready_.notify_one();
+    }
+
+    std::vector<Done> take() {
+        std::lock_guard lock(mutex_);
+        posted_ = false;
+        return std::exchange(done_, {});
+    }
+
+    void stop() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        ready_.notify_all();
+        if (thread_.joinable()) thread_.join();
+        std::lock_guard lock(mutex_);
+        stopping_ = false;
+        jobs_.clear();
+        done_.clear();
+        asked_.clear();
+    }
+
+private:
+    void run() noexcept {
+        const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        pfc::com_ptr_t<IWICImagingFactory> wic;
+        static constexpr std::array<const wchar_t*, 3> sources{L"-page.img", L".jpg", L"-archive.img"};
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock lock(mutex_);
+                ready_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+                if (stopping_) break;
+                job = std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            Done result{job.id, {}, 0};
+            try {
+                // The best cover known, best first: the release page's own (about 400 px), the
+                // site's thumbnail (240 px), the archive's.
+                for (int at = 0; at < static_cast<int>(sources.size()) && 3 - at > job.have; ++at) {
+                    result.cover = decode_image(wic, job.folder / (job.id + sources[static_cast<std::size_t>(at)]),
+                                                job.size, job.background);
+                    if (result.cover) {
+                        result.rank = 3 - at;
+                        break;
+                    }
+                }
+            } catch (...) {
+            }
+            std::lock_guard lock(mutex_);
+            asked_.erase(job.id);
+            if (!result.cover) continue;
+            done_.push_back(std::move(result));
+            if (!posted_ && window_ && PostMessageW(window_, cover_ready_message, 0, 0)) posted_ = true;
+        }
+        wic.release();
+        if (com) CoUninitialize();
+    }
+
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<Job> jobs_;
+    std::vector<Done> done_;
+    std::set<std::wstring> asked_;
+    std::thread thread_;
+    HWND window_ = nullptr;
+    bool stopping_ = false, posted_ = false;
+};
+
 class SearchDialog : private ui_config_callback, private message_filter,
                      public std::enable_shared_from_this<SearchDialog> {
 public:
@@ -2519,6 +2622,7 @@ public:
     void close() { if (window_) DestroyWindow(window_); }
 
     ~SearchDialog() {
+        covers_.stop();
         if (theme_registered_) ui_config_->remove_callback(this);
         clear_worker();
         clear_charts_worker();
@@ -3146,29 +3250,28 @@ private:
     void accept_cover(std::string_view id) {
         if (!valid_id(id)) return;
         auto row = find_row(wide(id));
-        if (row == rows_.end() || art_folder_.empty()) return;
-        // The best cover known, best first: the release page's own (about 400 px), the site's
-        // thumbnail (240 px), the archive's. A better one replaces a worse one as it arrives.
-        static constexpr std::array<const wchar_t*, 3> sources{L"-page.img", L".jpg", L"-archive.img"};
-        Bitmap better;
-        int rank = 0;
-        for (int at = 0; at < static_cast<int>(sources.size()) && 3 - at > row->cover_rank; ++at) {
-            better = decode_bitmap(art_folder_ / (row->id + sources[static_cast<std::size_t>(at)]), cover_pixels_);
-            if (better) {
-                rank = 3 - at;
-                break;
-            }
+        if (row == rows_.end() || art_folder_.empty() || row->cover_rank >= 3) return;
+        covers_.ask(window_, {row->id, art_folder_, static_cast<UINT>(cover_pixels_), surface_color_, row->cover_rank});
+    }
+
+    // Decoded covers: each updates only its own row and tile (a better one replaces a worse one).
+    void take_covers() {
+        for (auto& done : covers_.take()) {
+            auto row = find_row(done.id);
+            if (row == rows_.end() || done.rank <= row->cover_rank) continue;
+            row->cover = std::move(done.cover);
+            row->cover_rank = done.rank;
+            row->list_cover.reset();
+            if (row->tile_image >= 0 && tiles_)
+                if (const auto scaled = scaled_cover(row->cover.get(), cover_pixels_, tile_pixels_))
+                    ImageList_Replace(tiles_, row->tile_image, scaled.get(), nullptr);
+            const auto offset = static_cast<std::size_t>(row - rows_.begin());
+            const auto shown = std::find(visible_.begin(), visible_.end(), offset);
+            if (shown == visible_.end()) continue;
+            const auto index = static_cast<std::size_t>(shown - visible_.begin());
+            sync_tile(static_cast<int>(index));
+            repaint_row(index);
         }
-        if (!better) return;
-        row->cover = std::move(better);
-        row->cover_rank = rank;
-        row->list_cover.reset();
-        // A tile showing a worse cover takes the better one in place.
-        if (row->tile_image >= 0 && tiles_)
-            if (const auto scaled = scaled_cover(row->cover.get(), cover_pixels_, tile_pixels_))
-                ImageList_Replace(tiles_, row->tile_image, scaled.get(), nullptr);
-        row->changed = true;
-        projection_dirty_ = true;
     }
 
     void accept_track(std::string_view line, bool updated = false) {
@@ -4186,6 +4289,9 @@ private:
     }
 
     void poll() {
+        // Search updates in the Paint statistics (owner, 2026-12-05): the window's time taking in the
+        // worker's output, when there was any - scrolling stutters while this runs.
+        const auto began = std::chrono::steady_clock::now();
         pending_ += read_child_output(read_.value);
         std::size_t start = 0;
         for (auto next = pending_.find('\n', start); next != pending_.npos; next = pending_.find('\n', start)) {
@@ -4194,6 +4300,7 @@ private:
         }
         pending_.erase(0, start);
         apply_pending_results();
+        if (start) doujin::record_paint(3, std::chrono::steady_clock::now() - began);
         bool exited = WaitForSingleObject(process_.value, 0) == WAIT_OBJECT_0;
         if (!exited) return;
         DWORD available = 0;
@@ -4391,6 +4498,7 @@ private:
             }
             break;
         }
+        case cover_ready_message: take_covers(); return TRUE;
         case WM_TIMER:
             if (wp == poll_timer && process_.value) poll();
             if (wp == tags_timer && tags_thread_.joinable()) poll_tags();
@@ -4538,6 +4646,7 @@ private:
     std::string charts_pending_;
     std::vector<std::wstring> charts_updated_;
     pfc::com_ptr_t<IWICImagingFactory> wic_;
+    CoverDecoder covers_;  // covers decoded off the window's thread
     std::string pending_;
     std::wstring index_text_;
     std::wstring repairing_release_;

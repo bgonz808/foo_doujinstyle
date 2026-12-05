@@ -61,8 +61,9 @@ inline constexpr std::array<const char*, priors> stage_names{"Link resolution", 
 inline constexpr std::array<const char*, priors> cursor_category_names{"Sequential", "Forward jump", "Backward jump",
                                                                        "New cursor", "", "", "", ""};
 
+// Search updates: the window taking in the worker's output between paints (owner, 2026-12-05).
 inline constexpr std::array<const char*, priors> paint_category_names{"Results list", "Album art", "Statistics chart",
-                                                                      "", "", "", "", ""};
+                                                                      "Search updates", "", "", "", ""};
 
 // Cursor samples are bytes (the window asked for); every other kind is microseconds.
 inline bool measures_bytes(Kind kind) { return kind == Kind::cursor; }
@@ -72,7 +73,7 @@ inline bool measures_bytes(Kind kind) { return kind == Kind::cursor; }
 inline bool from_playback(Kind kind) { return kind != Kind::paint; }
 
 // How many of the categories a kind uses (the legend shows these).
-inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : kind == Kind::paint ? 3 : 4; }
+inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : 4; }
 
 inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::chunk || kind == Kind::headroom) return chunk_category_names;
