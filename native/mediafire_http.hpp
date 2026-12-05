@@ -6,6 +6,7 @@
 #include "mega_public.hpp"
 #include "mediafire_download_policy.hpp"
 #include "site_offers.hpp"
+#include "request_pacer.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -138,6 +139,9 @@ class MediaFireHttp {
     template<typename Reply>
     auto exchange(const std::string& url, const wchar_t* method, const std::string& referring_url,
                   std::string_view policy, const std::wstring& headers, std::string body, Reply reply) {
+        // One steady pace for everything sent to DoujinStyle, from every thread (owner decisions
+        // 2026-12-05); hosts are paced by their own lanes.
+        if (discovery::site_url(url)) site_pacer().wait();
         if (catalog_http_trace && catalog_http_trace->size() < 128)
             catalog_http_trace->push_back({{"method", method[0] == L'P' ? "POST" : "GET"}, {"http_status", nullptr}, {"stage", "request-construction"}});
         const auto address = wide(url);
