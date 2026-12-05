@@ -130,6 +130,8 @@ struct ReleaseRow {
     mutable std::shared_ptr<std::remove_pointer_t<HBITMAP>> list_cover{};
     mutable LONG list_cover_size = 0;
     int tile_image = I_IMAGENONE;
+    std::shared_ptr<std::remove_pointer_t<HBITMAP>> tile_cover{};
+    int tile_cover_size = 0;
     int cover_rank = 0;  // 3 the release page's cover, 2 the site's thumbnail, 1 the archive's, 0 none
     std::vector<std::wstring> tag_values{};
     bool changed = true;
@@ -318,6 +320,40 @@ struct alignas(DWORD) DialogTemplate {
     wchar_t face[9] = L"Segoe UI";
 };
 
+// List boxes animate each wheel step on the owning (main) thread; jump straight to the new top instead.
+LRESULT CALLBACK steady_wheel(HWND list, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) noexcept {
+    static constexpr wchar_t remainder_name[] = L"DoujinStyleWheel";
+    if (msg == WM_MOUSEWHEEL && !(GET_KEYSTATE_WPARAM(wp) & (MK_CONTROL | MK_SHIFT))) {
+        const auto delta = static_cast<int>(reinterpret_cast<INT_PTR>(GetPropW(list, remainder_name))) +
+                           GET_WHEEL_DELTA_WPARAM(wp);
+        const int steps = delta / WHEEL_DELTA;
+        SetPropW(list, remainder_name, reinterpret_cast<HANDLE>(static_cast<INT_PTR>(delta % WHEEL_DELTA)));
+        if (!steps) return 0;
+        UINT lines = 3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        const auto item = static_cast<int>(SendMessageW(list, LB_GETITEMHEIGHT, 0, 0));
+        RECT client{};
+        GetClientRect(list, &client);
+        const int page = item > 0 ? std::max(1, static_cast<int>(client.bottom / item)) : 1;
+        const int per_step = lines == WHEEL_PAGESCROLL ? page : static_cast<int>(lines);
+        const auto count = static_cast<int>(SendMessageW(list, LB_GETCOUNT, 0, 0));
+        const auto top = static_cast<int>(SendMessageW(list, LB_GETTOPINDEX, 0, 0));
+        const auto next = std::clamp(top - steps * per_step, 0, std::max(0, count - page));
+        if (next != top) {
+            SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+            SendMessageW(list, LB_SETTOPINDEX, static_cast<WPARAM>(next), 0);
+            SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+            RedrawWindow(list, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
+        }
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemovePropW(list, remainder_name);
+        RemoveWindowSubclass(list, steady_wheel, id);
+    }
+    return DefSubclassProc(list, msg, wp, lp);
+}
+
 HWND make_control(HWND window, const wchar_t* klass, const wchar_t* value, DWORD style, int id,
                   RECT bounds, DWORD ex = 0) {
     MapDialogRect(window, &bounds);
@@ -326,6 +362,14 @@ HWND make_control(HWND window, const wchar_t* klass, const wchar_t* value, DWORD
                                 window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                 core_api::get_my_instance(), nullptr);
     if (!item) throw std::runtime_error("Could not create a DoujinStyle control.");
+    constexpr UINT_PTR wheel_subclass = 0x5745;
+    if (_wcsicmp(klass, L"LISTBOX") == 0) {
+        SetWindowSubclass(item, steady_wheel, wheel_subclass, 0);
+    } else if (_wcsicmp(klass, L"COMBOBOX") == 0) {
+        COMBOBOXINFO info{};
+        info.cbSize = sizeof info;
+        if (GetComboBoxInfo(item, &info) && info.hwndList) SetWindowSubclass(info.hwndList, steady_wheel, wheel_subclass, 0);
+    }
     return item;
 }
 
@@ -2591,14 +2635,15 @@ public:
     struct Job {
         std::wstring id;
         fs::path folder;
-        UINT size;
+        UINT size, list_size, tile_size;
         COLORREF background;
         int have;  // the rank already shown; only better sources are tried
     };
     struct Done {
         std::wstring id;
-        Bitmap cover;
-        int rank;
+        Bitmap cover, list, tile;
+        UINT list_size = 0, tile_size = 0;
+        int rank = 0;
     };
 
     ~CoverDecoder() { stop(); }
@@ -2648,16 +2693,19 @@ private:
                 job = std::move(jobs_.front());
                 jobs_.pop_front();
             }
-            Done result{job.id, {}, 0};
+            Done result{job.id};
             try {
                 // Best first: the release page's own, the site's thumbnail, the archive's.
                 for (int at = 0; at < static_cast<int>(sources.size()) && 3 - at > job.have; ++at) {
-                    result.cover = decode_image(wic, job.folder / (job.id + sources[static_cast<std::size_t>(at)]),
-                                                job.size, job.background);
-                    if (result.cover) {
-                        result.rank = 3 - at;
-                        break;
-                    }
+                    const auto file = job.folder / (job.id + sources[static_cast<std::size_t>(at)]);
+                    result.cover = decode_image(wic, file, job.size, job.background);
+                    if (!result.cover) continue;
+                    result.rank = 3 - at;
+                    if (job.list_size) result.list = decode_image(wic, file, job.list_size, job.background);
+                    if (job.tile_size) result.tile = decode_image(wic, file, job.tile_size, job.background);
+                    result.list_size = job.list_size;
+                    result.tile_size = job.tile_size;
+                    break;
                 }
             } catch (...) {
             }
@@ -3323,10 +3371,15 @@ private:
         if (const auto icon = site_icon()) SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     }
 
+    Bitmap tile_bitmap(const ReleaseRow& row) const {
+        if (row.tile_cover && row.tile_cover_size == tile_pixels_) return row.tile_cover;
+        return scaled_cover(row.cover.get(), cover_pixels_, tile_pixels_);
+    }
+
     void sync_tile(int index, bool insert = false) {
         auto& row = visible_row(index);
         if (row.cover && row.tile_image < 0 && tiles_) {
-            if (const auto scaled = scaled_cover(row.cover.get(), cover_pixels_, tile_pixels_))
+            if (const auto scaled = tile_bitmap(row))
                 row.tile_image = ImageList_Add(tiles_, scaled.get(), nullptr);
         }
         auto label = row.rank.empty() ? row.title : row.rank.substr(0, row.rank.find(L' ')) + L" " + row.title;
@@ -3346,7 +3399,8 @@ private:
         if (!valid_id(id)) return;
         auto row = find_row(wide(id));
         if (row == rows_.end() || art_folder_.empty() || row->cover_rank >= 3) return;
-        covers_.ask(window_, {row->id, art_folder_, static_cast<UINT>(cover_pixels_), surface_color_, row->cover_rank});
+        covers_.ask(window_, {row->id, art_folder_, static_cast<UINT>(cover_pixels_), static_cast<UINT>(cover_size_),
+                              static_cast<UINT>(tile_pixels_), surface_color_, row->cover_rank});
     }
 
     // Decoded covers: each updates only its own row and tile (a better one replaces a worse one).
@@ -3356,9 +3410,12 @@ private:
             if (row == rows_.end() || done.rank <= row->cover_rank) continue;
             row->cover = std::move(done.cover);
             row->cover_rank = done.rank;
-            row->list_cover.reset();
+            row->list_cover = std::move(done.list);
+            row->list_cover_size = row->list_cover ? static_cast<LONG>(done.list_size) : 0;
+            row->tile_cover = std::move(done.tile);
+            row->tile_cover_size = row->tile_cover ? static_cast<int>(done.tile_size) : 0;
             if (row->tile_image >= 0 && tiles_)
-                if (const auto scaled = scaled_cover(row->cover.get(), cover_pixels_, tile_pixels_))
+                if (const auto scaled = tile_bitmap(*row))
                     ImageList_Replace(tiles_, row->tile_image, scaled.get(), nullptr);
             const auto offset = static_cast<std::size_t>(row - rows_.begin());
             const auto shown = std::find(visible_.begin(), visible_.end(), offset);
