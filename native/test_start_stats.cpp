@@ -227,6 +227,8 @@ int main() {
     assert(category_count(Kind::first_byte) == 2 && category_count(Kind::throughput) == 2);
     assert(std::string_view(category_names(Kind::throughput)[0]) == "New connection (cold)");
     assert(category_count(Kind::window) == 5);
+    // A streamed read: one long request serving a sequential reader.
+    assert(category_count(Kind::request) == 5 && std::string_view(category_names(Kind::request)[4]) == "Streamed");
     assert(std::string_view(category_names(Kind::window)[0]) == "Link-limited");
     assert(std::string_view(category_names(Kind::window)[1]) == "Demand-limited");
     assert(measures_bytes(Kind::window) && !measures_bytes(Kind::throughput));
