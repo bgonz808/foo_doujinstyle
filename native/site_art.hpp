@@ -8,7 +8,8 @@
 #include <vector>
 
 namespace doujin {
-inline constexpr std::size_t page_art_bytes = 768 * 1024;
+// Site art is taken as it is; the bound is for hostile responses only (art_queue::art_ceiling).
+inline constexpr std::size_t page_art_bytes = 32u * 1024 * 1024;
 inline constexpr std::size_t site_icon_bytes = 96 * 1024;
 
 class ArtComApartment {

@@ -29,6 +29,7 @@
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "start_timeline.hpp"
+#include "art_policy.hpp"
 #include "zip_member_cache.hpp"
 #include "decoder_io_budget.hpp"
 #include "content_kind.hpp"
@@ -2339,15 +2340,22 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
         if (response.status != 200) return {};
         const auto limit = icon ? doujin::site_icon_bytes : doujin::page_art_bytes;
         const auto length = query_header(response.request.value, WINHTTP_QUERY_CONTENT_LENGTH);
+        std::size_t expected = 0;
         if (!length.empty()) {
             wchar_t* end = nullptr;
             const auto count = std::wcstoull(length.c_str(), &end, 10);
             if (end != length.c_str() + length.size() || !count || count > limit) return {};
+            expected = static_cast<std::size_t>(count);
         }
-        Bytes data(limit + 1);
+        // Sized to the response (the bound is for hostile responses only, not an allocation).
+        Bytes data(expected ? expected + 1 : std::min<std::size_t>(limit + 1, 256 * 1024));
         std::size_t size = 0;
-        while (size < data.size()) {
+        for (;;) {
             abort.check();
+            if (size == data.size()) {
+                if (data.size() > limit) break;
+                data.resize(std::min<std::size_t>(limit + 1, data.size() * 2));
+            }
             DWORD count = 0;
             if (!response.read(data.data() + size, static_cast<DWORD>(data.size() - size), &count))
                 return {};
@@ -2604,18 +2612,50 @@ public:
                 std::shared_ptr<RangeObject> resource;
                 if (!track_.member.empty())
                     resource = shared_range_object(track_.url, track_.referrer, abort, member_opening(track_.member_data));
+                // Most specific first (art_policy.hpp, USER DECISIONS 2026-12-05): a less specific picture
+                // is only looked for, and only wins, while the best so far is under the 500 px floor.
+                album_art_data_ptr best;
+                std::optional<std::uint32_t> best_side;
+                const auto consider = [&](const album_art_data_ptr& found) {
+                    if (!found.is_valid()) return;
+                    const auto side = doujin::art_policy::long_side(
+                        {static_cast<const char*>(found->data()), found->size()});
+                    if (!best.is_valid() || doujin::art_policy::replaces(best_side, side)) {
+                        best = found;
+                        best_side = side;
+                    }
+                };
+                const auto settled = [&] {
+                    return best.is_valid() && (!best_side || *best_side >= doujin::art_policy::floor_px);
+                };
                 for (const auto source : doujin::art::sources(container, art_kind(what))) {
-                    album_art_data_ptr found;
+                    if (settled()) break;
                     if (source == doujin::art::Source::embedded) {
-                        found = extract_member_picture(track_, resource, what, abort);
+                        consider(extract_member_picture(track_, resource, what, abort));
                     } else if (source == doujin::art::Source::archive_folder) {
                         if (const auto type = archive_art_type(what); resource && type)
-                            found = extract_folder_picture(track_, resource, *type, abort);
+                            consider(extract_folder_picture(track_, resource, *type, abort));
                     } else {
-                        found = indexed_archive_cover(track_.release_id, abort);
+                        consider(indexed_archive_cover(track_.release_id, abort));
                     }
-                    if (found.is_valid()) return pictures.remember(key, found);
                 }
+                // Least specific: the release page's covers already on disk, largest first (no network).
+                if (best.is_valid() && !settled() && what == album_art_ids::cover_front && !track_.release_id.empty()) {
+                    album_art_data_ptr site;
+                    std::optional<std::uint32_t> site_side;
+                    for (const auto* suffix : {"-full.img", "-page.img", ".jpg"}) {
+                        const auto found = cached_site_picture((track_.release_id + suffix).c_str(), false, abort);
+                        if (!found.is_valid()) continue;
+                        const auto side = doujin::art_policy::long_side(
+                            {static_cast<const char*>(found->data()), found->size()});
+                        if (!site.is_valid() || (side && (!site_side || *side > *site_side))) {
+                            site = found;
+                            site_side = side;
+                        }
+                    }
+                    if (site.is_valid() && doujin::art_policy::replaces(best_side, site_side)) best = site;
+                }
+                if (best.is_valid()) return pictures.remember(key, best);
             } catch (const exception_aborted&) {
                 throw;
             } catch (const std::exception&) {}
@@ -2649,19 +2689,22 @@ public:
         if (releases_.empty() || what != album_art_ids::cover_front) throw exception_album_art_not_found();
         for (const auto& id : releases_) {
             abort.check();
+            // The release page's level, largest first (USER DECISIONS 2026-12-05): the full cover
+            // (cached, else fetched - .jpg or .png), the page's own (about 400 px), the thumbnail.
             const auto name = id + ".jpg";
-            if (auto picture = cached_site_picture((id + "-page.img").c_str(), false, abort); picture.is_valid())
-                return picture;  // the release page's own cover (about 400 px)
-            if (auto picture = cached_site_picture(name.c_str(), false, abort); picture.is_valid()) return picture;
             const auto referrer = release_url(id);
+            if (auto picture = cached_site_picture((id + "-full.img").c_str(), false, abort); picture.is_valid())
+                return picture;
+            for (const auto* extension : {".jpg", ".png"})
+                if (auto picture = remote_site_picture("/covers/" + id + extension, referrer, false, abort); picture.is_valid())
+                    return picture;
+            if (auto picture = cached_site_picture((id + "-page.img").c_str(), false, abort); picture.is_valid())
+                return picture;
+            if (auto picture = cached_site_picture(name.c_str(), false, abort); picture.is_valid()) return picture;
             if (auto picture = remote_site_picture("/thumbs/" + name, referrer, false, abort); picture.is_valid())
                 return picture;
-            if (auto picture = remote_site_picture("/covers/" + name, referrer, false, abort); picture.is_valid())
-                return picture;
         }
-        if (auto picture = cached_site_picture("site-icon.img", true, abort); picture.is_valid()) return picture;
-        if (auto picture = remote_site_picture("/favicon.ico", "https://doujinstyle.com/", true, abort); picture.is_valid())
-            return picture;
+        // Never the site icon: a release without art shows none (owner, 2026-12-05).
         throw exception_album_art_not_found();
     }
 
