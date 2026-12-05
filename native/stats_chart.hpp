@@ -41,6 +41,18 @@ struct Plot {
     std::uint64_t peak = 0;  // the tallest bar's count
 };
 
+// A box and its whiskers on the axis (owner request 2026-12-04): box from p25 to p75 with the median
+// inside, whiskers from p5 to p95 (not min/max: one stray start must not stretch them).
+struct Whisker {
+    int low = 0, q1 = 0, median = 0, q3 = 0, high = 0;
+};
+
+inline std::optional<Whisker> whisker_of(const stats::Histogram& series, int left, int right) {
+    if (!series.total()) return std::nullopt;
+    const auto at = [&](double q) { return x_of(*series.quantile(q), left, right); };
+    return Whisker{at(0.05), at(0.25), at(0.5), at(0.75), at(0.95)};
+}
+
 // `label_widths`: the pixel width of each grid_125() label as the page will draw it.
 inline Plot lay_out(const std::array<stats::Histogram, stats::priors>& by_prior, int left, int right, int top,
                     int bottom, std::span<const int> label_widths, int label_gap) {

@@ -327,7 +327,15 @@ public:
         for (const auto& series : data) all.merge(series);
         const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
         std::wstring text;
-        if (hover_ >= 0 && hover_ < doujin::stats::bins && all.count(hover_)) {
+        const auto ms = [](double us) { return wide(doujin::trace_duration(us / 1e6)); };
+        if (hover_row_ >= 0) {
+            const auto& series = hover_row_ < static_cast<int>(data.size()) ? data[static_cast<std::size_t>(hover_row_)] : all;
+            text = (hover_row_ < static_cast<int>(names.size()) ? std::wstring(names[static_cast<std::size_t>(hover_row_)])
+                                                                : std::wstring(L"All shown")) +
+                   L": median " + ms(*series.quantile(0.5)) + L" \x00b7 middle half " + ms(*series.quantile(0.25)) +
+                   L"\x2013" + ms(*series.quantile(0.75)) + L" \x00b7 p5\x2013p95 " + ms(*series.quantile(0.05)) +
+                   L"\x2013" + ms(*series.quantile(0.95));
+        } else if (hover_ >= 0 && hover_ < doujin::stats::bins && all.count(hover_)) {
             const auto low = doujin::stats::lower_edge(hover_), high = doujin::stats::lower_edge(hover_ + 1);
             text = hover_ == 0 ? L"under " + wide(doujin::trace_duration(high / 1e6))
                  : hover_ == doujin::stats::bins - 1 ? wide(doujin::trace_duration(low / 1e6)) + L" or more"
@@ -344,6 +352,12 @@ public:
     }
 
 private:
+    static constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
+                                                                            L"Start known", L"Cached"};
+    struct Row {
+        int top, bottom, series;  // series: a prior, or priors for all shown
+    };
+
     struct Colors {
         COLORREF surface, text, muted, grid;
         std::array<COLORREF, doujin::stats::priors> series;
@@ -378,12 +392,16 @@ private:
             }
             if (msg == WM_ERASEBKGND) return 1;
             if (self && msg == WM_MOUSEMOVE) {
-                const int x = static_cast<short>(LOWORD(lp));
+                const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+                int row = -1;
+                for (const auto& band : self->rows_)
+                    if (y >= band.top - 1 && y <= band.bottom + 1) row = band.series;
                 const auto slot = static_cast<double>(self->right_ - self->left_) / doujin::stats::bins;
-                const int bin = slot > 0 && x >= self->left_ && x < self->right_
+                const int bin = row < 0 && slot > 0 && x >= self->left_ && x < self->right_
                     ? static_cast<int>((x - self->left_) / slot) : -1;
-                if (bin != self->hover_) {
+                if (bin != self->hover_ || row != self->hover_row_) {
                     self->hover_ = bin;
+                    self->hover_row_ = row;
                     TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
                     TrackMouseEvent(&track);
                     InvalidateRect(window, nullptr, FALSE);
@@ -392,7 +410,7 @@ private:
                 return 0;
             }
             if (self && msg == WM_MOUSELEAVE) {
-                self->hover_ = -1;
+                self->hover_ = self->hover_row_ = -1;
                 InvalidateRect(window, nullptr, FALSE);
                 self->describe();
                 return 0;
@@ -439,13 +457,13 @@ private:
         SetBkMode(canvas, TRANSPARENT);
         const auto data = query();
         const int text_height = extent(L"0").cy;
-        // Legend: every series named with its count (identity is never colour alone).
-        constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
-                                                                           L"Start known", L"Cached"};
+        // Legend: every series named with its count and median (identity is never colour alone).
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
         int x = 0;
         for (std::size_t prior = 0; prior < names.size(); ++prior) {
-            const auto label = std::wstring(names[prior]) + L" " + std::to_wstring(data[prior].total());
+            auto label = std::wstring(names[prior]) + L" " + std::to_wstring(data[prior].total());
+            if (const auto median = data[prior].quantile(0.5))
+                label += L" \x00b7 " + wide(doujin::trace_duration(*median / 1e6));
             const int swatch = std::max(text_height - 4, 6);
             fill({x, (text_height - swatch) / 2, x + swatch, (text_height - swatch) / 2 + swatch}, palette.series[prior],
                  palette.hatch ? hatches[prior] : -1);
@@ -454,9 +472,41 @@ private:
         }
         std::vector<int> widths;
         for (const auto& mark : doujin::stats::grid_125()) widths.push_back(extent(wide(mark.label)).cx);
-        const int top = text_height + 4, bottom = client.bottom - text_height - 3;
         left_ = 0;
         right_ = client.right;
+        // Box and whiskers on the same axis: one row per category with data, then all shown.
+        rows_.clear();
+        doujin::stats::Histogram all;
+        for (const auto& series : data) all.merge(series);
+        const int row_height = std::max(text_height / 3, 4);
+        int band = text_height + 4;
+        const auto whisker_row = [&](const doujin::stats::Histogram& series, int id, COLORREF color, int hatch) {
+            const auto box = doujin::charts::whisker_of(series, left_, right_);
+            if (!box) return;
+            const int mid = band + row_height / 2;
+            line(box->low, mid, box->high, mid, id < static_cast<int>(names.size()) ? color : palette.text);
+            line(box->low, band, box->low, band + row_height, palette.muted);
+            line(box->high, band, box->high, band + row_height, palette.muted);
+            if (id < static_cast<int>(names.size())) {
+                fill({box->q1, band, std::max(box->q3, box->q1 + 2), band + row_height}, color, hatch);
+            } else {
+                const auto pen = CreatePen(PS_SOLID, 1, palette.text);
+                const auto old_pen = SelectObject(canvas, pen);
+                const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+                Rectangle(canvas, box->q1, band, std::max(box->q3, box->q1 + 2) + 1, band + row_height + 1);
+                SelectObject(canvas, old_brush);
+                SelectObject(canvas, old_pen);
+                DeleteObject(pen);
+            }
+            fill({box->median - 1, band - 1, box->median + 1, band + row_height + 1}, palette.text);
+            if (id == hover_row_) line(left_, band + row_height + 1, right_, band + row_height + 1, palette.grid);
+            rows_.push_back({band, band + row_height, id});
+            band += row_height + 3;
+        };
+        for (std::size_t prior = 0; prior < data.size(); ++prior)
+            whisker_row(data[prior], static_cast<int>(prior), palette.series[prior], palette.hatch ? hatches[prior] : -1);
+        whisker_row(all, static_cast<int>(names.size()), palette.text, -1);
+        const int top = band + 2, bottom = client.bottom - text_height - 3;
         if (bottom - top < 8 || right_ - left_ < doujin::stats::bins) {
             finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
             return;
@@ -511,7 +561,8 @@ private:
         EndPaint(window, &ps);
     }
 
-    int hover_ = -1, left_ = 0, right_ = 0;
+    int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
+    std::vector<Row> rows_;
 };
 
 class StoragePreferences : public preferences_page_instance {
@@ -700,8 +751,8 @@ private:
             for (const auto* item : items) SendMessageW(child, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
             SendMessageW(child, CB_SETCURSEL, 0, 0);
         };
-        list(id_stats_kind, stats_kind, {L"Time to first audio", L"\x2013 whole files", L"\x2013 CUE tracks",
-                                         L"Seek to first audio"});
+        list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
+                                         L"Seeks"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});

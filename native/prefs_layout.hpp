@@ -26,7 +26,7 @@ enum Slot : int {
 inline constexpr int margin = 7, title_height = 8, tight = 2, row_height = 14, section_gap = 7,
                      related_gap = 4, browse_width = 50, icon_width = 16, status_width = 60,
                      check_height = 10, min_path_width = 80, stats_title_width = 72, host_width = 48,
-                     storage_width = 54, format_width = 40, window_width = 44;
+                     storage_width = 54, format_width = 50, window_width = 44;
 
 inline std::array<Box, slot_count> place(int width, int height) {
     std::array<Box, slot_count> b{};
