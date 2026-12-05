@@ -47,6 +47,8 @@
 #include <thread>
 #include <vector>
 
+void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_callback& abort);
+
 namespace {
 #include "native_worker_payload.inc"
 
@@ -2515,6 +2517,8 @@ public:
         disarm();
         settle_.clear();
         clear_child();
+        abort_.abort();
+        if (decoding_.joinable()) decoding_.join();
     }
 
 private:
@@ -2570,13 +2574,13 @@ private:
             return;
         }
         std::string_view all(output_text_);
-        metadb_handle_list tracks;
+        std::vector<std::string> paths;
         while (!all.empty()) {
             const auto end = all.find('\n');
             auto line = all.substr(0, end);
             all.remove_prefix(end == all.npos ? all.size() : end + 1);
             if (line.ends_with('\r')) line.remove_suffix(1);
-            if (!line.starts_with('\x19')) continue;
+            if (!line.starts_with('\x19') && !line.starts_with('\x1c')) continue;
             line.remove_prefix(1);
             const auto tab = line.find('\t');
             if (tab == line.npos) continue;
@@ -2584,13 +2588,24 @@ private:
             if (id != current_ || doujin::release_id_from_reference_path(name) != id) continue;
             pfc::string8 path;
             filesystem::g_get_canonical_path(utf8((output_ / wide(name)).wstring()).c_str(), path);
-            tracks.add_item(metadb::get()->handle_create(path.c_str(), 0));
+            if (std::find(paths.begin(), paths.end(), path.get_ptr()) == paths.end()) paths.emplace_back(path.get_ptr());
         }
-        console::print(("DoujinStyle: release " + current_ + " healed | " + std::to_string(tracks.get_count()) +
-                        " references updated").c_str());
-        if (!tracks.get_count()) return;
-        metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_force, core_api::get_main_window(),
-                                            metadb_io_v2::op_flag_silent, nullptr);
+        if (paths.empty()) return;
+        if (decoding_.joinable()) decoding_.join();
+        decoding_ = std::thread([this, paths = std::move(paths), release = current_] {
+            try {
+                doujin_heal_track_metadata(paths, abort_);
+            } catch (...) {
+            }
+            fb2k::inMainThread([paths, release] {
+                metadb_handle_list tracks;
+                for (const auto& path : paths) tracks.add_item(metadb::get()->handle_create(path.c_str(), 0));
+                console::print(("DoujinStyle: release " + release + " healed | " +
+                                std::to_string(tracks.get_count()) + " tracks read by their decoders").c_str());
+                metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_force, core_api::get_main_window(),
+                                                    metadb_io_v2::op_flag_silent, nullptr);
+            });
+        });
     }
 
     void clear_child() {
@@ -2606,6 +2621,8 @@ private:
 
     doujin::heal::Settle<std::string> settle_{std::chrono::seconds(8)};
     std::set<std::string> asked_;
+    std::thread decoding_;
+    abort_callback_impl abort_;
     std::string current_;
     UINT_PTR timer_ = 0;
     bool closed_ = false;

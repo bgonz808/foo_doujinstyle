@@ -64,6 +64,8 @@
 
 void doujin_lookup_on_playback(std::string id);
 void doujin_heal_release(std::string release);
+
+void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_callback& abort);
 void doujin_heal_seek_map(std::string release, std::wstring map, std::string url, std::string member,
                           std::uint32_t crc, std::uint64_t size, std::size_t points);
 
@@ -471,6 +473,8 @@ thread_local int g_decode_effort = 0;  // the most any read of the current decod
 thread_local unsigned g_fetch_attempt = 1;
 // None on background threads.
 thread_local const std::string* g_reading_path = nullptr;
+thread_local bool g_heal_metadata = false;  // a heal decode saves the decoder's info like playback
+
 struct ReadingTrack {
     const std::string* prior = g_reading_path;
     explicit ReadingTrack(const std::string& path) { g_reading_path = path.empty() ? prior : &path; }
@@ -3125,7 +3129,8 @@ public:
         legacy_live_baseline_.reset();
         legacy_live_info_.reset();
         have_legacy_live_baseline_ = false;
-        playback_ = metadata_pending_ = (flags & input_flag_playback) != 0;
+        playback_ = (flags & input_flag_playback) != 0;
+        metadata_pending_ = playback_ || g_heal_metadata;
         start_pending_ = playback_;
         if (playback_) doujin::host_trace::emit("component.track.open.begin");
         file::ptr source;
@@ -3389,10 +3394,10 @@ public:
                              descriptor_.track_frames ? doujin::stats::Kind::cue_track : doujin::stats::Kind::file_start,
                              doujin::stats::Outcome::completed, ranges_at_open_, bytes_at_open_);
             }
-            if (metadata_pending_)
+            if (playback_)
                 console::print(("DoujinStyle: decode start to first audio " +
                                 elapsed_text(decode_started_)).c_str());
-            if (metadata_pending_ && !descriptor_.release_id.empty())
+            if (playback_ && !descriptor_.release_id.empty())
                 fb2k::inMainThread([id = descriptor_.release_id] { doujin_lookup_on_playback(id); });
         } else if (!first_audio_ && metadata_pending_) {
             metadata_pending_ = false;
@@ -3789,4 +3794,26 @@ service_factory_single_t<SiteCoverFallback> site_cover_factory;
 contextmenu_item_factory_t<ReleaseMenu> release_menu_factory;
 contextmenu_item_factory_t<BuildSeekIndexMenu> seek_index_menu_factory;
 input_singletrack_factory_t<TrackInput, input_entry::flag_redirect> track_input_factory;
+}
+
+// Each reference's first audio through foobar2000's own decoder; what it reports is saved as playback saves it.
+void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_callback& abort) {
+    for (const auto& path : paths) {
+        abort.check();
+        try {
+            input_decoder::ptr decoder;
+            input_entry::g_open_for_decoding(decoder, nullptr, path.c_str(), abort);
+            g_heal_metadata = true;
+            decoder->initialize(0, input_flag_no_seeking | input_flag_no_looping, abort);
+            g_heal_metadata = false;
+            audio_chunk_impl chunk;
+            for (int step = 0; step < 3 && decoder->run(chunk, abort); ++step) {
+            }
+        } catch (const exception_aborted&) {
+            g_heal_metadata = false;
+            throw;
+        } catch (...) {
+            g_heal_metadata = false;
+        }
+    }
 }
