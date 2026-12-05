@@ -225,4 +225,11 @@ int main() {
     assert(prior_of(false, true, true) == Prior::known_start);
     assert(prior_of(false, false, true) == Prior::warm_session);
     assert(prior_of(false, false, false) == Prior::nothing);
+
+    // A picked bin lists its samples' tracks (owner, 2026-12-05: some bins "will not work because it's
+    // not something that maps to a release or song"): every kind but Paint comes from playback.
+    for (const auto kind : {Kind::file_start, Kind::cue_track, Kind::seek, Kind::chunk, Kind::request,
+                            Kind::stage, Kind::headroom, Kind::cursor})
+        assert(from_playback(kind));
+    assert(!from_playback(Kind::paint));
 }
