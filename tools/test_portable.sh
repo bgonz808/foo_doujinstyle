@@ -133,6 +133,8 @@ timed request_pacer_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pth
 timed request_pacer_run build-linux/test_request_pacer
 timed playback_headroom_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_playback_headroom.cpp -o build-linux/test_playback_headroom
 timed playback_headroom_run build-linux/test_playback_headroom
+timed start_path_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_start_path.cpp -o build-linux/test_start_path
+timed start_path_run build-linux/test_start_path
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
