@@ -641,6 +641,7 @@ public:
     }
 
     void decode_mega_range(std::uint64_t offset, Bytes& encrypted) const {
+        std::lock_guard lock(cipher_mutex_);
         as_io([&] { mega_cipher_->decrypt(offset, encrypted); });
     }
 
@@ -656,7 +657,7 @@ private:
 
     std::pair<HINTERNET, bool> connection_for(const std::wstring& host, INTERNET_PORT port,
                                               INTERNET_SCHEME scheme) const {
-        // RangeObject serializes fetches on this transport. Redirects close the old request first.
+        std::lock_guard lock(origins_mutex_);
         const auto found = std::find_if(origins_.begin(), origins_.end(), [&](const auto& origin) {
             return origin.port == port && origin.scheme == scheme && _wcsicmp(origin.host.c_str(), host.c_str()) == 0;
         });
@@ -672,7 +673,7 @@ private:
             origins_.pop_front();
             range_error("connection setup", error);
         }
-        if (origins_.size() > 8) origins_.pop_back();
+        if (origins_.size() > 32) origins_.pop_back();
         return {connection, false};
     }
 
@@ -897,10 +898,12 @@ private:
     }
 
     HttpHandle session_;
+    mutable std::mutex origins_mutex_;
     mutable std::list<Origin> origins_;
     inline static std::atomic<unsigned> next_session_id_ = 0;
     const unsigned session_id_ = ++next_session_id_;
-    mutable unsigned requests_ = 0;
+    mutable std::atomic<unsigned> requests_{0};
+    mutable std::mutex cipher_mutex_;
     HttpCapabilities capabilities_{"WinHTTP defaults", false};
     std::string url_, referrer_, policy_;
     std::unique_ptr<MegaCipher> mega_cipher_;
@@ -1048,9 +1051,11 @@ public:
             abort.check();
             const bool consumed = klass == doujin::ReadClass::streaming;
             auto count = copy_cached(at, dst + written, wanted - written, consumed);
+            if (!count && await_in_flight(at, abort)) {
+                count = copy_cached(at, dst + written, wanted - written, consumed);
+                if (count) g_read_effort = std::max(g_read_effort, 1);
+            }
             if (!count) {
-                // Fetches share one transport and validator, but a cache hit only needs the cache mutex.
-                // Who fetches next is decided by reader class (playback start/seek first, background last).
                 const auto queued = Clock::now();
                 const doujin::FetchTurn turn(gate_, klass, [&] { abort.check(); });
                 if (const auto now = Clock::now(); now - queued >= std::chrono::milliseconds(250)) {
@@ -1104,7 +1109,20 @@ private:
             {
                 std::lock_guard lock(cache_mutex_);
                 std::tie(start, end) = spans_.trim(at, start, end);
+                in_flight_.emplace_back(start, end);
             }
+            const struct InFlight {
+                RangeObject& owner;
+                std::pair<std::uint64_t, std::uint64_t> range;
+                ~InFlight() {
+                    {
+                        std::lock_guard lock(owner.cache_mutex_);
+                        const auto found = std::find(owner.in_flight_.begin(), owner.in_flight_.end(), range);
+                        if (found != owner.in_flight_.end()) owner.in_flight_.erase(found);
+                    }
+                    owner.in_flight_done_.notify_all();
+                }
+            } in_flight{*this, {start, end}};
             g_range_transient = false;
             try {
                 g_fetch_attempt = attempt;
@@ -1197,7 +1215,7 @@ private:
         const auto request = response.request.value;
         const auto status = response.status;
         const bool valid_status = status == 206 || (response.mega_range && status == 200);
-        if (size_ == 0 || !valid_status || std::string_view(last_protocol_) != response.protocol) {
+        if (size_ == 0 || !valid_status || std::string_view(last_protocol_.load()) != response.protocol) {
             console::print(("DoujinStyle: archive " + header + " HTTP " + std::to_string(status) +
                             " via " + response.protocol).c_str());
             last_protocol_ = response.protocol;
@@ -1299,8 +1317,12 @@ private:
         if (header.starts_with("bytes=-"))
             console::print(("DoujinStyle: ZIP tail ready (" + std::to_string(length) + " bytes)").c_str());
         ++responses_;
-        if (const auto now = Clock::now(); now - last_progress_ >= std::chrono::seconds(3)) {
-            last_progress_ = now;
+        if (const auto now = Clock::now(); [&] {
+                std::lock_guard lock(progress_mutex_);
+                if (now - last_progress_ < std::chrono::seconds(3)) return false;
+                last_progress_ = now;
+                return true;
+            }()) {
             report("ZIP transfer progress");
         }
         return {range, std::move(bytes)};
@@ -1324,18 +1346,39 @@ private:
     const Clock::time_point started_ = Clock::now();
     std::atomic<Clock::rep> used_{Clock::now().time_since_epoch().count()};
     Clock::time_point last_progress_ = started_;
+    std::mutex progress_mutex_;
     std::atomic<std::uint64_t> body_bytes_ = 0;
     std::atomic<unsigned> responses_ = 0;
     RangeTransport transport_;
     std::string archive_key_;
-    const char* last_protocol_ = "";
+    std::atomic<const char*> last_protocol_{""};
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
-    doujin::FetchGate gate_;
+    doujin::FetchGate gate_{doujin::archive_lanes};
     doujin::PlaybackFollow follow_;
     std::timed_mutex member_mutex_;
     doujin::ZipMemberCache members_;
     std::mutex cache_mutex_;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> in_flight_;  // inclusive byte ranges being fetched
+    std::condition_variable in_flight_done_;
+
+    // Waits while another request is fetching `at`; true when it waited.
+    bool await_in_flight(std::uint64_t at, abort_callback& abort) {
+        bool waited = false;
+        for (;;) {
+            {
+                std::unique_lock lock(cache_mutex_);
+                const auto covering = [&] {
+                    return std::any_of(in_flight_.begin(), in_flight_.end(),
+                                       [&](const auto& range) { return range.first <= at && at <= range.second; });
+                };
+                if (!covering()) return waited;
+                waited = true;
+                in_flight_done_.wait_for(lock, std::chrono::milliseconds(25));
+            }
+            abort.check();
+        }
+    }
     Span tail_{};
     // Shared by every reader of this archive: 16 MiB total, 1 MiB of it kept for run starts.
     doujin::SpanCache spans_{16, 16 * stream_block_size, 1024 * 1024};
