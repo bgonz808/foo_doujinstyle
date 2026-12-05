@@ -115,6 +115,8 @@ timed sqlite_config_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pth
 timed sqlite_config_run build-linux/test_sqlite_config
 timed heal_settle_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_heal_settle.cpp -o build-linux/test_heal_settle
 timed heal_settle_run build-linux/test_heal_settle
+timed log_histogram_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_log_histogram.cpp -o build-linux/test_log_histogram
+timed log_histogram_run build-linux/test_log_histogram
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
