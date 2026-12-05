@@ -972,13 +972,15 @@ private:
         if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
             (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
             const auto text = GetSysColor(COLOR_WINDOWTEXT);
-            return {GetSysColor(COLOR_WINDOW), text, text, text, {text, text, text, text}, true};
+            return {GetSysColor(COLOR_WINDOW), text, text, text, {text, text, text, text, text, text, text, text}, true};
         }
         if (dark)
             return {RGB(0x20, 0x20, 0x20), RGB(0xef, 0xef, 0xef), RGB(0x9c, 0x9c, 0x9c), RGB(0x3a, 0x3a, 0x3a),
-                    {RGB(0x33, 0x8c, 0xed), RGB(0xe7, 0x66, 0x24), RGB(0x00, 0xa8, 0x88), RGB(0xd2, 0x8e, 0x05)}, false};
+                    {RGB(0x33, 0x8c, 0xed), RGB(0xe7, 0x66, 0x24), RGB(0x00, 0xa8, 0x88), RGB(0xd2, 0x8e, 0x05),
+                     RGB(0xe2, 0x4d, 0x8b), RGB(0x0a, 0xac, 0x23), RGB(0x98, 0x87, 0xef), RGB(0xeb, 0x62, 0x63)}, false};
         return {GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_WINDOWTEXT), RGB(0x66, 0x66, 0x66), RGB(0xd9, 0xd9, 0xd9),
-                {RGB(0x25, 0x7d, 0xe0), RGB(0xf4, 0x72, 0x30), RGB(0x00, 0xb8, 0x94), RGB(0xf2, 0xa6, 0x00)}, false};
+                {RGB(0x25, 0x7d, 0xe0), RGB(0xf4, 0x72, 0x30), RGB(0x00, 0xb8, 0x94), RGB(0xf2, 0xa6, 0x00),
+                 RGB(0xee, 0x7f, 0xac), RGB(0x00, 0x8a, 0x17), RGB(0x6a, 0x4c, 0xe2), RGB(0xec, 0x46, 0x47)}, false};
     }
 
     // What a click at (x, y) picks: an end bin, or a bar (and the segment under the pointer).
@@ -1264,12 +1266,13 @@ private:
         SetBkMode(canvas, TRANSPARENT);
         refresh_data();
         const int text_height = extent(L"0").cy;
-        constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
+        constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1,
+                                                                 HS_DIAGCROSS, HS_HORIZONTAL, HS_VERTICAL, -1};
         // Legend: every series named with its count and median; entries wrap, never cut off. A series
         // with no starts is dimmed: muted text and an outlined swatch (its "0" says so in words).
         int x = 0, legend_top = 0;
         const auto category_names = names();
-        for (std::size_t prior = 0; prior < category_names.size(); ++prior) {
+        for (std::size_t prior = 0; prior < doujin::stats::category_count(kind()); ++prior) {
             const auto& values = series_[prior];
             auto label = category_names[prior] + L" " + std::to_wstring(values.total());
             if (values.total()) label += L" \x00b7 " + time(*values.quantile(0.5));

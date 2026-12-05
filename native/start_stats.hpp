@@ -26,7 +26,11 @@ namespace doujin::stats {
 // What was known before the start, most informed last (stack order). The recorder picks the most
 // informed that applies.
 enum class Prior : std::uint8_t { nothing, warm_session, known_start, cached };
-inline constexpr std::size_t priors = 4;
+// Categories a kind can have (owner decisions 2026-12-05): up to eight - each stage of a start is
+// one - on the validated 8-slot categorical palette. `priors` is the same bound; starts use the
+// first four for what was known.
+inline constexpr std::size_t categories = 8;
+inline constexpr std::size_t priors = categories;
 enum class Host : std::uint8_t { mediafire, mega, direct };
 enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
@@ -38,12 +42,16 @@ enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request };
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
 
 // Display names (labels are PROPOSAL; the chart, its tooltips and copied rows share them).
-inline constexpr std::array<const char*, priors> prior_names{"Nothing known", "Warm session", "Start known", "Cached"};
+inline constexpr std::array<const char*, priors> prior_names{"Nothing known", "Warm session", "Start known", "Cached",
+                                                             "", "", "", ""};
 // Each kind's four categories, in the slot starts use for what was known (labels PROPOSAL).
 inline constexpr std::array<const char*, priors> chunk_category_names{"Joined a read in flight", "New request",
-                                                                      "New connection", "Retried"};
+                                                                      "New connection", "Retried", "", "", "", ""};
 inline constexpr std::array<const char*, priors> request_category_names{"Reused connection", "New connection",
-                                                                        "Link resolution", "Retried"};
+                                                                        "Link resolution", "Retried", "", "", "", ""};
+// How many of the categories a kind uses (the legend shows these).
+inline std::size_t category_count(Kind) { return 4; }
+
 inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::chunk) return chunk_category_names;
     if (kind == Kind::request) return request_category_names;
