@@ -41,4 +41,12 @@ int main() {
     assert(format_of("Opus") == Format::other && format_of("") == Format::other);
     log.clear();
     assert(log.size() == 0);
+
+    // A start is coloured by the most informed thing that applied: served from cache (no request),
+    // then a start position already known (no search), then a warm session (no link resolution or
+    // directory read), else nothing known.
+    assert(prior_of(true, true, true) == Prior::cached);
+    assert(prior_of(false, true, true) == Prior::known_start);
+    assert(prior_of(false, false, true) == Prior::warm_session);
+    assert(prior_of(false, false, false) == Prior::nothing);
 }
