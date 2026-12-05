@@ -1419,7 +1419,8 @@ public:
         root_(fs::path(std::u8string(artwork.begin(), artwork.end()))), emit_(std::move(emit)) {
         fs::create_directories(root_);
         try {
-            for (int n = 0; n < 3; ++n)
+            // Six covers in flight, like a browser loading a search page (owner, 2026-12-05).
+            for (int n = 0; n < 6; ++n)
                 workers_.emplace_back([this] { consume(); });
         } catch (...) {
             finish();

@@ -141,7 +141,8 @@ class MediaFireHttp {
                   std::string_view policy, const std::wstring& headers, std::string body, Reply reply) {
         // One steady pace for everything sent to DoujinStyle, from every thread (owner decisions
         // 2026-12-05); hosts are paced by their own lanes.
-        if (discovery::site_url(url)) site_pacer().wait();
+        // Images on their own lane (100 a second); pages and link requests at 6 a second.
+        if (discovery::site_url(url)) (site_image(url) ? image_pacer() : site_pacer()).wait();
         if (catalog_http_trace && catalog_http_trace->size() < 128)
             catalog_http_trace->push_back({{"method", method[0] == L'P' ? "POST" : "GET"}, {"http_status", nullptr}, {"stage", "request-construction"}});
         const auto address = wide(url);
