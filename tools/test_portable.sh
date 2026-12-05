@@ -186,6 +186,21 @@ print('Legacy parity fixture only:', legacy['python_lines'], 'lines (not shipped
 assert x['fallback_python_lines'] == 0
 print('Runtime Python:', x['python_lines'], 'lines; fallbacks:', x['fallback_python_lines'])
 __INVENTORY_PY__
+# Python guard (owner direction 2026-12-04: "Anything Python should be caught in CI/CD"; new tests
+# are compiled C++). No Python file may be added: tools/python_files.txt lists the ones that exist
+# and may only shrink. And nothing shipped starts a process but our own worker (one launch site).
+git ls-files '*.py' | LC_ALL=C sort > build-linux/python-files.txt
+added_python=$(LC_ALL=C comm -13 tools/python_files.txt build-linux/python-files.txt)
+if [[ -n "$added_python" ]]; then
+  printf 'New Python files are not allowed (write the test in C++):\n%s\n' "$added_python" >&2
+  exit 1
+fi
+launch_sites=$(grep -l 'CreateProcess' native/*.cpp native/*.hpp | grep -v '^native/test_' || true)
+if [[ "$launch_sites" != "native/search.cpp" || $(grep -c 'CreateProcessW(' native/search.cpp) -ne 1 ]]; then
+  printf 'Shipped code may start only its own worker (one CreateProcessW in native/search.cpp): %s\n' "$launch_sites" >&2
+  exit 1
+fi
+echo "PYTHON-GUARD existing_python_files=$(wc -l < tools/python_files.txt) added=0 launch_sites=1"
 # Time-boxed libFuzzer smoke of the archive/CUE/FLAC/descriptor/UnRAR parsers (CI runners only;
 # the pinned fuzz runtime is privately unpacked, see tools/fuzz_portable.sh).
 if [[ -n "${RUNNER_TEMP:-}" ]]; then
