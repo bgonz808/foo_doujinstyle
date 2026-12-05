@@ -228,6 +228,7 @@ inline Json mp3(std::string_view data, std::uint64_t file_size) {
             constexpr std::pair<std::string_view, std::string_view> mapped[]{
                 {"TIT2", "TITLE"}, {"TPE1", "ARTIST"}, {"TPE2", "ALBUMARTIST"}, {"TALB", "ALBUM"},
                 {"TRCK", "TRACKNUMBER"}, {"TPOS", "DISCNUMBER"}, {"TCON", "GENRE"},
+                {"TYER", "DATE"}, {"TDRC", "DATE"},
             };
             std::uint32_t remaining = *bytes;
             while ((version == 3 || version == 4) && !(data[5] & 0xc0) && frames.size() >= 10) {
@@ -254,6 +255,13 @@ inline Json mp3(std::string_view data, std::uint64_t file_size) {
                                 values.push_back(parts.substr(0, zero));
                                 if (zero == parts.npos) break;
                                 parts.remove_prefix(zero + 1);
+                            }
+                            const auto total = tag->second == "TRACKNUMBER" ? "TOTALTRACKS"
+                                             : tag->second == "DISCNUMBER" ? "TOTALDISCS" : "";
+                            const auto first = values.at(0).get<std::string>();
+                            if (const auto slash = first.find('/'); *total && slash != first.npos) {
+                                if (slash + 1 < first.size()) result["tags"][total] = Json::array({first.substr(slash + 1)});
+                                values = Json::array({first.substr(0, slash)});
                             }
                             result["tags"][tag->second] = std::move(values);
                         }
