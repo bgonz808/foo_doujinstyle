@@ -510,10 +510,14 @@ public:
             auto average = get(stream, "file_average_bitrate_bps");
             if (average.is_null() && bytes.is_number() && total > 0) average = bytes.get<double>() * 8 / total;
             // The track's own bitrate once playback has measured both of its ends; else the disc's.
-            if (const auto own = measured_kbps(item, stream, *cue))
+            // BITRATE_SOURCE says which (PROPOSAL name/values), so healing can be seen and sorted.
+            if (const auto own = measured_kbps(item, stream, *cue)) {
                 add("BITRATE_KBPS", static_cast<std::uint64_t>(*own));
-            else if (average.is_number() && truthy(average))
+                add_text("BITRATE_SOURCE", "track");
+            } else if (average.is_number() && truthy(average)) {
                 add("BITRATE_KBPS", static_cast<std::uint64_t>(std::nearbyint(average.get<double>() / 1000)));
+                add_text("BITRATE_SOURCE", "disc");
+            }
         } else if (seconds.is_number() && seconds.get<double>() > 0) {
             const auto duration = seconds.get<double>();
             const auto rounded = [&](const char* key, double value) {

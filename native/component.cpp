@@ -3022,7 +3022,10 @@ private:
                 combined.info_set(actual.info_enum_name(field), actual.info_enum_value(field));
             if (actual.get_length() > 0 && !descriptor_.track_frames) combined.set_length(actual.get_length());
             // CUE tracks: the decoder reports the whole image's average; use the track's own once known.
-            if (descriptor_.track_frames && track_kbps_) combined.info_set_bitrate(*track_kbps_);
+            if (descriptor_.track_frames && track_kbps_) {
+                combined.info_set_bitrate(*track_kbps_);
+                combined.info_set("BITRATE_SOURCE", "track");
+            }
             auto replaygain = combined.get_replaygain();
             replaygain.overwrite(actual.get_replaygain());
             combined.set_replaygain(replaygain);
