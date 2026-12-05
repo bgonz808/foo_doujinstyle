@@ -23,6 +23,7 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <psapi.h>
 #include <uxtheme.h>
 #include <wincodec.h>
 #include <windowsx.h>
@@ -800,7 +801,7 @@ private:
 // contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
-    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor };
+    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
     bool dark = false;
@@ -830,20 +831,26 @@ public:
     const doujin::charts::Axis& axis() const {
         return doujin::stats::measures_bytes(kind()) ? doujin::charts::bytes_axis : doujin::charts::time_axis;
     }
-    doujin::stats::StartLog& log() const { return reads() ? doujin::read_log : doujin::start_log; }
+    doujin::stats::StartLog& log() const {
+        return what == What::paint ? doujin::paint_log : reads() ? doujin::read_log : doujin::start_log;
+    }
     doujin::stats::Kind kind() const {
         using doujin::stats::Kind;
         return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
              : what == What::requests ? Kind::request : what == What::headroom ? Kind::headroom
-             : what == What::cursor ? Kind::cursor
+             : what == What::cursor ? Kind::cursor : what == What::paint ? Kind::paint
              : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
         return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
              : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes"
-             : what == What::cursor ? L" fetches" : L" starts";
+             : what == What::cursor ? L" fetches" : what == What::paint ? L" repaints" : L" starts";
     }
-    static std::uint64_t generation() { return doujin::start_log.generation() + doujin::read_log.generation(); }
+    // Paints count only while they are shown (the chart's own repaints are then not recorded).
+    std::uint64_t generation() const {
+        return doujin::start_log.generation() + doujin::read_log.generation() +
+               (what == What::paint ? doujin::paint_log.generation() : 0);
+    }
 
     doujin::stats::Binned query() const {
         using doujin::stats::Kind;
@@ -852,7 +859,7 @@ public:
             filter.kind = kind;
             return log().binned(filter);
         };
-        if (reads() || what == What::stages) return one(kind());
+        if (reads() || what == What::stages || what == What::paint) return one(kind());
         if (what == What::seeks) return one(Kind::seek);
         if (what == What::file_starts) return one(Kind::file_start);
         if (what == What::cue_starts) return one(Kind::cue_track);
@@ -932,7 +939,7 @@ private:
     // re-read only when the log or a filter changed (owner 2026-12-04: "Only do work when
     // something changes").
     void refresh_data() {
-        const auto generation = StatsChart::generation();
+        const auto generation = this->generation();
         if (data_generation_ == generation) return;
         data_generation_ = generation;
         binned_ = query();
@@ -1141,7 +1148,12 @@ private:
             tip_ = nullptr;
             font_ = nullptr;
             return false;
-        case WM_PAINT: paint(window); return true;
+        case WM_PAINT: {
+            const auto began = std::chrono::steady_clock::now();
+            paint(window);
+            if (what != What::paint) doujin::record_paint(2, std::chrono::steady_clock::now() - began);
+            return true;
+        }
         case WM_SETFOCUS:
         case WM_KILLFOCUS: InvalidateRect(window, nullptr, FALSE); return false;
         case WM_MOUSEWHEEL: {
@@ -1750,7 +1762,7 @@ private:
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
                                          L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
-                                         L"Buffer headroom", L"Cursor"});
+                                         L"Buffer headroom", L"Cursor", L"Paint"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -1759,7 +1771,7 @@ private:
         hooks_.AddDialogWithControls(window_);
         chart_.dark = static_cast<bool>(hooks_);
         chart_.describe();
-        seen_generation_ = StatsChart::generation();
+        seen_generation_ = chart_.generation();
         SetTimer(window_, stats_timer, 1000, nullptr);
         ready_ = true;
         layout();
@@ -1769,7 +1781,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 8));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 9));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
@@ -1782,7 +1794,7 @@ private:
 
     // Once a second: redraw only when a start was recorded (or the theme changed).
     void refresh() {
-        const auto generation = StatsChart::generation();
+        const auto generation = chart_.generation();
         const bool dark = static_cast<bool>(hooks_);
         if (generation == seen_generation_ && dark == chart_.dark) return;
         seen_generation_ = generation;
@@ -2706,6 +2718,38 @@ private:
         return result;
     }
 
+    // What the results' covers hold in memory (owner decisions 2026-12-05: measure before changing
+    // how covers are kept): decoded covers, album-art tiles, the list's row-sized copies, and
+    // foobar2000's private bytes for scale.
+    std::wstring cover_memory() const {
+        std::size_t covers = 0, copies = 0;
+        std::uint64_t copy_bytes = 0;
+        for (const auto& row : rows_) {
+            if (row.cover) ++covers;
+            if (row.list_cover) {
+                ++copies;
+                copy_bytes += static_cast<std::uint64_t>(row.list_cover_size) * row.list_cover_size * 4;
+            }
+        }
+        const auto cover_bytes = static_cast<std::uint64_t>(covers) * cover_pixels_ * cover_pixels_ * 4;
+        const int tiles = tiles_ ? ImageList_GetImageCount(tiles_) : 0;
+        const auto tile_bytes = static_cast<std::uint64_t>(std::max(tiles, 0)) * tile_pixels_ * tile_pixels_ * 4;
+        const auto mib = [](std::uint64_t bytes) {
+            wchar_t text[32];
+            swprintf(text, std::size(text), L"%.1f MiB", static_cast<double>(bytes) / 1048576.0);
+            return std::wstring(text);
+        };
+        std::wstring line = L"Covers in memory: " + std::to_wstring(covers) + L" decoded at " + std::to_wstring(cover_pixels_) +
+                            L" px (" + mib(cover_bytes) + L") \x00b7 " + std::to_wstring(tiles) + L" album-art tiles at " +
+                            std::to_wstring(tile_pixels_) + L" px (" + mib(tile_bytes) + L") \x00b7 " + std::to_wstring(copies) +
+                            L" list copies (" + mib(copy_bytes) + L") for " + std::to_wstring(rows_.size()) + L" results";
+        PROCESS_MEMORY_COUNTERS_EX counters{};
+        counters.cb = sizeof counters;
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof counters))
+            line += L" \x00b7 foobar2000 private bytes " + mib(counters.PrivateUsage);
+        return line;
+    }
+
     void update_row_height() {
         cover_size_ = MulDiv(row_text_height_ * 3, zoom_percent(list_zoom), 100);
         const LONG text = row_text_height_ * 2;
@@ -3441,6 +3485,12 @@ private:
         auto self = reinterpret_cast<SearchDialog*>(reference);
         const auto keep_alive = self->shared_from_this();
         try {
+            if (msg == WM_PAINT) {  // paint-time statistics (owner decisions 2026-12-05)
+                const auto began = std::chrono::steady_clock::now();
+                const auto result = DefSubclassProc(list, msg, wp, lp);
+                doujin::record_paint(GetDlgCtrlID(list) == id_grid ? 1 : 0, std::chrono::steady_clock::now() - began);
+                return result;
+            }
             if (handle_history_mouse(self->window_, msg, wp, lp)) return TRUE;
             if (msg == WM_GESTURENOTIFY) {
                 GESTURECONFIG config{GID_ZOOM, GC_ZOOM, 0};
@@ -4107,6 +4157,7 @@ private:
         if (std::exchange(search_running_, false)) {
             next_chart_ids_.clear();
             projection_dirty_ = true;
+            append(cover_memory());
         }
         apply_pending_results();
         repairing_release_.clear();

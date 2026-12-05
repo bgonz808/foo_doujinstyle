@@ -2,6 +2,7 @@
 
 #include "start_stats.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -71,4 +72,16 @@ inline stats::StartLog start_log;
 // Playback reads that waited on the network (the next chunk) and archive requests (owner decisions
 // 2026-12-05, #160): a log of their own, so steady playback never pushes starts out.
 inline stats::StartLog read_log;
+// Repaints of the search results and the statistics chart (the renderer decision, by data): a log
+// of its own, which the chart watches only while it shows paints, so drawing never feeds itself.
+inline stats::StartLog paint_log;
+
+inline void record_paint(int what, std::chrono::steady_clock::duration took) noexcept {
+    try {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(took).count();
+        paint_log.record({static_cast<std::uint64_t>(us > 0 ? us : 1), static_cast<stats::Prior>(what),
+                          stats::Host::direct, stats::Storage::plain, stats::Format::other, stats::Kind::paint});
+    } catch (...) {
+    }
+}
 }
