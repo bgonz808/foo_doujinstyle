@@ -1181,7 +1181,9 @@ private:
                     const auto seconds = std::chrono::duration<double>(Clock::now() - asked).count();
                     const auto& key = response->reuse_key;
                     std::string phases;
-                    if (doujin::connection_reuse::registry().record(key, fresh, seconds)) {
+                    const auto first_byte = response->headers_at == PlaybackClock::time_point{} ? seconds
+                        : std::chrono::duration<double>(response->headers_at - asked).count();
+                    if (doujin::connection_reuse::registry().record(key, fresh, first_byte)) {
                         const auto health = doujin::connection_reuse::registry().health(key);
                         char text[160];
                         std::snprintf(text, sizeof text, "requests on a reused connection stall (%.1f s, against %.2f s "
@@ -1732,6 +1734,7 @@ class DeflatedMember {
         doujin::DeflateStream decoder;
         file::ptr cache_file;
         std::uint64_t first, ready, fetched, next_checkpoint = 0;
+        std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
     };
@@ -1836,7 +1839,7 @@ private:
         if (lane.input_used == lane.input_size && lane.fetched < entry_.packed_size) {
             // The inflater needs a small compressed input window even for a short decoder read.
             const auto need = end > lane.ready ? end - lane.ready : 0;
-            auto input_window = doujin::deflate_input_window(need, playback, sequential);
+            auto input_window = doujin::deflate_input_window(need, playback, sequential, lane.fetched - lane.opened);
             if (klass == doujin::ReadClass::background) input_window = std::min(input_window, doujin::background_window);
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {

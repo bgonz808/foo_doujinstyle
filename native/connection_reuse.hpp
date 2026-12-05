@@ -10,7 +10,7 @@
 
 namespace doujin::connection_reuse {
 
-inline constexpr double stall_floor_seconds = 2.0;  // shorter waits are not worth a new handshake
+inline constexpr double stall_floor_seconds = 5.0;  // shorter waits are not worth a new handshake
 inline constexpr double stall_ratio = 4.0;          // ... nor are waits close to a new connection's
 
 class Health {

@@ -45,9 +45,10 @@ private:
     std::uint64_t sequential_ = 0;
 };
 
-inline std::uint64_t deflate_input_window(std::uint64_t demand, bool playback, bool sequential) {
+inline std::uint64_t deflate_input_window(std::uint64_t demand, bool playback, bool sequential,
+                                          std::uint64_t fetched = 0) {
     const auto minimum = playback && sequential ? deflate_sequential_window : deflate_startup_window;
     const auto maximum = playback ? coalesced_range_window : archive_range_window;
-    return std::clamp(demand, minimum, maximum);
+    return std::clamp(std::max(demand, fetched), minimum, maximum);  // fetched: this lane's run so far
 }
 }
