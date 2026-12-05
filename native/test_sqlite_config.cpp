@@ -8,13 +8,16 @@
 #include <string>
 
 namespace {
-// PRAGMA synchronous of a fresh WAL database (what the live catalog runs as).
+// PRAGMA synchronous of a connection opening a WAL database (as every worker connection opens the
+// live catalog; SQLite applies the WAL default to files that open in WAL mode).
 int wal_synchronous() {
     const auto path = std::filesystem::temp_directory_path() / "doujin_test_sqlite_config.sqlite";
     std::filesystem::remove(path);
     sqlite3* db = nullptr;
     assert(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
     assert(sqlite3_exec(db, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(db);
+    assert(sqlite3_open(path.string().c_str(), &db) == SQLITE_OK);
     sqlite3_stmt* row = nullptr;
     assert(sqlite3_prepare_v2(db, "PRAGMA synchronous", -1, &row, nullptr) == SQLITE_OK);
     assert(sqlite3_step(row) == SQLITE_ROW);
