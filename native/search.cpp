@@ -319,7 +319,7 @@ public:
         return both;
     }
 
-    // The summary line: the whole slice, or the bar under the pointer. Also the chart's text.
+    // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
     void describe() const {
         if (!summary) return;
         const auto data = query();
@@ -327,21 +327,7 @@ public:
         for (const auto& series : data) all.merge(series);
         const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
         std::wstring text;
-        const auto ms = [](double us) { return wide(doujin::trace_duration(us / 1e6)); };
-        if (hover_row_ >= 0) {
-            const auto& series = hover_row_ < static_cast<int>(data.size()) ? data[static_cast<std::size_t>(hover_row_)] : all;
-            text = (hover_row_ < static_cast<int>(names.size()) ? std::wstring(names[static_cast<std::size_t>(hover_row_)])
-                                                                : std::wstring(L"All shown")) +
-                   L": median " + ms(*series.quantile(0.5)) + L" \x00b7 middle half " + ms(*series.quantile(0.25)) +
-                   L"\x2013" + ms(*series.quantile(0.75)) + L" \x00b7 p5\x2013p95 " + ms(*series.quantile(0.05)) +
-                   L"\x2013" + ms(*series.quantile(0.95));
-        } else if (hover_ >= 0 && hover_ < doujin::stats::bins && all.count(hover_)) {
-            const auto low = doujin::stats::lower_edge(hover_), high = doujin::stats::lower_edge(hover_ + 1);
-            text = hover_ == 0 ? L"under " + wide(doujin::trace_duration(high / 1e6))
-                 : hover_ == doujin::stats::bins - 1 ? wide(doujin::trace_duration(low / 1e6)) + L" or more"
-                 : wide(doujin::trace_duration(low / 1e6)) + L"\x2013" + wide(doujin::trace_duration(high / 1e6));
-            text += L": " + std::to_wstring(all.count(hover_)) + noun;
-        } else if (all.total()) {
+        if (all.total()) {
             text = std::to_wstring(all.total()) + noun + L" \x00b7 median " +
                    wide(doujin::trace_duration(*all.quantile(0.5) / 1e6)) + L" \x00b7 p95 " +
                    wide(doujin::trace_duration(*all.quantile(0.95) / 1e6));
@@ -349,6 +335,34 @@ public:
             text = L"No" + noun + L" yet this session";
         }
         SetWindowTextW(summary, text.c_str());
+    }
+
+    // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
+    // and its count per category. Empty over nothing.
+    std::wstring hover_text() const {
+        const auto data = query();
+        doujin::stats::Histogram all;
+        for (const auto& series : data) all.merge(series);
+        const auto time = [](double us) { return wide(doujin::trace_duration(us / 1e6)); };
+        if (hover_row_ >= 0) {
+            const bool category = hover_row_ < static_cast<int>(data.size());
+            const auto& series = category ? data[static_cast<std::size_t>(hover_row_)] : all;
+            if (!series.total()) return {};
+            return (category ? std::wstring(names[static_cast<std::size_t>(hover_row_)]) : std::wstring(L"All shown")) +
+                   L" (" + std::to_wstring(series.total()) + L")\nmedian " + time(*series.quantile(0.5)) +
+                   L"\nmiddle half " + time(*series.quantile(0.25)) + L"\x2013" + time(*series.quantile(0.75)) +
+                   L"\np5\x2013p95 " + time(*series.quantile(0.05)) + L"\x2013" + time(*series.quantile(0.95));
+        }
+        if (hover_ < 0 || hover_ >= doujin::stats::bins || !all.count(hover_)) return {};
+        const auto low = doujin::stats::lower_edge(hover_), high = doujin::stats::lower_edge(hover_ + 1);
+        std::wstring text = hover_ == 0 ? L"under " + time(high)
+                          : hover_ == doujin::stats::bins - 1 ? time(low) + L" or more"
+                          : time(low) + L"\x2013" + time(high);
+        text += L": " + std::to_wstring(all.count(hover_)) + (what == What::seeks ? L" seeks" : L" starts");
+        for (std::size_t prior = 0; prior < data.size(); ++prior)
+            if (const auto count = data[prior].count(hover_))
+                text += L"\n" + std::wstring(names[prior]) + L" " + std::to_wstring(count);
+        return text;
     }
 
 private:
@@ -386,6 +400,13 @@ private:
         }
         auto* self = reinterpret_cast<StatsChart*>(GetWindowLongPtrW(window, GWLP_USERDATA));
         try {
+            if (self && msg == WM_CREATE) self->make_tip(window);
+            if (self && msg == WM_DESTROY) {
+                if (self->tip_) DestroyWindow(self->tip_);
+                if (self->font_) DeleteObject(self->font_);
+                self->tip_ = nullptr;
+                self->font_ = nullptr;
+            }
             if (self && msg == WM_PAINT) {
                 self->paint(window);
                 return 0;
@@ -405,14 +426,15 @@ private:
                     TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
                     TrackMouseEvent(&track);
                     InvalidateRect(window, nullptr, FALSE);
-                    self->describe();
+                    self->update_tip(window);
                 }
+                self->move_tip(window, x, y);
                 return 0;
             }
             if (self && msg == WM_MOUSELEAVE) {
                 self->hover_ = self->hover_row_ = -1;
                 InvalidateRect(window, nullptr, FALSE);
-                self->describe();
+                self->update_tip(window);
                 return 0;
             }
         } catch (...) {
@@ -428,7 +450,7 @@ private:
         const auto canvas = CreateCompatibleDC(target);
         const auto bitmap = CreateCompatibleBitmap(target, std::max<LONG>(client.right, 1), std::max<LONG>(client.bottom, 1));
         const auto old_bitmap = SelectObject(canvas, bitmap);
-        const auto font = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
+        const auto font = chart_font(window);
         const auto old_font = font ? SelectObject(canvas, font) : nullptr;
         const auto palette = colors();
         const auto fill = [&](RECT box, COLORREF color, int hatch = -1) {
@@ -459,16 +481,22 @@ private:
         const int text_height = extent(L"0").cy;
         // Legend: every series named with its count and median (identity is never colour alone).
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
-        int x = 0;
+        // Entries wrap to another line rather than being cut off.
+        int x = 0, legend_top = 0;
         for (std::size_t prior = 0; prior < names.size(); ++prior) {
             auto label = std::wstring(names[prior]) + L" " + std::to_wstring(data[prior].total());
             if (const auto median = data[prior].quantile(0.5))
                 label += L" \x00b7 " + wide(doujin::trace_duration(*median / 1e6));
             const int swatch = std::max(text_height - 4, 6);
-            fill({x, (text_height - swatch) / 2, x + swatch, (text_height - swatch) / 2 + swatch}, palette.series[prior],
-                 palette.hatch ? hatches[prior] : -1);
-            write(x + swatch + 4, 0, label, palette.text);
-            x += swatch + 4 + extent(label).cx + 12;
+            const int width = swatch + 4 + extent(label).cx;
+            if (x > 0 && x + width > client.right) {
+                x = 0;
+                legend_top += text_height + 1;
+            }
+            const int swatch_top = legend_top + (text_height - swatch) / 2;
+            fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.series[prior], palette.hatch ? hatches[prior] : -1);
+            write(x + swatch + 4, legend_top, label, palette.text);
+            x += width + 12;
         }
         std::vector<int> widths;
         for (const auto& mark : doujin::stats::grid_125()) widths.push_back(extent(wide(mark.label)).cx);
@@ -478,8 +506,8 @@ private:
         rows_.clear();
         doujin::stats::Histogram all;
         for (const auto& series : data) all.merge(series);
-        const int row_height = std::max(text_height / 3, 4);
-        int band = text_height + 4;
+        const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
+        int band = legend_top + text_height + 4;
         const auto whisker_row = [&](const doujin::stats::Histogram& series, int id, COLORREF color, int hatch) {
             const auto box = doujin::charts::whisker_of(series, left_, right_);
             if (!box) return;
@@ -501,7 +529,7 @@ private:
             fill({box->median - 1, band - 1, box->median + 1, band + row_height + 1}, palette.text);
             if (id == hover_row_) line(left_, band + row_height + 1, right_, band + row_height + 1, palette.grid);
             rows_.push_back({band, band + row_height, id});
-            band += row_height + 3;
+            band += row_height + 2;
         };
         for (std::size_t prior = 0; prior < data.size(); ++prior)
             whisker_row(data[prior], static_cast<int>(prior), palette.series[prior], palette.hatch ? hatches[prior] : -1);
@@ -551,6 +579,51 @@ private:
         finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
     }
 
+    // Hover details in a tracking tooltip beside the pointer (multi-line; dark when the page is).
+    void make_tip(HWND window) {
+        tip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                               CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr,
+                               core_api::get_my_instance(), nullptr);
+        if (!tip_) return;
+        TTTOOLINFOW info{sizeof info};
+        info.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+        info.hwnd = window;
+        info.uId = 1;
+        info.lpszText = tip_text_.data();
+        SendMessageW(tip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+        SendMessageW(tip_, TTM_SETMAXTIPWIDTH, 0, 480);
+    }
+
+    void update_tip(HWND window) {
+        if (!tip_) return;
+        tip_text_ = hover_text();
+        TTTOOLINFOW info{sizeof info};
+        info.hwnd = window;
+        info.uId = 1;
+        info.lpszText = tip_text_.data();
+        SetWindowTheme(tip_, dark ? L"DarkMode_Explorer" : nullptr, nullptr);
+        SendMessageW(tip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&info));
+        SendMessageW(tip_, TTM_TRACKACTIVATE, !tip_text_.empty(), reinterpret_cast<LPARAM>(&info));
+    }
+
+    void move_tip(HWND window, int x, int y) const {
+        if (!tip_ || tip_text_.empty()) return;
+        POINT at{x + 16, y + 20};
+        ClientToScreen(window, &at);
+        SendMessageW(tip_, TTM_TRACKPOSITION, 0, MAKELPARAM(at.x, at.y));
+    }
+
+    // Legend and axis text a step smaller than the dialog's font (owner request 2026-12-04).
+    HFONT chart_font(HWND window) {
+        if (font_) return font_;
+        const auto base = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
+        LOGFONTW spec{};
+        if (!base || GetObjectW(base, sizeof spec, &spec) != sizeof spec) return base;
+        spec.lfHeight = MulDiv(spec.lfHeight, 9, 10);
+        font_ = CreateFontIndirectW(&spec);
+        return font_ ? font_ : base;
+    }
+
     static void finish(HWND window, HDC target, PAINTSTRUCT& ps, HDC canvas, HBITMAP bitmap, HGDIOBJ old_bitmap,
                        HGDIOBJ old_font, const RECT& client) {
         BitBlt(target, 0, 0, client.right, client.bottom, canvas, 0, 0, SRCCOPY);
@@ -563,6 +636,9 @@ private:
 
     int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
     std::vector<Row> rows_;
+    HWND tip_ = nullptr;
+    HFONT font_ = nullptr;
+    std::wstring tip_text_;
 };
 
 class StoragePreferences : public preferences_page_instance {
