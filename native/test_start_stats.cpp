@@ -138,6 +138,26 @@ int main() {
         assert(emptied.size() == 0 && emptied.generation() > recorded);
     }
 
+    // Beyond starts (owner decisions 2026-12-05): each playback read that waited on the network (the
+    // next chunk) and each archive request is recorded too - in a log of its own, so steady playback
+    // never pushes starts out - each kind naming its own four categories (labels PROPOSAL).
+    assert(std::string_view(category_names(Kind::seek)[0]) == "Nothing known");
+    assert(std::string_view(category_names(Kind::chunk)[0]) == "Joined a read in flight");
+    assert(std::string_view(category_names(Kind::chunk)[1]) == "New request");
+    assert(std::string_view(category_names(Kind::chunk)[2]) == "New connection");
+    assert(std::string_view(category_names(Kind::chunk)[3]) == "Retried");
+    assert(std::string_view(category_names(Kind::request)[0]) == "Reused connection");
+    assert(std::string_view(category_names(Kind::request)[2]) == "Link resolution");
+    {
+        StartLog reads;
+        reads.record({120'000, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::chunk,
+                      Outcome::completed, no_track, 1, 65'536});
+        assert(reads.binned({.kind = Kind::chunk}).completed[1].total() == 1);
+        const auto listed = reads.details({.kind = Kind::chunk}, {});
+        const auto row = row_text(listed.at(0), "", "");
+        assert(row.find("\tNew request\t") != std::string::npos && row.find("\tNext chunk\t") != std::string::npos);
+    }
+
     // Audio format from a reference's CODEC.
     assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
     assert(format_of("PCM") == Format::wav && format_of("IEEE float PCM") == Format::wav);
