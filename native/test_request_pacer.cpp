@@ -47,4 +47,16 @@ int main() {
     quick.wait();
     quick.wait();
     assert(Clock::now() - start >= 40ms);
+
+    // Images keep their own lane (owner, 2026-12-05: a search page's 20 covers load in a fifth of a
+    // second in a browser - "1/5 of a second for 20 is 100 per second"): 100 a second, apart from
+    // the 6 a second for pages.
+    static_assert(doujin::image_requests_per_second == 100);
+    assert(&doujin::image_pacer() != &doujin::site_pacer());
+    assert(doujin::image_pacer().interval() * doujin::image_requests_per_second <= std::chrono::seconds(1));
+    assert(doujin::site_image("https://doujinstyle.com/thumbs/31077.jpg"));
+    assert(doujin::site_image("https://doujinstyle.com/covers/31335.png"));
+    assert(!doujin::site_image("https://doujinstyle.com/?p=page&type=1&id=31077"));
+    assert(!doujin::site_image("https://doujinstyle.com/thumbs/../?p=home"));
+    assert(!doujin::site_image("https://example.com/thumbs/1.jpg"));
 }
