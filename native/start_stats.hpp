@@ -42,10 +42,8 @@ inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP def
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
 inline constexpr std::array<const char*, 3> kind_names{"Whole file", "CUE track", "Seek"};
 
-// The track a start played (one shared entry per reference path).
-struct TrackRef {
-    std::string path, title, album, release_id;  // UTF-8
-};
+// A start that names no track.
+inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
 
 struct Start {
     std::uint64_t us;
@@ -55,7 +53,7 @@ struct Start {
     Format format;
     Kind kind;
     Outcome outcome = Outcome::completed;
-    std::uint32_t track = 0;     // StartLog::track
+    std::uint32_t track = no_track;  // StartLog::track
     std::uint32_t requests = 0;  // archive range requests it took
     std::uint64_t bytes = 0;     // archive response bytes it took
 };
@@ -114,7 +112,7 @@ struct Detail {
     Outcome outcome;
     std::uint32_t requests;
     std::uint64_t bytes;
-    TrackRef track;
+    std::string path;  // the reference (UTF-8); empty when the start named none
 };
 
 struct Slice {
@@ -148,40 +146,57 @@ inline Format format_of(std::string_view codec) {
 }
 
 // One listed start as a tab-separated line (UTF-8) for the clipboard: time, prior, host, storage,
-// format, kind, "album > title", requests, bytes, reference path.
-inline std::string row_text(const Detail& detail) {
+// format, kind, "album > title" (as the list looked them up), requests, bytes, reference path.
+inline std::string row_text(const Detail& detail, std::string_view title, std::string_view album) {
     const auto name = [](const auto& names, auto value) { return std::string(names[static_cast<std::size_t>(value)]); };
-    std::string what = detail.track.album.empty() ? detail.track.title
-                                                  : detail.track.album + " \xe2\x80\xba " + detail.track.title;
+    std::string what = album.empty() ? std::string(title) : std::string(album) + " \xe2\x80\xba " + std::string(title);
     return trace_duration(static_cast<double>(detail.us) / 1e6) + '\t' + name(prior_names, detail.prior) + '\t' +
            name(host_names, detail.host) + '\t' + name(storage_names, detail.storage) + '\t' +
            name(format_names, detail.format) + '\t' + name(kind_names, detail.kind) + '\t' + what + '\t' +
-           std::to_string(detail.requests) + '\t' + std::to_string(detail.bytes) + '\t' + detail.track.path;
+           std::to_string(detail.requests) + '\t' + std::to_string(detail.bytes) + '\t' + detail.path;
 }
 
 class StartLog {
 public:
     explicit StartLog(std::size_t recent = 512, std::size_t cap = 65536) : recent_(recent), cap_(cap) {}
 
-    // The shared id of a track reference (the same path always gives the same id).
-    std::uint32_t track(const TrackRef& ref) {
+    // The shared id of a reference path (the same path gives the same id while any start names it).
+    // Only the path is kept: title, album and release are looked up when a bin is listed.
+    std::uint32_t track(std::string_view path) {
         std::lock_guard lock(mutex_);
-        if (const auto found = track_ids_.find(ref.path); found != track_ids_.end()) return found->second;
-        const auto id = static_cast<std::uint32_t>(tracks_.size());
-        tracks_.push_back(ref);
-        track_ids_.emplace(ref.path, id);
+        if (const auto found = track_ids_.find(path); found != track_ids_.end()) return found->second;
+        std::uint32_t id;
+        if (!free_tracks_.empty()) {
+            id = free_tracks_.back();
+            free_tracks_.pop_back();
+            paths_[id] = std::string(path);
+        } else {
+            id = static_cast<std::uint32_t>(paths_.size());
+            paths_.emplace_back(path);
+            uses_.push_back(0);
+        }
+        track_ids_.emplace(paths_[id], id);  // the key views the stored path (a deque keeps it in place)
         return id;
     }
 
-    TrackRef track_ref(std::uint32_t id) const {
+    std::string track_path(std::uint32_t id) const {
         std::lock_guard lock(mutex_);
-        return id < tracks_.size() ? tracks_[id] : TrackRef{};
+        return id < paths_.size() ? paths_[id] : std::string{};
+    }
+
+    std::size_t tracks_held() const {
+        std::lock_guard lock(mutex_);
+        return track_ids_.size();
     }
 
     void record(const Start& start) {
         std::lock_guard lock(mutex_);
         starts_.push_back(start);
-        while (starts_.size() > cap_) starts_.pop_front();
+        if (start.track < uses_.size()) ++uses_[start.track];
+        while (starts_.size() > cap_) {
+            release(starts_.front().track);
+            starts_.pop_front();
+        }
         groups_[group_of(start.host, start.storage, start.format, start.kind)].add({start.us, start.prior, start.outcome});
         ++generation_;
     }
@@ -223,7 +238,7 @@ public:
                 (pick.prior && *pick.prior != start.prior))
                 return;
             found.push_back({start.us, start.prior, start.host, start.storage, start.format, start.kind, start.outcome,
-                             start.requests, start.bytes, start.track < tracks_.size() ? tracks_[start.track] : TrackRef{}});
+                             start.requests, start.bytes, start.track < paths_.size() ? paths_[start.track] : std::string{}});
         });
         return found;
     }
@@ -237,6 +252,10 @@ public:
         std::lock_guard lock(mutex_);
         starts_.clear();
         groups_.clear();
+        track_ids_.clear();
+        paths_.clear();
+        uses_.clear();
+        free_tracks_.clear();
         ++generation_;
     }
 
@@ -272,7 +291,17 @@ private:
     std::deque<Start> starts_;
     std::map<std::uint32_t, Binned> groups_;  // session bins per host/storage/format/kind seen
     std::uint64_t generation_ = 0;
-    std::vector<TrackRef> tracks_;
-    std::unordered_map<std::string, std::uint32_t> track_ids_;
+    // A start let go: its track's path is freed with the last start that names it.
+    void release(std::uint32_t id) {
+        if (id >= uses_.size() || uses_[id] == 0 || --uses_[id]) return;
+        track_ids_.erase(paths_[id]);
+        std::string().swap(paths_[id]);
+        free_tracks_.push_back(id);
+    }
+
+    std::deque<std::string> paths_;                                 // by track id; empty when free
+    std::vector<std::uint32_t> uses_;                               // starts naming each track
+    std::vector<std::uint32_t> free_tracks_;                        // ids to reuse
+    std::unordered_map<std::string_view, std::uint32_t> track_ids_; // views of paths_
 };
 }  // namespace doujin::stats

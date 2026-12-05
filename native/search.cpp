@@ -439,6 +439,8 @@ public:
 
     void show(HWND owner, const std::wstring& title, std::vector<doujin::stats::Detail> rows) {
         rows_ = std::move(rows);
+        shown_.clear();
+        for (const auto& row : rows_) shown_.push_back(look_up(row.path));
         if (!window_) {
             const DialogTemplate spec{{WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER | DS_SETFONT,
                                        0, 0, 0, 0, 470, 170}};
@@ -654,8 +656,8 @@ private:
         const auto name = [](const auto& names, auto value) { return wide(names[static_cast<std::size_t>(value)]); };
         for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
             const auto& row = rows_[static_cast<std::size_t>(index)];
-            const std::wstring what = wide(row.track.album.empty() ? row.track.title
-                                                                   : row.track.album + " \xe2\x80\xba " + row.track.title);
+            const auto& about = shown_[static_cast<std::size_t>(index)];
+            const std::wstring what = wide(about.album.empty() ? about.title : about.album + " \xe2\x80\xba " + about.title);
             const std::array<std::wstring, 9> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
                 name(doujin::stats::prior_names, row.prior), name(doujin::stats::host_names, row.host),
                 name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
@@ -683,7 +685,7 @@ private:
     void show_in_playlist() {
         const auto index = current();
         if (index < 0 || index >= static_cast<int>(rows_.size())) return;
-        const auto& wanted = rows_[static_cast<std::size_t>(index)].track.path;
+        const auto& wanted = rows_[static_cast<std::size_t>(index)].path;
         const auto manager = playlist_manager::get();
         const auto count = manager->get_playlist_count();
         const auto active = manager->get_active_playlist();
@@ -709,7 +711,7 @@ private:
     void open_release() {
         const auto index = current();
         if (index < 0 || index >= static_cast<int>(rows_.size())) return;
-        const auto& id = rows_[static_cast<std::size_t>(index)].track.release_id;
+        const auto& id = shown_[static_cast<std::size_t>(index)].release;
         if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos) {
             status(L"No release page for this track");
             return;
@@ -726,7 +728,8 @@ private:
         const bool any_selected = ListView_GetSelectedCount(list) > 0;
         for (int index = 0; index < static_cast<int>(rows_.size()); ++index) {
             if (any_selected && !(ListView_GetItemState(list, index, LVIS_SELECTED) & LVIS_SELECTED)) continue;
-            text += wide(doujin::stats::row_text(rows_[static_cast<std::size_t>(index)])) + L"\r\n";
+            const auto& about = shown_[static_cast<std::size_t>(index)];
+            text += wide(doujin::stats::row_text(rows_[static_cast<std::size_t>(index)], about.title, about.album)) + L"\r\n";
             ++copied;
         }
         if (!OpenClipboard(window_)) return;
@@ -746,7 +749,29 @@ private:
     }
 
     HWND window_ = nullptr;
+    // What the list shows about a reference, looked up when it fills: title and album from
+    // foobar2000's metadata for the path (the file name when untitled), the release from the name.
+    struct About {
+        std::string title, album, release;
+    };
+    static About look_up(const std::string& path) {
+        About about;
+        if (path.empty()) return about;
+        about.release = doujin::release_id_from_reference_path(path);
+        try {
+            metadb_info_container::ptr info;
+            if (const auto handle = metadb::get()->handle_create(path.c_str(), 0); handle->get_info_ref(info)) {
+                if (const char* title = info->info().meta_get("TITLE", 0)) about.title = title;
+                if (const char* album = info->info().meta_get("ALBUM", 0)) about.album = album;
+            }
+        } catch (...) {
+        }
+        if (about.title.empty()) about.title = utf8(fs::path(wide(path)).filename().wstring());
+        return about;
+    }
+
     std::vector<doujin::stats::Detail> rows_;
+    std::vector<About> shown_;  // per row
     std::unique_ptr<fb2k::CCoreDarkModeHooks> hooks_;  // fresh for each window
     ui_config_manager::ptr ui_;
     COLORREF text_ = 0;
