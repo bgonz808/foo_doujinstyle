@@ -99,5 +99,14 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertEqual(script.count("native/sqlite_amalgamation.c"), 1)
         self.assertIn('"$CC" -shared build-linux/sqlite3.o -o build-linux/libsqlite3.so', script)
 
+    def test_worker_is_built_for_size(self):
+        # USER DECISION 2026-12-04 ("we could optimize around size"): the worker waits on the
+        # network and the disk, not the CPU. Measured locally: /O1 saves 212 KB of the DLL (the
+        # worker is embedded) and 96 KB of the package. The component keeps /O2 (playback path).
+        worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
+        self.assertEqual({e.text for e in worker.iter(NS + "Optimization")}, {"MinSpace"})
+        component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
+        self.assertEqual({e.text for e in component.iter(NS + "Optimization")}, {"MaxSpeed"})
+
 if __name__ == "__main__":
     unittest.main()
