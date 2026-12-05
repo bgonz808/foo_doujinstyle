@@ -38,7 +38,8 @@ enum class Format : std::uint8_t { flac, mp3, wav, other };
 // network - the next chunk - and archive requests, which live in a log of their own.
 // Stage: the stages of file and CUE starts (owner decisions 2026-12-05), one category each.
 // Headroom: decoded audio ahead of the listener when a decode waited (underruns: failed).
-enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request, stage, headroom };
+// Cursor: each network fetch a playback cursor makes - its window, in bytes.
+enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request, stage, headroom, cursor };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
@@ -56,6 +57,12 @@ inline constexpr std::array<const char*, priors> stage_names{"Link resolution", 
                                                              "Decoder open", "Decoder initialization",
                                                              "CUE track start", "First decode", "Other"};
 
+inline constexpr std::array<const char*, priors> cursor_category_names{"Sequential", "Forward jump", "Backward jump",
+                                                                       "New cursor", "", "", "", ""};
+
+// Cursor samples are bytes (the window asked for); every other kind is microseconds.
+inline bool measures_bytes(Kind kind) { return kind == Kind::cursor; }
+
 // How many of the categories a kind uses (the legend shows these).
 inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : 4; }
 
@@ -63,13 +70,14 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::chunk || kind == Kind::headroom) return chunk_category_names;
     if (kind == Kind::request) return request_category_names;
     if (kind == Kind::stage) return stage_names;
+    if (kind == Kind::cursor) return cursor_category_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 7> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
-                                                       "Stage", "Headroom"};
+inline constexpr std::array<const char*, 8> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+                                                       "Stage", "Headroom", "Cursor"};
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
