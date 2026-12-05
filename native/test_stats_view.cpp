@@ -121,6 +121,13 @@ int main() {
     assert(has_mib && byte_plot.boxes[stats::priors]);
     assert(charts::zoom(all_bytes, 0.5, 10, bytes).low == 1024);  // clamped to the bytes axis
     assert(charts::full_view().low == 100);                         // time stays the default
+    // Throughput: the bytes grid, labelled per second.
+    const auto& rate = charts::rate_axis;
+    const auto rate_plot = charts::lay_out(bin_samples(windows), charts::full_view(rate), 0, 600, 0, 100, measure, 4,
+                                           false, rate);
+    bool has_rate = false;
+    for (const auto& mark : rate_plot.grid) has_rate |= mark.label == "1 MiB/s";
+    assert(has_rate);
 
     // Any of eight categories draws: a sample in the seventh is counted, stacked and boxed.
     const std::vector<Timed> seventh{{1'100'000, static_cast<Prior>(6)}, {1'200'000, Prior::cached}};

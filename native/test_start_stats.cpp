@@ -219,4 +219,16 @@ int main() {
                             Kind::stage, Kind::headroom, Kind::cursor})
         assert(from_playback(kind));
     assert(!from_playback(Kind::paint));
+
+    // Flow control: each request's first byte and throughput, and each read window with its reason.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::first_byte)]) == "First byte");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::throughput)]) == "Throughput");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::window)]) == "Window");
+    assert(category_count(Kind::first_byte) == 2 && category_count(Kind::throughput) == 2);
+    assert(std::string_view(category_names(Kind::throughput)[0]) == "New connection (cold)");
+    assert(category_count(Kind::window) == 5);
+    assert(std::string_view(category_names(Kind::window)[0]) == "Link-limited");
+    assert(std::string_view(category_names(Kind::window)[1]) == "Demand-limited");
+    assert(measures_bytes(Kind::window) && !measures_bytes(Kind::throughput));
+    assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 }
