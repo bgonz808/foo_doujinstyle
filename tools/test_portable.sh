@@ -139,6 +139,8 @@ timed connection_reuse_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -
 timed connection_reuse_run build-linux/test_connection_reuse
 timed start_timeline_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_start_timeline.cpp -o build-linux/test_start_timeline
 timed start_timeline_run build-linux/test_start_timeline
+timed art_queue_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_art_queue.cpp -o build-linux/test_art_queue
+timed art_queue_run build-linux/test_art_queue
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
