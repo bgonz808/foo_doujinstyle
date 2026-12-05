@@ -274,12 +274,96 @@ std::wstring catalog_order_text() {
 void open_index_status(HWND owner);
 void configure_catalog_queue();
 
+// foobar2000's colours for our windows, as every DoujinStyle window uses them: the host's own
+// colours (system colours in high contrast) and a field surface a step off the canvas.
+struct HostColors {
+    bool high_contrast = false, dark = false;
+    COLORREF canvas = 0, text = 0, selection = 0, surface = 0;
+};
+
+HostColors host_colors(const ui_config_manager::ptr& ui) {
+    HostColors colors;
+    HIGHCONTRASTW contrast{};
+    contrast.cbSize = sizeof contrast;
+    colors.high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
+        (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    colors.dark = !colors.high_contrast && ui && ui->is_dark_mode();
+    const auto from_host = [&](const GUID& id, COLORREF fallback) -> COLORREF {
+        t_ui_color result;
+        return !colors.high_contrast && ui && ui->query_color(id, result) ? result : fallback;
+    };
+    colors.canvas = from_host(ui_color_background, colors.dark ? RGB(31, 31, 31) : GetSysColor(COLOR_WINDOW));
+    colors.text = from_host(ui_color_text, colors.dark ? RGB(235, 235, 235) : GetSysColor(COLOR_WINDOWTEXT));
+    colors.selection = from_host(ui_color_selection, GetSysColor(COLOR_HIGHLIGHT));
+    colors.surface = colors.high_contrast ? colors.canvas : mix(colors.canvas, colors.text, colors.dark ? 7 : 3);
+    return colors;
+}
+
+using Bitmap = std::shared_ptr<std::remove_pointer_t<HBITMAP>>;
+
+// A picture file scaled to size x size, 32-bit BGRA (WIC; `wic` is created on first use).
+Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& path, UINT size) {
+    if (!wic.is_valid() && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                                    __uuidof(IWICImagingFactory), wic.receive_void_ptr())))
+        return {};
+    pfc::com_ptr_t<IWICBitmapDecoder> decoder;
+    pfc::com_ptr_t<IWICBitmapFrameDecode> frame;
+    pfc::com_ptr_t<IWICBitmapScaler> scaler;
+    pfc::com_ptr_t<IWICFormatConverter> pixels;
+    UINT width = 0, height = 0;
+    if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                              decoder.receive_ptr())) ||
+        FAILED(decoder->GetFrame(0, frame.receive_ptr())) || FAILED(frame->GetSize(&width, &height)) ||
+        width == 0 || height == 0 || width > 1024 || height > 1024)
+        return {};
+    if (FAILED(wic->CreateBitmapScaler(scaler.receive_ptr())) ||
+        FAILED(scaler->Initialize(frame.get_ptr(), size, size, WICBitmapInterpolationModeFant)) ||
+        FAILED(wic->CreateFormatConverter(pixels.receive_ptr())) ||
+        FAILED(pixels->Initialize(scaler.get_ptr(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+                                  nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return {};
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof info.bmiHeader;
+    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biHeight = -static_cast<LONG>(size);
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* data = nullptr;
+    auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
+    if (!bitmap) return {};
+    std::shared_ptr<std::remove_pointer_t<HBITMAP>> image(bitmap, [](HBITMAP value) { DeleteObject(value); });
+    if (FAILED(pixels->CopyPixels(nullptr, size * 4, size * size * 4, static_cast<BYTE*>(data)))) return {};
+    return image;
+}
+
+// The DoujinStyle site icon (the cached favicon) for our windows' title bars: made once the favicon
+// is on disk, then kept for the session.
+HICON site_icon() {
+    static HICON icon = nullptr;
+    if (icon) return icon;
+    pfc::com_ptr_t<IWICImagingFactory> wic;
+    const auto size = static_cast<UINT>(std::max(16, GetSystemMetrics(SM_CXSMICON)));
+    const auto bitmap = decode_image(wic, profile_directory() / L"Artwork" / L"site-icon.img", size);
+    if (!bitmap) return nullptr;
+    const auto stride = ((size + 15) / 16) * 2;
+    std::vector<unsigned char> mask_bits(stride * size, 0);
+    const auto mask = CreateBitmap(static_cast<int>(size), static_cast<int>(size), 1, 1, mask_bits.data());
+    if (!mask) return nullptr;
+    ICONINFO info{TRUE, 0, 0, mask, bitmap.get()};
+    icon = CreateIconIndirect(&info);
+    DeleteObject(mask);
+    return icon;
+}
+
 // The starts in a picked bin (owner decision 2026-12-04): one row each - time, what was known,
 // host, archive, format, kind, release > track, requests, bytes. Ctrl+C copies the selected rows
 // (all when none are selected) as tab-separated text for bug reports; Enter or a double-click
 // shows the track in its playlist; "Open release page" opens it on DoujinStyle. One window,
-// refilled by each pick; it follows dark mode.
-class StartsPopup : private message_filter {
+// refilled by each pick. It looks like the search window: the site icon, foobar2000's colours and
+// fonts (the list themed by hand, as the search window's are - the core's dark-mode hooks would
+// swap a report ListView for their own list control, losing its header colours and our rows).
+class StartsPopup : private message_filter, private ui_config_callback {
 public:
     static StartsPopup& get() {
         static StartsPopup popup;
@@ -304,7 +388,8 @@ public:
     }
 
 private:
-    static constexpr int list_id = 201, show_id = 202, release_id = 203, copy_id = 204, status_id = 205;
+    static constexpr int list_id = 201, show_id = 202, release_id = 203, copy_id = 204, status_id = 205,
+                         select_all_id = 206;
 
     static INT_PTR CALLBACK dispatch(HWND window, UINT msg, WPARAM wp, LPARAM lp) noexcept {
         auto* self = reinterpret_cast<StartsPopup*>(GetWindowLongPtrW(window, DWLP_USER));
@@ -326,12 +411,18 @@ private:
                 return TRUE;
             case WM_NOTIFY: {
                 const auto* header = reinterpret_cast<const NMHDR*>(lp);
-                if (header->idFrom == list_id && (header->code == NM_DBLCLK || header->code == NM_RETURN))
-                    self->show_in_playlist();
+                if (header->idFrom != list_id || (header->code != NM_DBLCLK && header->code != NM_RETURN)) return FALSE;
+                self->show_in_playlist();
                 return TRUE;
             }
+            case WM_CONTEXTMENU:
+                if (reinterpret_cast<HWND>(wp) != GetDlgItem(window, list_id)) return FALSE;
+                self->context_menu(lp);
+                return TRUE;
             case WM_NCDESTROY:
                 message_loop::get()->remove_message_filter(self);
+                if (self->ui_) self->ui_->remove_callback(self);
+                self->ui_.release();
                 self->window_ = nullptr;
                 self->hooks_.reset();
                 return FALSE;
@@ -348,7 +439,90 @@ private:
             copy();
             return true;
         }
+        if (msg->message == WM_KEYDOWN && msg->wParam == 'A' && GetKeyState(VK_CONTROL) < 0 &&
+            msg->hwnd == GetDlgItem(window_, list_id)) {
+            ListView_SetItemState(msg->hwnd, -1, LVIS_SELECTED, LVIS_SELECTED);
+            return true;
+        }
         return IsDialogMessageW(window_, msg) != FALSE;
+    }
+
+    // The header's text in the window's text colour (the dark header theme leaves it dark).
+    static LRESULT CALLBACK list_input(HWND list, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) noexcept {
+        const auto* self = reinterpret_cast<const StartsPopup*>(data);
+        if (msg == WM_NOTIFY && lp) {
+            auto* draw = reinterpret_cast<NMCUSTOMDRAW*>(lp);
+            if (draw->hdr.code == NM_CUSTOMDRAW && draw->hdr.hwndFrom == ListView_GetHeader(list)) {
+                if (draw->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (draw->dwDrawStage == CDDS_ITEMPREPAINT) {
+                    SetTextColor(draw->hdc, self->text_);
+                    return CDRF_DODEFAULT;
+                }
+            }
+        }
+        if (msg == WM_NCDESTROY) RemoveWindowSubclass(list, list_input, 1);
+        return DefSubclassProc(list, msg, wp, lp);
+    }
+
+    void ui_colors_changed() override { if (window_) apply_palette(); }
+    void ui_fonts_changed() override { if (window_) apply_fonts(); }
+
+    void apply_palette() {
+        const auto colors = host_colors(ui_);
+        text_ = colors.text;
+        const auto list = GetDlgItem(window_, list_id);
+        SetWindowTheme(list, colors.dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+        if (const auto header = ListView_GetHeader(list))
+            SetWindowTheme(header, colors.dark ? L"DarkMode_ItemsView" : nullptr, nullptr);
+        ListView_SetBkColor(list, colors.surface);
+        ListView_SetTextBkColor(list, CLR_NONE);
+        ListView_SetTextColor(list, colors.text);
+        RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+
+    // foobar2000's fonts: its list font for the list, its default font for the rest.
+    void apply_fonts() {
+        const auto standard = reinterpret_cast<HFONT>(SendMessageW(window_, WM_GETFONT, 0, 0));
+        const auto configured = ui_ ? ui_->query_font(ui_font_default) : nullptr;
+        const auto listed = ui_ ? ui_->query_font(ui_font_lists) : nullptr;
+        const auto body = configured ? configured : standard;
+        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL)})
+            SendDlgItemMessageW(window_, id, WM_SETFONT, reinterpret_cast<WPARAM>(body), TRUE);
+        SendDlgItemMessageW(window_, list_id, WM_SETFONT, reinterpret_cast<WPARAM>(listed ? listed : body), TRUE);
+        autosize();
+    }
+
+    void autosize() {
+        const auto list = GetDlgItem(window_, list_id);
+        for (int column = 0; column < 9; ++column) ListView_SetColumnWidth(list, column, LVSCW_AUTOSIZE_USEHEADER);
+    }
+
+    // Right-click (or the menu key): the same actions as the buttons and keys.
+    void context_menu(LPARAM at) {
+        const auto list = GetDlgItem(window_, list_id);
+        POINT point{GET_X_LPARAM(at), GET_Y_LPARAM(at)};
+        if (at == -1) {
+            RECT row{};
+            const int focused = current();
+            if (focused < 0 || !ListView_GetItemRect(list, focused, &row, LVIR_BOUNDS)) GetClientRect(list, &row);
+            point = {row.left + 8, row.bottom};
+            ClientToScreen(list, &point);
+        }
+        const auto menu = CreatePopupMenu();
+        if (!menu) return;
+        const UINT row_state = current() >= 0 ? MF_STRING : MF_GRAYED;
+        AppendMenuW(menu, row_state, show_id, L"&Show in playlist\tEnter");
+        AppendMenuW(menu, row_state, release_id, L"Open &release page");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, rows_.empty() ? MF_GRAYED : MF_STRING, copy_id, L"&Copy\tCtrl+C");
+        AppendMenuW(menu, rows_.empty() ? MF_GRAYED : MF_STRING, select_all_id, L"Select &all\tCtrl+A");
+        const auto chosen = static_cast<int>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window_, nullptr));
+        DestroyMenu(menu);
+        if (chosen == select_all_id) {
+            ListView_SetItemState(list, -1, LVIS_SELECTED, LVIS_SELECTED);  // a block macro: keep the braces
+        } else if (chosen) {
+            SendMessageW(window_, WM_COMMAND, static_cast<WPARAM>(chosen), 0);
+        }
     }
 
     void create() {
@@ -373,8 +547,17 @@ private:
         add(L"BUTTON", L"Open &release page", WS_TABSTOP, release_id);
         add(L"BUTTON", L"&Copy", WS_TABSTOP, copy_id);
         add(L"BUTTON", L"Close", WS_TABSTOP, IDCANCEL);
+        // The dialog and its buttons through the core's dark-mode hooks; the list by hand (above).
         hooks_ = std::make_unique<fb2k::CCoreDarkModeHooks>();
-        hooks_->AddDialogWithControls(window_);
+        hooks_->AddDialog(window_);
+        for (const int id : {status_id, show_id, release_id, copy_id, static_cast<int>(IDCANCEL)})
+            hooks_->AddCtrlAuto(GetDlgItem(window_, id));
+        SetWindowSubclass(list, list_input, 1, reinterpret_cast<DWORD_PTR>(this));
+        ui_ = ui_config_manager::tryGet();
+        if (ui_) ui_->add_callback(this);
+        if (const auto icon = site_icon()) SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+        apply_fonts();
+        apply_palette();
         layout();
     }
 
@@ -418,7 +601,7 @@ private:
             for (int column = 1; column < static_cast<int>(cells.size()); ++column)
                 ListView_SetItemText(list, index, column, const_cast<wchar_t*>(cells[static_cast<std::size_t>(column)].c_str()));
         }
-        for (int column = 0; column < 9; ++column) ListView_SetColumnWidth(list, column, LVSCW_AUTOSIZE_USEHEADER);
+        autosize();
         if (!rows_.empty()) ListView_SetItemState(list, 0, LVIS_FOCUSED | LVIS_SELECTED, LVIS_FOCUSED | LVIS_SELECTED);
         SendMessageW(list, WM_SETREDRAW, TRUE, 0);
         status(std::to_wstring(rows_.size()) + (rows_.size() == 1 ? L" start" : L" starts"));
@@ -498,6 +681,8 @@ private:
     HWND window_ = nullptr;
     std::vector<doujin::stats::Detail> rows_;
     std::unique_ptr<fb2k::CCoreDarkModeHooks> hooks_;  // fresh for each window
+    ui_config_manager::ptr ui_;
+    COLORREF text_ = 0;
 };
 
 // The preferences page's session histogram (owner requests 2026-12-04): time to first audio or to
@@ -2053,7 +2238,6 @@ public:
         if (accent_brush_) DeleteObject(accent_brush_);
         if (bold_font_) DeleteObject(bold_font_);
         if (tiles_) ImageList_Destroy(tiles_);
-        if (site_icon_) DestroyIcon(site_icon_);
     }
 
 private:
@@ -2346,21 +2530,14 @@ private:
     }
 
     void apply_palette() {
-        HIGHCONTRASTW contrast{};
-        contrast.cbSize = sizeof contrast;
-        const bool high_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
-            (contrast.dwFlags & HCF_HIGHCONTRASTON);
-        const bool dark = !high_contrast && ui_config_ && ui_config_->is_dark_mode();
-        const auto from_host = [&](const GUID& id, COLORREF fallback) -> COLORREF {
-            t_ui_color result;
-            return !high_contrast && ui_config_ && ui_config_->query_color(id, result) ? result : fallback;
-        };
-        canvas_ = from_host(ui_color_background, dark ? RGB(31, 31, 31) : GetSysColor(COLOR_WINDOW));
-        text_ = from_host(ui_color_text, dark ? RGB(235, 235, 235) : GetSysColor(COLOR_WINDOWTEXT));
-        selected_ = from_host(ui_color_selection, GetSysColor(COLOR_HIGHLIGHT));
+        const auto host = host_colors(ui_config_);
+        const bool high_contrast = host.high_contrast, dark = host.dark;
+        canvas_ = host.canvas;
+        text_ = host.text;
+        selected_ = host.selection;
         selected_text_ = high_contrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) :
             (luminance(selected_) >= .179 ? RGB(0, 0, 0) : RGB(255, 255, 255));
-        surface_color_ = high_contrast ? canvas_ : mix(canvas_, text_, dark ? 7 : 3);
+        surface_color_ = host.surface;
         muted_ = legible(mix(text_, surface_color_, 23), surface_color_, text_);
         accent_ = high_contrast ? text_ :
             legible(mix(text_, dark ? RGB(114, 179, 195) : RGB(40, 68, 88), 64), canvas_, text_);
@@ -2513,56 +2690,11 @@ private:
             InvalidateRect(list, &rect, FALSE);
     }
 
-    using Bitmap = std::shared_ptr<std::remove_pointer_t<HBITMAP>>;
-
-    Bitmap decode_bitmap(const fs::path& path, UINT size) {
-        if (!wic_.is_valid() && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                                        __uuidof(IWICImagingFactory), wic_.receive_void_ptr())))
-            return {};
-        pfc::com_ptr_t<IWICBitmapDecoder> decoder;
-        pfc::com_ptr_t<IWICBitmapFrameDecode> frame;
-        pfc::com_ptr_t<IWICBitmapScaler> scaler;
-        pfc::com_ptr_t<IWICFormatConverter> pixels;
-        UINT width = 0, height = 0;
-        if (FAILED(wic_->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                                  decoder.receive_ptr())) ||
-            FAILED(decoder->GetFrame(0, frame.receive_ptr())) || FAILED(frame->GetSize(&width, &height)) ||
-            width == 0 || height == 0 || width > 1024 || height > 1024)
-            return {};
-        if (FAILED(wic_->CreateBitmapScaler(scaler.receive_ptr())) ||
-            FAILED(scaler->Initialize(frame.get_ptr(), size, size, WICBitmapInterpolationModeFant)) ||
-            FAILED(wic_->CreateFormatConverter(pixels.receive_ptr())) ||
-            FAILED(pixels->Initialize(scaler.get_ptr(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
-                                      nullptr, 0, WICBitmapPaletteTypeCustom)))
-            return {};
-        BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof info.bmiHeader;
-        info.bmiHeader.biWidth = size;
-        info.bmiHeader.biHeight = -static_cast<LONG>(size);
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-        void* data = nullptr;
-        auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
-        if (!bitmap) return {};
-        std::shared_ptr<std::remove_pointer_t<HBITMAP>> image(bitmap, [](HBITMAP value) { DeleteObject(value); });
-        if (FAILED(pixels->CopyPixels(nullptr, size * 4, size * size * 4, static_cast<BYTE*>(data)))) return {};
-        return image;
-    }
+    Bitmap decode_bitmap(const fs::path& path, UINT size) { return decode_image(wic_, path, size); }
 
     void apply_site_icon() {
-        if (site_icon_ || !window_) return;
-        const auto size = static_cast<UINT>(std::max(16, GetSystemMetrics(SM_CXSMICON)));
-        const auto bitmap = decode_bitmap(profile_directory() / L"Artwork" / L"site-icon.img", size);
-        if (!bitmap) return;
-        const auto stride = ((size + 15) / 16) * 2;
-        std::vector<unsigned char> mask_bits(stride * size, 0);
-        const auto mask = CreateBitmap(size, size, 1, 1, mask_bits.data());
-        if (!mask) return;
-        ICONINFO icon{TRUE, 0, 0, mask, bitmap.get()};
-        site_icon_ = CreateIconIndirect(&icon);
-        DeleteObject(mask);
-        if (site_icon_) SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(site_icon_));
+        if (!window_) return;
+        if (const auto icon = site_icon()) SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
     }
 
     void sync_tile(int index, bool insert = false) {
@@ -3845,7 +3977,6 @@ private:
     std::atomic_bool index_ready_ = false;
     std::jthread index_thread_;
     HIMAGELIST tiles_ = nullptr;
-    HICON site_icon_ = nullptr;
     HBRUSH background_ = nullptr, surface_ = nullptr, accent_brush_ = nullptr;
     HFONT body_font_ = nullptr, list_font_ = nullptr, bold_font_ = nullptr;
     COLORREF canvas_ = 0, surface_color_ = 0, text_ = 0, muted_ = 0, accent_ = 0;
