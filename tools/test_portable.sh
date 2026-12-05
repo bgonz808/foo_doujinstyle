@@ -125,6 +125,10 @@ timed search_layout_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I n
 timed search_layout_run build-linux/test_search_layout
 timed stats_view_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_stats_view.cpp -o build-linux/test_stats_view
 timed stats_view_run build-linux/test_stats_view
+timed sparse_histogram_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_sparse_histogram.cpp -o build-linux/test_sparse_histogram
+timed sparse_histogram_run build-linux/test_sparse_histogram
+timed user_paths_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_user_paths.cpp -o build-linux/test_user_paths
+timed user_paths_run build-linux/test_user_paths
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
