@@ -24,6 +24,9 @@ enum class Host : std::uint8_t { mediafire, mega, direct };
 enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
 enum class Kind : std::uint8_t { file_start, cue_track, seek };
+// How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
+// user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
+enum class Outcome : std::uint8_t { completed, cancelled, failed };
 
 struct Start {
     std::uint64_t us;
@@ -32,12 +35,14 @@ struct Start {
     Storage storage;
     Format format;
     Kind kind;
+    Outcome outcome = Outcome::completed;
 };
 
 // A start's time and prior alone (what the zoomable chart draws).
 struct Timed {
     std::uint64_t us;
     Prior prior;
+    Outcome outcome = Outcome::completed;
 };
 
 struct Slice {
@@ -73,17 +78,19 @@ public:
         while (starts_.size() > cap_) starts_.pop_front();
     }
 
-    // One histogram per prior (index = Prior) over the starts matching `slice`.
+    // One histogram per prior (index = Prior) over the completed starts matching `slice`.
     std::array<Histogram, priors> histograms(const Slice& slice) const {
         std::array<Histogram, priors> by_prior;
-        each(slice, [&](const Start& start) { by_prior[static_cast<std::size_t>(start.prior)].add(start.us); });
+        each(slice, [&](const Start& start) {
+            if (start.outcome == Outcome::completed) by_prior[static_cast<std::size_t>(start.prior)].add(start.us);
+        });
         return by_prior;
     }
 
-    // Each matching start's exact time and prior, in recording order (the zoomable chart).
+    // Each matching start's exact time, prior and outcome, in recording order (the zoomable chart).
     std::vector<Timed> samples(const Slice& slice) const {
         std::vector<Timed> found;
-        each(slice, [&](const Start& start) { found.push_back({start.us, start.prior}); });
+        each(slice, [&](const Start& start) { found.push_back({start.us, start.prior, start.outcome}); });
         return found;
     }
 

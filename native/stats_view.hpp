@@ -100,11 +100,34 @@ inline double quantile(std::span<const std::uint64_t> sorted, double q) {
            (at - static_cast<double>(below)) * (static_cast<double>(sorted[above]) - static_cast<double>(sorted[below]));
 }
 
+// Kaplan-Meier quantile (owner decision 2026-12-04): completed starts are events, cancelled starts
+// right-censored (time to first audio was at least that). Each start at or past an event time is at
+// risk then. The smallest event time where the estimated share done reaches `q`; none when too
+// much was cancelled to tell. Both inputs sorted.
+inline std::optional<double> km_quantile(std::span<const std::uint64_t> events, std::span<const std::uint64_t> censored,
+                                         double q) {
+    double surviving = 1.0;
+    for (std::size_t at = 0; at < events.size();) {
+        const auto time = events[at];
+        std::size_t done = 0;
+        while (at + done < events.size() && events[at + done] == time) ++done;
+        const auto later_censored = static_cast<std::size_t>(
+            censored.end() - std::lower_bound(censored.begin(), censored.end(), time));
+        const auto at_risk = (events.size() - at) + later_censored;
+        surviving *= 1.0 - static_cast<double>(done) / static_cast<double>(at_risk);
+        if (1.0 - surviving >= q - 1e-12) return static_cast<double>(time);
+        at += done;
+    }
+    return std::nullopt;
+}
+
 struct ViewBar {
     double low_us = 0, high_us = 0;
     int left = 0, right = 0;
     std::array<std::uint64_t, stats::priors> counts{};
     std::array<int, stats::priors> heights{};
+    std::array<std::uint64_t, stats::priors> censored{};  // cancelled at this time (when drawn so)
+    int censored_height = 0;                              // hollow, on top of the stack
 };
 
 struct ViewPlot {
@@ -114,10 +137,13 @@ struct ViewPlot {
     std::uint64_t peak = 0, before = 0, after = 0;
     std::optional<int> median_x, p95_x;
     std::array<std::optional<Whisker>, stats::priors + 1> boxes{};  // per prior, then all shown
+    std::array<std::uint64_t, stats::priors> cancelled{}, failed{};  // their own bins, per prior
+    std::optional<double> km_median;  // when anything was cancelled
 };
 
 inline ViewPlot lay_out(std::span<const Sample> samples, const View& view, int left, int right, int top, int bottom,
-                        const std::function<int(std::string_view)>& measure, int label_gap) {
+                        const std::function<int(std::string_view)>& measure, int label_gap,
+                        bool cancelled_at_time = false) {
     ViewPlot plot;
     plot.per_decade = per_decade(view, right - left);
     const auto r = static_cast<double>(plot.per_decade);
@@ -136,34 +162,56 @@ inline ViewPlot lay_out(std::span<const Sample> samples, const View& view, int l
         bar.right = std::max(bar.left + 1, edge - (edge - bar.left >= 5 ? 2 : 0));
         plot.bars.push_back(bar);
     }
-    // Per prior, the sorted times of the whole slice (for exact quantiles), and the bars' counts.
+    // Per prior, the sorted times of the completed starts (exact quantiles), and the bars' counts.
+    // Cancelled and failed starts are counted for their own bins; cancellations can also be drawn
+    // at their cancel time; neither enters the bars' counts or the plain quantiles.
     std::array<std::vector<std::uint64_t>, stats::priors + 1> sorted;
-    for (const auto& sample : samples) {
-        const auto prior = static_cast<std::size_t>(sample.prior);
-        sorted[prior].push_back(sample.us);
-        sorted[stats::priors].push_back(sample.us);
-        const auto us = static_cast<double>(sample.us);
-        if (us < view.low) { ++plot.before; continue; }
-        if (us >= view.high) { ++plot.after; continue; }
+    std::vector<std::uint64_t> cancelled_times;
+    const auto bin = [&](double us) -> std::optional<std::size_t> {
         auto k = static_cast<long long>(std::floor(detail::lg(us) * r));
         while (k > first && us < detail::p10(static_cast<double>(k) / r)) --k;
         while (k + 1 < last && us >= detail::p10(static_cast<double>(k + 1) / r)) ++k;
-        if (k >= first && k < last) ++plot.bars[static_cast<std::size_t>(k - first)].counts[prior];
+        if (k < first || k >= last) return std::nullopt;
+        return static_cast<std::size_t>(k - first);
+    };
+    for (const auto& sample : samples) {
+        const auto prior = static_cast<std::size_t>(sample.prior);
+        const auto us = static_cast<double>(sample.us);
+        const bool inside = us >= view.low && us < view.high;
+        if (sample.outcome == stats::Outcome::failed) { ++plot.failed[prior]; continue; }
+        if (sample.outcome == stats::Outcome::cancelled) {
+            ++plot.cancelled[prior];
+            cancelled_times.push_back(sample.us);
+            if (cancelled_at_time && inside)
+                if (const auto at = bin(us)) ++plot.bars[*at].censored[prior];
+            continue;
+        }
+        sorted[prior].push_back(sample.us);
+        sorted[stats::priors].push_back(sample.us);
+        if (us < view.low) { ++plot.before; continue; }
+        if (us >= view.high) { ++plot.after; continue; }
+        if (const auto at = bin(us)) ++plot.bars[*at].counts[prior];
     }
-    for (const auto& bar : plot.bars) {
+    const auto total_of = [](const ViewBar& bar) {
         std::uint64_t total = 0;
-        for (const auto count : bar.counts) total += count;
-        plot.peak = std::max(plot.peak, total);
-    }
+        for (std::size_t prior = 0; prior < stats::priors; ++prior) total += bar.counts[prior] + bar.censored[prior];
+        return total;
+    };
+    for (const auto& bar : plot.bars) plot.peak = std::max(plot.peak, total_of(bar));
     const int height = std::max(bottom - top, 0);
     for (auto& bar : plot.bars) {
-        std::uint64_t total = 0;
-        for (const auto count : bar.counts) total += count;
+        const auto total = total_of(bar);
         if (!total) continue;
         const auto tall = std::max(1, static_cast<int>(std::lround(static_cast<double>(total) * height /
                                                                    static_cast<double>(plot.peak))));
-        const auto parts = split_bar(tall, bar.counts);
+        std::array<std::uint64_t, stats::priors + 1> parts_of{};
+        for (std::size_t prior = 0; prior < stats::priors; ++prior) {
+            parts_of[prior] = bar.counts[prior];
+            parts_of[stats::priors] += bar.censored[prior];
+        }
+        const auto parts = split_bar(tall, parts_of);
         for (std::size_t prior = 0; prior < stats::priors; ++prior) bar.heights[prior] = parts[prior];
+        bar.censored_height = parts[stats::priors];
     }
     // Grid: 1-2-5 of every decade in view, or every digit when the view spans under ~1.2 decades.
     const bool every_digit = high_log - low_log < 1.2;
@@ -190,6 +238,10 @@ inline ViewPlot lay_out(std::span<const Sample> samples, const View& view, int l
     if (const auto& all = sorted[stats::priors]; !all.empty()) {
         plot.median_x = pixel(quantile(all, 0.5));
         plot.p95_x = pixel(quantile(all, 0.95));
+    }
+    if (!cancelled_times.empty()) {
+        std::sort(cancelled_times.begin(), cancelled_times.end());
+        plot.km_median = km_quantile(sorted[stats::priors], cancelled_times, 0.5);
     }
     return plot;
 }
