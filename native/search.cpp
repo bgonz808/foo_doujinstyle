@@ -120,6 +120,9 @@ struct ReleaseRow {
     std::wstring rank;
     std::vector<std::wstring> tracks{};
     std::shared_ptr<std::remove_pointer_t<HBITMAP>> cover{};
+    // The list view's copy of the cover, scaled once to the row (redone on zoom or a new cover).
+    mutable std::shared_ptr<std::remove_pointer_t<HBITMAP>> list_cover{};
+    mutable LONG list_cover_size = 0;
     int tile_image = I_IMAGENONE;
     std::vector<std::wstring> tag_values{};
     bool changed = true;
@@ -2606,6 +2609,38 @@ private:
         }
     }
 
+    // `source` (`from` pixels square) scaled to `to` pixels with HALFTONE, as a DIB section.
+    static Bitmap scaled_cover(HBITMAP source, int from, LONG to) {
+        if (to <= 0) return {};
+        const auto screen = GetDC(nullptr);
+        if (!screen) return {};
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof info.bmiHeader;
+        info.bmiHeader.biWidth = to;
+        info.bmiHeader.biHeight = -to;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        Bitmap result;
+        if (const auto target = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0)) {
+            result.reset(target, [](HBITMAP value) { DeleteObject(value); });
+            const auto from_dc = CreateCompatibleDC(screen), to_dc = CreateCompatibleDC(screen);
+            if (from_dc && to_dc) {
+                const auto old_from = SelectObject(from_dc, source), old_to = SelectObject(to_dc, target);
+                SetStretchBltMode(to_dc, HALFTONE);
+                SetBrushOrgEx(to_dc, 0, 0, nullptr);
+                StretchBlt(to_dc, 0, 0, to, to, from_dc, 0, 0, from, from, SRCCOPY);
+                SelectObject(from_dc, old_from);
+                SelectObject(to_dc, old_to);
+            }
+            if (from_dc) DeleteDC(from_dc);
+            if (to_dc) DeleteDC(to_dc);
+        }
+        ReleaseDC(nullptr, screen);
+        return result;
+    }
+
     void update_row_height() {
         cover_size_ = MulDiv(row_text_height_ * 3, zoom_percent(list_zoom), 100);
         const LONG text = row_text_height_ * 2;
@@ -2657,6 +2692,26 @@ private:
         setting = view_ == album_art_view && next == 100 ? 101 : next;
         if (view_ == list_view) update_row_height();
         else rebuild_tiles();
+    }
+
+    // Album Art: a wheel notch moves tiles by Windows' lines-per-notch setting, three lines being
+    // one row of tiles (owner report 2026-12-05: the list control's own step lagged behind the
+    // wheel); "one screen at a time" pages. High-resolution wheels add up their partial notches.
+    bool scroll_tiles(HWND grid, int delta) {
+        UINT lines = 3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        RECT client{};
+        const auto spacing = ListView_GetItemSpacing(grid, FALSE);
+        const int row = HIWORD(spacing);
+        if (!row || !GetClientRect(grid, &client)) return false;
+        tile_wheel_ += delta;
+        const int pixels_per_notch = lines == WHEEL_PAGESCROLL ? std::max<int>(row, client.bottom - row)
+                                                               : MulDiv(row, static_cast<int>(lines), 3);
+        const int pixels = MulDiv(tile_wheel_, pixels_per_notch, WHEEL_DELTA);
+        if (!pixels) return true;
+        tile_wheel_ -= MulDiv(pixels, WHEEL_DELTA, pixels_per_notch);
+        ListView_Scroll(grid, 0, -pixels);
+        return true;
     }
 
     bool consume_zoom(UINT message, WPARAM wp, LPARAM lp) {
@@ -2760,10 +2815,15 @@ private:
             RECT tile{title_left, row_middle - cover_size_ / 2,
                       title_left + cover_size_, row_middle - cover_size_ / 2 + cover_size_};
             if (row.cover) {
-                if (auto memory = CreateCompatibleDC(dc)) {
-                    const auto old = SelectObject(memory, row.cover.get());
-                    SetStretchBltMode(dc, HALFTONE);
-                    StretchBlt(dc, tile.left, tile.top, cover_size_, cover_size_, memory, 0, 0, cover_pixels_, cover_pixels_, SRCCOPY);
+                // Scaled once (owner report 2026-12-05: scrolling lagged; every repaint rescaled every
+                // visible cover with HALFTONE); a repaint then only copies.
+                if (!row.list_cover || row.list_cover_size != cover_size_) {
+                    row.list_cover = scaled_cover(row.cover.get(), cover_pixels_, cover_size_);
+                    row.list_cover_size = cover_size_;
+                }
+                if (auto memory = row.list_cover ? CreateCompatibleDC(dc) : nullptr) {
+                    const auto old = SelectObject(memory, row.list_cover.get());
+                    BitBlt(dc, tile.left, tile.top, cover_size_, cover_size_, memory, 0, 0, SRCCOPY);
                     SelectObject(memory, old);
                     DeleteDC(memory);
                 }
@@ -2911,6 +2971,7 @@ private:
         auto row = find_row(wide(id));
         if (row == rows_.end() || row->cover || art_folder_.empty()) return;
         row->cover = decode_bitmap(art_folder_ / (row->id + L".jpg"), cover_pixels_);
+        row->list_cover.reset();
         if (!row->cover) return;
         row->changed = true;
         projection_dirty_ = true;
@@ -3120,6 +3181,19 @@ private:
     void project_results(std::optional<ResultPosition> restore = std::nullopt) {
         auto projection = doujin::project_results(rows_, result_filter_, search_running_, compare_text);
         const bool pending_changed = pending_results_ != projection.pending;
+        // Only new rows at the end (results arriving, owner report 2026-12-05: scrolling fought the
+        // rebuilds): append them, keep the views where they are, then update changed rows below.
+        const bool appended = !restore && projection.indices.size() > visible_.size() &&
+            std::equal(visible_.begin(), visible_.end(), projection.indices.begin());
+        if (appended) {
+            const auto first = visible_.size();
+            visible_ = std::move(projection.indices);
+            for (auto index = first; index < visible_.size(); ++index) {
+                insert_result(static_cast<int>(index));
+                visible_row(index).changed = false;
+            }
+            projection.indices = visible_;
+        }
         if (restore || projection.indices != visible_) {
             const auto position = restore ? std::move(*restore) : result_position();
             const auto list = GetDlgItem(window_, id_results), grid = GetDlgItem(window_, id_grid);
@@ -3313,6 +3387,7 @@ private:
                 return 0;
             }
             if (GetDlgCtrlID(list) == id_grid) {
+                if (msg == WM_MOUSEWHEEL && self->scroll_tiles(list, GET_WHEEL_DELTA_WPARAM(wp))) return 0;
                 if (msg == WM_NCDESTROY) RemoveWindowSubclass(list, result_input, subclass);
                 return DefSubclassProc(list, msg, wp, lp);
             }
@@ -4220,7 +4295,7 @@ private:
     bool idle_running_ = false, search_running_ = false;
     bool index_visible_ = false, index_refresh_pending_ = false;
     bool drag_armed_ = false, dragging_ = false;
-    int view_ = list_view, cover_pixels_ = 144, tile_pixels_ = 108, dpi_ = 96, wheel_delta_ = 0;
+    int view_ = list_view, cover_pixels_ = 144, tile_pixels_ = 108, dpi_ = 96, wheel_delta_ = 0, tile_wheel_ = 0;
     double pinch_distance_ = 0;
     SearchSource source_ = SearchSource::query;
     std::optional<SearchLocation> location_;
