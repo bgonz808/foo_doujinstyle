@@ -225,4 +225,31 @@ int main() {
         assert(bulk_gate.try_begin(converting));
         bulk_gate.end(converting);
     }
+
+    // Parallel lanes: several requests per archive at once, one lane always kept for a start or seek.
+    {
+        Clock::time_point t{};
+        FetchGate lanes([&] { return t; }, 3);
+        const auto playing = lanes.enqueue(ReadClass::streaming);
+        const auto converting = lanes.enqueue(ReadClass::bulk);
+        const auto tags = lanes.enqueue(ReadClass::metadata);
+        assert(lanes.try_begin(playing));
+        assert(lanes.try_begin(tags));             // alongside, in class order
+        assert(!lanes.try_begin(converting));      // the last lane stays free for a start or seek
+        const auto seek = lanes.enqueue(ReadClass::interactive);
+        assert(lanes.try_begin(seek));             // at once, in the kept lane
+        const auto more = lanes.enqueue(ReadClass::interactive);
+        assert(!lanes.try_begin(more));            // every lane busy
+        lanes.end(playing);
+        assert(lanes.try_begin(more));             // a freed lane goes to the start first
+        lanes.end(tags);
+        assert(!lanes.try_begin(converting));      // two in flight: the last lane stays kept
+        lanes.end(seek);
+        assert(!lanes.try_begin(converting));      // a start just ended: bulk waits out the quiet
+        t += doujin::startup_quiet;
+        assert(lanes.try_begin(converting));
+        lanes.end(more);
+        lanes.end(converting);
+        static_assert(doujin::archive_lanes == 3);
+    }
 }
