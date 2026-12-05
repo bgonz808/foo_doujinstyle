@@ -27,9 +27,11 @@ struct View {
 struct Axis {
     double low, high, low_log, high_log;
     bool bytes;
+    const char* suffix = "";  // appended to byte labels ("/s" for rates)
 };
 inline constexpr Axis time_axis{100, 1e9, 2, 9, false};  // 100 us - 1000 s
 inline constexpr Axis bytes_axis{1024, 4294967296.0, 3.0102999566398120, 9.6329598612473980, true};  // 1 KiB - 4 GiB
+inline constexpr Axis rate_axis{1024, 4294967296.0, 3.0102999566398120, 9.6329598612473980, true, "/s"};
 
 // A byte count in IEC units: 512 B, 1 KiB, 64 KiB, 1 MiB, 4 GiB (whole at powers of two).
 inline std::string iec_label(double bytes) {
@@ -233,7 +235,7 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
             const auto value = std::ldexp(1.0, exponent);
             if (value > view.high * (1 + 1e-9)) break;
             const auto x = pixel(value);
-            plot.grid.push_back({x, iec_label(value), std::nullopt});
+            plot.grid.push_back({x, iec_label(value) + axis.suffix, std::nullopt});
             labels.push_back({x, measure(plot.grid.back().label)});
         }
     }

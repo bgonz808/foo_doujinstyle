@@ -33,7 +33,9 @@ enum class Host : std::uint8_t { mediafire, mega, direct };
 enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
-enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint };
+enum class Kind : std::uint8_t {
+    file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window
+};
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
@@ -58,13 +60,30 @@ inline constexpr std::array<const char*, priors> cursor_category_names{"Sequenti
 inline constexpr std::array<const char*, priors> paint_category_names{"Results list", "Album art", "Statistics chart",
                                                                       "Search updates", "", "", "", ""};
 
-// Cursor samples are bytes (the window asked for); every other kind is microseconds.
-inline bool measures_bytes(Kind kind) { return kind == Kind::cursor; }
+inline constexpr std::array<const char*, priors> first_byte_category_names{"New connection", "Reused connection",
+                                                                           "", "", "", "", "", ""};
+inline constexpr std::array<const char*, priors> throughput_category_names{"New connection (cold)",
+                                                                           "Reused connection (warm)",
+                                                                           "", "", "", "", "", ""};
+// Why a read window has its size.
+inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
+                                                                       "Maximum", "Reader's own", "", "", ""};
+
+// Cursor and Window samples are bytes; Throughput is bytes per second; every other kind is microseconds.
+inline bool measures_bytes(Kind kind) { return kind == Kind::cursor || kind == Kind::window; }
+inline bool measures_rate(Kind kind) { return kind == Kind::throughput; }
 
 inline bool from_playback(Kind kind) { return kind != Kind::paint; }
 
 // How many of the categories a kind uses (the legend shows these).
-inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : 4; }
+inline std::size_t category_count(Kind kind) {
+    switch (kind) {
+    case Kind::stage: return 8;
+    case Kind::window: return 5;
+    case Kind::first_byte: case Kind::throughput: return 2;
+    default: return 4;
+    }
+}
 
 inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::chunk || kind == Kind::headroom) return chunk_category_names;
@@ -72,13 +91,17 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::stage) return stage_names;
     if (kind == Kind::cursor) return cursor_category_names;
     if (kind == Kind::paint) return paint_category_names;
+    if (kind == Kind::first_byte) return first_byte_category_names;
+    if (kind == Kind::throughput) return throughput_category_names;
+    if (kind == Kind::window) return window_category_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 9> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
-                                                       "Stage", "Headroom", "Cursor", "Paint"};
+inline constexpr std::array<const char*, 12> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+                                                        "Stage", "Headroom", "Cursor", "Paint", "First byte",
+                                                        "Throughput", "Window"};
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
