@@ -25,6 +25,7 @@
 #include "art_sources.hpp"
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
+#include "connection_reuse.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "zip_member_cache.hpp"
@@ -318,8 +319,28 @@ struct HttpResponse {
     const char* protocol = "HTTP version unavailable";
     bool trace = false;
     bool new_connection = false;  // the first request on its connection (statistics, #160)
+    std::string reuse_key;        // the host whose connection reuse is learned (connection_reuse.hpp)
+    std::string phases;           // WinHTTP's request times when the headers were slow (console)
     std::optional<doujin::ContentRange> mega_range;
 };
+
+#ifdef WINHTTP_OPTION_REQUEST_TIMES
+std::string request_phases(const WINHTTP_REQUEST_TIMES& times) {
+    const auto span = [&](int from, int to) -> std::string {
+        const auto begin = times.rgullTimes[from], end = times.rgullTimes[to];
+        if (!begin || !end || end < begin) return "-";
+        const auto ms = static_cast<double>(end - begin) / 10'000.0;
+        char text[32];
+        std::snprintf(text, sizeof text, ms < 1000 ? "%.0f ms" : "%.1f s", ms < 1000 ? ms : ms / 1000);
+        return text;
+    };
+    return "pool " + span(WinHttpConnectionAcquireStart, WinHttpConnectionAcquireEnd) +
+           ", connect " + span(WinHttpConnectionEstablishmentStart, WinHttpConnectionEstablishmentEnd) +
+           ", TLS " + span(WinHttpTlsHandshakeClientLeg1Start, WinHttpTlsHandshakeClientLeg3End) +
+           ", send " + span(WinHttpSendRequestStart, WinHttpSendRequestEnd) +
+           ", waiting for headers " + span(WinHttpSendRequestEnd, WinHttpReceiveResponseHeadersEnd);
+}
+#endif
 
 struct HttpCapabilities {
     const char* label;
@@ -693,6 +714,9 @@ private:
         }
 #endif
         DWORD disabled_features = WINHTTP_DISABLE_REDIRECTS;
+        // A host whose reused connections stall gets a new connection per request (#160).
+        if (!response.reuse_key.empty() && !doujin::connection_reuse::registry().reuse(response.reuse_key))
+            disabled_features |= WINHTTP_DISABLE_KEEP_ALIVE;
         if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled_features, sizeof disabled_features)) {
             const auto error=GetLastError();if(response.live) response.live->failed("redirect_configuration",error);
             range_error("redirect configuration",error);
@@ -744,6 +768,16 @@ private:
             DWORD stats_size = sizeof stats;
             if (WinHttpQueryOption(request, WINHTTP_OPTION_REQUEST_STATS, &stats, &stats_size))
                 response.new_connection = (stats.ullFlags & WINHTTP_REQUEST_STAT_FLAG_FIRST_REQUEST) != 0;
+        }
+#endif
+#ifdef WINHTTP_OPTION_REQUEST_TIMES
+        // Where a slow request's time went: pool, connection, TLS, sending, waiting for headers.
+        if (response.headers_at - response.started >= std::chrono::seconds(2)) {
+            WINHTTP_REQUEST_TIMES times{};
+            times.cTimes = WinHttpRequestTimeLast;
+            DWORD times_size = sizeof times;
+            if (WinHttpQueryOption(request, WINHTTP_OPTION_REQUEST_TIMES, &times, &times_size))
+                response.phases = request_phases(times);
         }
 #endif
         if(response.live) {response.live->headers(request,response.status);response.live->failure_stage="body_or_validation";}
@@ -1091,9 +1125,28 @@ private:
                 g_read_effort = std::max(g_read_effort, retried ? 4 : fresh ? 3 : 2);
                 owner.record(doujin::stats::Kind::request, retried ? 3 : fresh ? 1 : 0, asked,
                              std::uncaught_exceptions() > exceptions, bytes);
+                if (!response || response->headers_at == PlaybackClock::time_point{}) return;
+                try {
+                    const auto wait = std::chrono::duration<double>(response->headers_at - response->started).count();
+                    const auto key = response->reuse_key;
+                    if (doujin::connection_reuse::registry().record(key, fresh, wait)) {
+                        const auto health = doujin::connection_reuse::registry().health(key);
+                        char text[160];
+                        std::snprintf(text, sizeof text, "requests on a reused connection stall (%.1f s, against %.2f s "
+                                      "on a new one); a new connection per request this session",
+                                      health.stalled_seconds(), health.new_median());
+                        console::print(("DoujinStyle: " + key + ": " + text).c_str());
+                    }
+                    if (!response->phases.empty())
+                        console::print(("DoujinStyle: slow " + key + " archive request, headers after " +
+                                        elapsed_text(response->started, response->headers_at) + " (" +
+                                        (fresh ? "new" : "reused") + " connection, " + response->protocol +
+                                        "): " + response->phases).c_str());
+                } catch (...) {}
             }
         } sample{*this};
         HttpResponse response;
+        response.reuse_key = reuse_key();
         sample.response = &response;
         transport_.begin(header, validator, responses_.load() < 4, abort, response);
         const auto request = response.request.value;
@@ -1206,6 +1259,12 @@ private:
             report("ZIP transfer progress");
         }
         return {range, std::move(bytes)};
+    }
+
+    std::string reuse_key() const {
+        if (stats_host_ != doujin::stats::Host::direct)
+            return doujin::stats::host_names[static_cast<std::size_t>(stats_host_)];
+        return lower_ascii(hostname(std::string_view(archive_key_).substr(0, archive_key_.find('\n'))));
     }
 
     using Clock = std::chrono::steady_clock;
