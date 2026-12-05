@@ -1722,17 +1722,10 @@ int native_heal_seek_map(const std::vector<std::string>& args) {
         in.read(map.data(), static_cast<std::streamsize>(map.size()));
         map.resize(static_cast<std::size_t>(in.gcount()));
         if (map.empty() || map.size() > doujin::measured::max_map_bytes) throw std::runtime_error("map");
-        static constexpr char digits[] = "0123456789abcdef";
-        std::string hex;
-        hex.reserve(map.size() * 2);
-        for (const auto byte : map) {
-            hex.push_back(digits[static_cast<unsigned char>(byte) >> 4]);
-            hex.push_back(digits[static_cast<unsigned char>(byte) & 15]);
-        }
         const auto result = Publisher{}.run({{"operation", "heal_seek_map"}, {"db", cache},
             {"output", values.find("--output")->second}, {"id", number("--release")}, {"crc32", number("--crc")},
             {"size", number("--size")}, {"url", values.find("--url")->second},
-            {"member", values.find("--member")->second}, {"map", std::move(hex)}});
+            {"member", values.find("--member")->second}, {"map", doujin::encode_hex(map)}});
         for (const auto& entry : result.at("references"))
             std::printf("\x19%s\t%s\n", entry.at(0).dump().c_str(), entry.at(1).get_ref<const std::string&>().c_str());
         return std::fflush(stdout) == 0 ? 0 : 2;

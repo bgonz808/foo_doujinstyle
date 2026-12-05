@@ -57,6 +57,8 @@
 #include <vector>
 
 void doujin_lookup_on_playback(std::string id);
+void doujin_heal_seek_map(std::string release, std::wstring map, std::string url, std::string member,
+                          std::uint32_t crc, std::uint64_t size, std::size_t points);
 
 // Keep the update-facing version numeric until foobar2000's comparison
 // behavior for SemVer prereleases is qualified. Full build identity is embedded
@@ -1600,14 +1602,19 @@ void save_seek_map(const std::filesystem::path& file, const doujin::flac::Metada
     }
 }
 
+// Called with an image's saved map and its point count whenever playback has points the catalog
+// may not (the playback heal signal); empty when the open is not playback.
+using SeekMapSaved = std::function<void(const std::filesystem::path&, std::size_t)>;
+
 // Seek points learned while a CUE track plays, from the frames in bytes playback reads anyway
 // (no extra requests), merged into the image's saved map when the track closes. The frame
 // holding the track's end is where the next track starts, so starting it needs no search.
 class SeekLearning {
 public:
     SeekLearning(const doujin::flac::Metadata& meta, std::filesystem::path file, std::size_t capacity,
-                 std::uint64_t spacing, std::vector<std::uint64_t> targets) :
-        meta_(meta), file_(std::move(file)), capacity_(capacity), learner_(meta, spacing, std::move(targets)) {}
+                 std::uint64_t spacing, std::vector<std::uint64_t> targets, SeekMapSaved saved = {}) :
+        meta_(meta), file_(std::move(file)), capacity_(capacity), learner_(meta, spacing, std::move(targets)),
+        saved_(std::move(saved)) {}
     ~SeekLearning() {
         try {
             save();
@@ -1632,6 +1639,7 @@ private:
         save_seek_map(file_, meta_, merged);
         console::print(("DoujinStyle: CUE seek points learned during playback | " + std::to_string(merged.size()) +
                         " saved for this image").c_str());
+        if (saved_) saved_(file_, merged.size());
     }
 
     doujin::flac::Metadata meta_;
@@ -1639,6 +1647,7 @@ private:
     std::size_t capacity_;
     std::mutex mutex_;
     doujin::flac::PassiveLearner learner_;
+    SeekMapSaved saved_;
 };
 
 // CUE tracks in SEEKTABLE-less FLAC images: track-start frame positions are found once (bounded by
@@ -1650,7 +1659,8 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                                       const std::string& identity, const doujin::TrackFrames& frames,
                                       abort_callback& abort, doujin::ReadClass klass,
                                       std::shared_ptr<SeekLearning>* learning,
-                                      std::optional<std::uint32_t>* track_kbps = nullptr) {
+                                      std::optional<std::uint32_t>* track_kbps = nullptr,
+                                      const SeekMapSaved& saved = {}) {
     try {
         const auto end = entry.offset + entry.size;
         std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
@@ -1670,7 +1680,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
             const auto spacing = std::max<std::uint64_t>(1024 * 1024, entry.size * 2 / capacity);
             std::vector<std::uint64_t> targets;
             if (frames.end) targets.push_back(*frames.end * meta->sample_rate / 75);
-            *learning = std::make_shared<SeekLearning>(*meta, file, capacity, spacing, std::move(targets));
+            *learning = std::make_shared<SeekLearning>(*meta, file, capacity, spacing, std::move(targets), saved);
         }
         bool learned = false;
         const auto before = resource.range_count();
@@ -1697,6 +1707,9 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                                                            frames.start * meta->sample_rate / 75, end_sample);
         }
         if (known.empty()) return {};
+        // Playback heal signal: the catalog may not have this image's points yet (new, or learned
+        // before playback healed the catalog); the queue skips a count it already healed.
+        if (saved) saved(file, known.size());
         auto overlay = doujin::flac::seektable_overlay(*meta->padding, known);
         if (!overlay) return {};
         if (frames.start)
@@ -2653,11 +2666,22 @@ public:
                         playback_deflate_ = fb2k::service_new<DeflateCursor>(playback_member_);
                         source = playback_deflate_;
                     } else if (entry->method == 0 && descriptor_.track_frames) {
+                        // Playback heals the reference library: the image's map goes to the catalog,
+                        // keyed by this reference's URL and MEMBER and this member's identity.
+                        SeekMapSaved heal;
+                        if (playback_ && !descriptor_.release_id.empty())
+                            heal = [release = descriptor_.release_id, url = descriptor_.url,
+                                    member = descriptor_.member, crc = entry->crc,
+                                    size = entry->size](const std::filesystem::path& map, std::size_t points) {
+                                fb2k::inMainThread([=] {
+                                    doujin_heal_seek_map(release, map.wstring(), url, member, crc, size, points);
+                                });
+                            };
                         auto overlay = cue_seek_overlay(*resource, *entry, descriptor_.url + "\n" +
                             std::to_string(entry->offset) + ":" + std::to_string(entry->size) + ":" +
                             std::to_string(entry->crc), *descriptor_.track_frames, abort,
                             doujin::read_class(reader_role(), 0), playback_ ? &seek_learning_ : nullptr,
-                            &track_kbps_);
+                            &track_kbps_, heal);
                         RangeCursor::Observer observer;
                         if (seek_learning_)
                             observer = [learning = seek_learning_](std::uint64_t at, std::span<const std::uint8_t> bytes) {
