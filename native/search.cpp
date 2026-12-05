@@ -8,6 +8,7 @@
 #include "prefs_layout.hpp"
 #include "search_layout.hpp"
 #include "start_timeline.hpp"
+#include "cover_fit.hpp"
 #include "stats_view.hpp"
 #include "trace_time.hpp"
 #include "user_paths.hpp"
@@ -376,7 +377,11 @@ HostColors host_colors(const ui_config_manager::ptr& ui) {
 using Bitmap = std::shared_ptr<std::remove_pointer_t<HBITMAP>>;
 
 // A picture file scaled to size x size, 32-bit BGRA (WIC; `wic` is created on first use).
-Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& path, UINT size) {
+// A cover decoded into a size x size square: kept in shape and centred on `background`, resized
+// with WIC's high-quality cubic filter (Fant where that is unavailable), any real size accepted
+// (cover_fit.hpp; it once refused anything over 1024 px and stretched covers to a square).
+Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& path, UINT size,
+                    COLORREF background = RGB(0, 0, 0)) {
     if (!wic.is_valid() && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                                     __uuidof(IWICImagingFactory), wic.receive_void_ptr())))
         return {};
@@ -388,10 +393,14 @@ Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& pat
     if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
                                               decoder.receive_ptr())) ||
         FAILED(decoder->GetFrame(0, frame.receive_ptr())) || FAILED(frame->GetSize(&width, &height)) ||
-        width == 0 || height == 0 || width > 1024 || height > 1024)
+        !doujin::cover_fit::acceptable(width, height))
         return {};
+    const auto place = doujin::cover_fit::fit(width, height, static_cast<int>(size));
+    if (!place.width || !place.height) return {};
+    const auto w = static_cast<UINT>(place.width), h = static_cast<UINT>(place.height);
     if (FAILED(wic->CreateBitmapScaler(scaler.receive_ptr())) ||
-        FAILED(scaler->Initialize(frame.get_ptr(), size, size, WICBitmapInterpolationModeFant)) ||
+        (FAILED(scaler->Initialize(frame.get_ptr(), w, h, WICBitmapInterpolationModeHighQualityCubic)) &&
+         FAILED(scaler->Initialize(frame.get_ptr(), w, h, WICBitmapInterpolationModeFant))) ||
         FAILED(wic->CreateFormatConverter(pixels.receive_ptr())) ||
         FAILED(pixels->Initialize(scaler.get_ptr(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
                                   nullptr, 0, WICBitmapPaletteTypeCustom)))
@@ -407,7 +416,14 @@ Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& pat
     auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &data, nullptr, 0);
     if (!bitmap) return {};
     std::shared_ptr<std::remove_pointer_t<HBITMAP>> image(bitmap, [](HBITMAP value) { DeleteObject(value); });
-    if (FAILED(pixels->CopyPixels(nullptr, size * 4, size * size * 4, static_cast<BYTE*>(data)))) return {};
+    // The margins (non-square covers) in the background colour, opaque; then the cover at its place.
+    auto* square = static_cast<std::uint32_t*>(data);
+    const std::uint32_t fill = 0xff000000u | (static_cast<std::uint32_t>(GetRValue(background)) << 16) |
+                               (static_cast<std::uint32_t>(GetGValue(background)) << 8) | GetBValue(background);
+    std::fill(square, square + static_cast<std::size_t>(size) * size, fill);
+    auto* at = static_cast<BYTE*>(data) + (static_cast<std::size_t>(place.y) * size + place.x) * 4;
+    const auto stride = size * 4;
+    if (FAILED(pixels->CopyPixels(nullptr, stride, stride * (h - 1) + w * 4, at))) return {};
     return image;
 }
 
@@ -3100,7 +3116,7 @@ private:
             InvalidateRect(list, &rect, FALSE);
     }
 
-    Bitmap decode_bitmap(const fs::path& path, UINT size) { return decode_image(wic_, path, size); }
+    Bitmap decode_bitmap(const fs::path& path, UINT size) { return decode_image(wic_, path, size, surface_color_); }
 
     void apply_site_icon() {
         if (!window_) return;
@@ -3110,11 +3126,8 @@ private:
     void sync_tile(int index, bool insert = false) {
         auto& row = visible_row(index);
         if (row.cover && row.tile_image < 0 && tiles_) {
-            if (const auto scaled = static_cast<HBITMAP>(
-                    CopyImage(row.cover.get(), IMAGE_BITMAP, tile_pixels_, tile_pixels_, LR_CREATEDIBSECTION))) {
-                row.tile_image = ImageList_Add(tiles_, scaled, nullptr);
-                DeleteObject(scaled);
-            }
+            if (const auto scaled = scaled_cover(row.cover.get(), cover_pixels_, tile_pixels_))
+                row.tile_image = ImageList_Add(tiles_, scaled.get(), nullptr);
         }
         auto label = row.rank.empty() ? row.title : row.rank.substr(0, row.rank.find(L' ')) + L" " + row.title;
         if (doujin::match_result(row, result_filter_, search_running_, compare_text) == doujin::FilterMatch::pending)
@@ -3134,6 +3147,7 @@ private:
         auto row = find_row(wide(id));
         if (row == rows_.end() || row->cover || art_folder_.empty()) return;
         row->cover = decode_bitmap(art_folder_ / (row->id + L".jpg"), cover_pixels_);
+        if (!row->cover) row->cover = decode_bitmap(art_folder_ / (row->id + L"-archive.img"), cover_pixels_);
         row->list_cover.reset();
         if (!row->cover) return;
         row->changed = true;

@@ -1680,6 +1680,7 @@ int native_foreground(const std::vector<std::string>& args) {
         };
         const auto write_archive_art = [&](std::int64_t id, const std::string& hex) {
             write_archive_cover(options.artwork, id, hex);
+            serialized_emit("\x1d" + std::to_string(id));  // the tile may use it (no site cover)
         };
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,
