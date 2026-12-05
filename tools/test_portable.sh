@@ -156,6 +156,9 @@ timed catalog_index_plan_run build-linux/test_catalog_index_plan
 # Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
 timed measured_seek_maps_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
 timed measured_seek_maps_run build-linux/test_measured_seek_maps
+# Hand matchers that replaced std::regex, checked against the former regexes (test-only oracles).
+timed hand_matchers_compile "$CXX" -std=c++20 -O1 -g0 -Wall -Wextra -Werror -I native native/test_hand_matchers.cpp -o build-linux/test_hand_matchers
+timed hand_matchers_run build-linux/test_hand_matchers
 timed decoder_budget_compile "$CXX" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I native native/test_mp3_startup.cpp -o build-linux/test_decoder_io_budget
 timed decoder_budget_contract build-linux/test_decoder_io_budget
 for contract in catalog_search_frontend catalog_chart_frontend catalog_legacy_links catalog_explicit_job_frontend; do

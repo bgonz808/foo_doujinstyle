@@ -108,5 +108,13 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
         self.assertEqual({e.text for e in component.iter(NS + "Optimization")}, {"MaxSpeed"})
 
+    def test_shipped_code_has_no_regex(self):
+        # Owner direction 2026-12-04 ("we don't need regex"): MSVC's <regex> is large and the two
+        # patterns were small; hand matchers are checked against them in test_hand_matchers.cpp.
+        shipped = [p for p in ROOT.iterdir() if p.suffix in {".cpp", ".hpp", ".h", ".inc"} and
+                   not p.name.startswith("test_")]
+        self.assertTrue(shipped)
+        self.assertEqual([p.name for p in shipped if "<regex>" in p.read_text(encoding="utf-8", errors="replace")], [])
+
 if __name__ == "__main__":
     unittest.main()
