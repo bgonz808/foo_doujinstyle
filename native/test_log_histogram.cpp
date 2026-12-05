@@ -1,5 +1,4 @@
-// Axis labels for the statistics chart (owner request 2026-12-04): whole microseconds, milliseconds
-// or seconds, in the unit a reader expects.
+// Chart axis time labels: whole microseconds, milliseconds or seconds.
 #include "log_histogram.hpp"
 #include <cassert>
 

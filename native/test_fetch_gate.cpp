@@ -199,10 +199,7 @@ int main() {
         assert(f.decide(5 * mib, 6 * mib, independent) == Decision::allow);
     }
 
-    // Decodes that are not playback (conversions, scans) read in bulk (owner decision 2026-12-05,
-    // option A: a conversion was pegged at 1x behind playback, then cancelled at 0x when playback
-    // stopped): never paced by or cancelled with playback, windowed from the first read, after
-    // playback and metadata in the queue, and clear of a start's quiet window like background.
+    // Bulk: windowed from the first read, after playback and metadata, clear of a start's quiet window.
     {
         using doujin::ReaderRole;
         constexpr std::uint64_t far = 64 * 1024 * 1024;

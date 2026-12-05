@@ -8,9 +8,7 @@ struct ReleaseDocument {
     std::string body, url, policy;
 };
 
-// A fetched page and what fetching it cost (owner decisions 2026-12-05: provenance kept with each
-// cached page): its own referrer policy (for the next page), and what the transport measured -
-// status, wire_bytes, elapsed_us, protocol - when it can; absent keys are unknown.
+// provenance: status, wire_bytes, elapsed_us, protocol when measured; absent keys are unknown.
 struct PageFetch {
     std::string body, policy;
     Json provenance = Json::object();

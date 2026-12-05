@@ -1,19 +1,6 @@
 #pragma once
 
-// A sparse, log-spaced histogram (owner decisions 2026-12-04), in the spirit of DDSketch and the
-// OpenTelemetry exponential / Prometheus native histograms:
-// - bins are powers of ten split `per_decade` ways (80 by default: a bin is 2.9% wide, so any
-//   quantile is within a bin), decades exactly on edges, so 80/40/20/10 per decade nest;
-// - counters exist only as one contiguous run between the lowest and highest bin seen;
-// - exact special bins, never mixed with the others: below the range (zero included), at or above
-//   it, and invalid values (NaN);
-// - what a full counter does is chosen at compile time, and an unused choice costs nothing:
-//   WhenFull::exact goes on in a small exact overflow table, ::saturate stops and says so, ::none
-//   counts plainly (counters of 32 bits or more only, and then the object carries no store at all);
-// - pairs of bins merge to halve the resolution (downscale), never split; an optional budget of
-//   counters downscales until the run fits.
-// km_quantile reads a completed and a censored histogram as a life table (Kaplan-Meier on bins).
-// Portable: no drawing, no platform headers.
+// A sparse log-spaced histogram in the spirit of DDSketch; decades fall exactly on bin edges.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -46,8 +33,7 @@ inline double power_of_ten(int k, int per_decade) {
     return rest ? decade * std::pow(10.0, static_cast<double>(rest) / per_decade) : decade;
 }
 
-// What a full counter needs, by policy: one base class, empty when nothing is needed (so the
-// empty-base optimisation removes it, on MSVC too).
+// Empty when a policy stores nothing, so the empty-base optimisation removes it.
 template <WhenFull> struct FullStore {};
 template <> struct FullStore<WhenFull::exact> {
     std::vector<std::pair<int, std::uint64_t>> extra;  // (bin, count beyond its counter), by bin
@@ -67,7 +53,6 @@ class LogHistogram : private detail::FullStore<when_full> {
 public:
     // 80 per decade over [1, 10^10); values outside go to the exact below/above bins.
     LogHistogram() = default;
-    // Values in [low, high) are binned (0 < low < high); others go to the exact below/above bins.
     // `max_bins` > 0: halve the resolution while the run of counters is longer than that.
     explicit LogHistogram(int per_decade, double low = 1, double high = 1e10, std::size_t max_bins = 0)
         : per_decade_(per_decade), low_(low), high_(high), max_bins_(max_bins) {}
@@ -122,8 +107,7 @@ public:
     std::size_t overflowed_bins() const requires(when_full == WhenFull::exact) { return this->extra.size(); }
     bool saturated() const requires(when_full == WhenFull::saturate) { return this->filled; }
 
-    // The value below which a share `q` (0..1) of the valid values fall: geometric interpolation
-    // inside its bin; the below and above bins report the range's ends.
+    // Geometric interpolation inside a bin; the below and above bins report the range's ends.
     std::optional<double> quantile(double q) const {
         const auto valid = total_ - invalid_;
         if (!valid) return std::nullopt;
@@ -231,10 +215,7 @@ private:
     std::uint64_t total_ = 0, below_ = 0, above_ = 0, invalid_ = 0;
 };
 
-// Kaplan-Meier on bins (a life table): `events` completed, `censored` ended early ("at least this
-// long"; owner decision 2026-12-04). Each bin's censored starts are taken as spread through it, so
-// half of them still count as at risk there (the actuarial rule). Both histograms must share their
-// resolution and range. None while the curve has not yet fallen to 1 - q.
+// Kaplan-Meier on bins; half a bin's censored starts count as at risk (the actuarial rule).
 template <class C1, WhenFull W1, class C2, WhenFull W2>
 std::optional<double> km_quantile(const LogHistogram<C1, W1>& events, const LogHistogram<C2, W2>& censored,
                                   double q) {

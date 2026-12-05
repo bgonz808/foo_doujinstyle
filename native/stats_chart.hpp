@@ -1,7 +1,6 @@
 #pragma once
 
-// Shapes shared by the statistics chart (stats_view.hpp): a grid mark with its placed label, and a
-// box with whiskers. Label placement and bar splitting are in chart_geometry.hpp.
+// Shapes shared by the statistics chart: a grid mark with its placed label, and a box with whiskers.
 #include "chart_geometry.hpp"
 #include <optional>
 #include <string>

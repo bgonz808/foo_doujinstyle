@@ -1,9 +1,6 @@
 #pragma once
 
-// The cover queue (owner, 2026-12-05). The worker once dropped every cover asked for while 64 were
-// waiting, so searches streaming 20 results a page lost covers for good. Now nothing is dropped below
-// an adversarial bound, each cover is asked for once, covers on screen go first, and a failed fetch is
-// tried once more at the back. Not thread-safe: the artwork pool holds its own lock. Portable.
+// Not thread-safe: the artwork pool holds its own lock.
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -14,8 +11,7 @@
 
 namespace doujin::art_queue {
 
-// Site art is taken as it is; this ceiling only stops a broken or hostile response from filling
-// memory (owner, 2026-12-05: "Maybe upper bounds for adversarial things").
+// Bound for hostile responses only.
 inline constexpr std::size_t art_ceiling = 32u * 1024 * 1024;
 
 struct Task {
@@ -25,7 +21,7 @@ struct Task {
 
 class Queue {
 public:
-    static constexpr std::size_t most = 100'000;  // hostile input only; a real search is far below
+    static constexpr std::size_t most = 100'000;  // bound for hostile input only
 
     // False when the cover was asked for already (waiting, in flight, fetched or given up) or at the bound.
     bool push(std::int64_t id, std::string url) {

@@ -1,10 +1,6 @@
 #pragma once
 
-// Connection reuse, learned per host (owner decisions 2026-12-05, #160). MEGA's storage nodes
-// answered requests on a reused connection only after ~20 s, against 0.29 s on a new one; a host
-// whose reused connections stall so gets a new connection per request for the rest of the session.
-// No host is named: the requests' own times decide, so any hoster behaving so is handled alike.
-// Portable; the component records each archive request and asks before sending the next.
+// A host whose reused connections stall gets a new connection per request for the session.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -19,8 +15,7 @@ inline constexpr double stall_ratio = 4.0;          // ... nor are waits close t
 
 class Health {
 public:
-    // One request: whether its connection was new, and its time. True when this request is the one
-    // that turned reuse off (reported once, for the console).
+    // True only for the request that turned reuse off.
     bool record(bool new_connection, double seconds) {
         if (new_connection) {
             recent_[next_++ % recent_.size()] = seconds;
@@ -73,7 +68,6 @@ private:
     std::map<std::string, Health> hosts_;
 };
 
-// The session's registry (component).
 inline Registry& registry() {
     static Registry hosts;
     return hosts;

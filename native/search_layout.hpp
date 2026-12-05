@@ -90,7 +90,7 @@ inline Boxes place(int width, int height, const Options& options) {
     b[art_view] = Box{right - 52, y, right, y + row};
     b[list_view] = before(b[art_view], y, 36, related);
     b[release] = before(b[list_view], y, 58, group);
-    b[add_to_playlist] = before(b[release], y, 30, related);  // owner decision 2026-12-04
+    b[add_to_playlist] = before(b[release], y, 30, related);
     b[play_now] = before(b[add_to_playlist], y, 30, related);
     b[ready_filter] = before(b[play_now], y, 66, group);
     b[results_label] = Box{margin, y + label_inset, std::max(margin, b[ready_filter].left - related), y + label_inset + label_height};
@@ -103,7 +103,6 @@ inline Boxes place(int width, int height, const Options& options) {
     b[log] = Box{margin, bottom - log_height, right, bottom};
     const int header = options.activity_open ? b[log].top - gap - row : bottom - row;
     b[stop] = Box{right - 40, header, right, header + row};
-    // The header is the panel's toggle (a button, a full row) with its activity light in words.
     b[activity_label] = Box{margin, header, std::min(margin + 150, b[stop].left - related), header + row};
     b[results] = Box{margin, y, right, std::max(y, header - gap)};
     b[index_contents] = b[results];

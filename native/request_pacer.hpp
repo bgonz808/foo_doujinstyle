@@ -1,10 +1,6 @@
 #pragma once
 
-// Requests to one destination, spaced out (owner decisions 2026-12-05): a steady pace instead of
-// bursts. reserve() hands each caller the next free slot - at once after a quiet spell, otherwise one
-// interval after the previous slot - across threads; wait() sleeps until it. DoujinStyle's pace is
-// shared by every request the worker sends it: search pages, release pages and download-link
-// requests, from every thread.
+// Requests to one destination at a steady pace, across threads.
 #include <algorithm>
 #include <chrono>
 #include <mutex>
@@ -37,8 +33,6 @@ private:
     Clock::time_point next_{};
 };
 
-// At most this many requests a second to DoujinStyle (owner decision 2026-12-05: "6 per second
-// burst is admissible").
 inline constexpr int site_requests_per_second = 6;
 
 inline Pacer& site_pacer() {
@@ -47,8 +41,7 @@ inline Pacer& site_pacer() {
     return pacer;
 }
 
-// The site's image files (/thumbs/, /covers/) keep their own lane (owner, 2026-12-05: a search page's
-// 20 covers load in a fifth of a second in a browser - "1/5 of a second for 20 is 100 per second").
+// The site's image files (/thumbs/, /covers/) keep their own lane.
 inline constexpr int image_requests_per_second = 100;
 
 inline Pacer& image_pacer() {

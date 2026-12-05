@@ -452,8 +452,6 @@ public:
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const bool all_forms = request.value("all_forms", false);
-            // The release page's own cover is saved beside the site's (<id>-page.img) when the caller
-            // keeps an artwork folder: the page is fetched anyway (owner, 2026-12-05).
             const auto artwork = request.value("artwork", std::string{});
             if (!artwork.empty() && !fs::path(std::u8string(artwork.begin(), artwork.end())).is_absolute())
                 throw std::runtime_error("Invalid native artwork folder");
@@ -501,7 +499,6 @@ public:
                     };
                     if (const auto cover = doujin::page_cover::cover(document.body))
                         save(std::to_string(task.id) + "-page.img", *cover);
-                    // The full cover's own link (.jpg, .png, or the site's default cover: no art).
                     if (const auto link = doujin::page_cover::cover_link(document.body))
                         save(std::to_string(task.id) + "-cover.link", *link);
                 }
@@ -1020,8 +1017,7 @@ private:
         return {{"messages", std::move(log)}, {"references", std::move(references)}, {"requests", std::move(calls)}};
     }
 
-    // A search page fetched as someone browsing would: with its referrer, under the referring
-    // page's policy (owner decisions 2026-12-05). Returns the body and this page's own policy.
+    // Fetched with its referrer, under the referring page's policy; returns this page's own policy.
     doujin::discovery::PageFetch site_page(const Json& request, const std::string& url,
                                                   [[maybe_unused]] const std::string& referrer,
                                                   [[maybe_unused]] const std::string& policy) {
@@ -1436,7 +1432,7 @@ public:
         root_(fs::path(std::u8string(artwork.begin(), artwork.end()))), emit_(std::move(emit)) {
         fs::create_directories(root_);
         try {
-            // Six covers in flight, like a browser loading a search page (owner, 2026-12-05).
+            // Six covers in flight, like a browser.
             for (int n = 0; n < 6; ++n)
                 workers_.emplace_back([this] { consume(); });
         } catch (...) {
@@ -1449,7 +1445,6 @@ public:
     void enqueue(std::int64_t id, std::string url) {
         if (id < 0) throw std::runtime_error("Invalid native artwork identity");
         {
-            // Every cover asked for is kept (art_queue.hpp): the old 64-entry limit dropped covers for good.
             std::lock_guard lock(lock_);
             if (closing_ || !queue_.push(id, std::move(url))) return;
         }
@@ -1600,7 +1595,6 @@ int native_foreground(const std::vector<std::string>& args) {
             else if (name == "--art-cache") options.artwork = value;
             else if (name == "--host-zlib") options.host_zlib = value;
             else if (name == "--pages") {
-                // Every page ("all", owner decisions 2026-12-05) or a cap the window offers.
                 if (value == "all") {
                     options.pages = static_cast<int>(doujin::discovery::search_page_limit);
                     continue;
@@ -1698,7 +1692,7 @@ int native_foreground(const std::vector<std::string>& args) {
         };
         const auto write_archive_art = [&](std::int64_t id, const std::string& hex) {
             write_archive_cover(options.artwork, id, hex);
-            serialized_emit("\x1d" + std::to_string(id));  // the tile may use it (no site cover)
+            serialized_emit("\x1d" + std::to_string(id));
         };
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,

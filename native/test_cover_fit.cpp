@@ -1,7 +1,4 @@
-// Covers fit their tile (owner, 2026-12-05: the artwork looks low quality "because of how we
-// decode"): the decoder stretched every cover to a square and refused anything over 1024 px, so
-// non-square covers were distorted and full-size covers never showed. A cover now keeps its shape,
-// centred in the tile, and only absurd sizes (hostile files) are refused.
+// A cover keeps its shape, centred in its tile; only hostile sizes are refused.
 #include "cover_fit.hpp"
 #include <cassert>
 

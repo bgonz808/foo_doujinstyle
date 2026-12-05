@@ -126,7 +126,7 @@ struct ReleaseRow {
     std::wstring rank;
     std::vector<std::wstring> tracks{};
     std::shared_ptr<std::remove_pointer_t<HBITMAP>> cover{};
-    // The list view's copy of the cover, scaled once to the row (redone on zoom or a new cover).
+    // Scaled once to the row; redone on zoom or a new cover.
     mutable std::shared_ptr<std::remove_pointer_t<HBITMAP>> list_cover{};
     mutable LONG list_cover_size = 0;
     int tile_image = I_IMAGENONE;
@@ -250,16 +250,14 @@ fs::path downloads_folder() {
     return path;
 }
 
-// A file in the profile folder: the base foobar2000's relative paths resolve against (its rule
-// for portable installs: a path is relative only when it lies under that folder).
+// The base foobar2000's relative paths resolve against.
 pfc::string8 profile_base() {
     pfc::string8 base = core_api::get_profile_path();
     base << "\\DoujinStyle.cfg";
     return base;
 }
 
-// A stored location (owner decisions 2026-12-04): empty is the default, which follows the profile;
-// a relative path lies under the profile folder (it moves with a portable install); else absolute.
+// Empty is the default; a relative path lies under the profile folder.
 fs::path configured_path(cfg_string& setting, fs::path (*default_path)()) {
     const auto value = setting.get();
     if (value.is_empty()) return default_path();
@@ -276,9 +274,7 @@ fs::path configured_path(cfg_string& setting, fs::path (*default_path)()) {
     return profile_folder() / stored;
 }
 
-// What a location's setting stores: empty for the default; relative when foobar2000 makes it
-// relative to the profile folder (a plain relative path only, never one that climbs out); else
-// the absolute path.
+// Relative only when the path never climbs out of the profile folder.
 std::string setting_for(const fs::path& location, const fs::path& default_location) {
     if (doujin::paths::stored(location.wstring(), default_location.wstring()).empty()) return {};
     try {
@@ -307,8 +303,6 @@ std::optional<std::wstring> environment(std::wstring_view name) {
     return value;
 }
 
-// A location as the page shows it: %LOCALAPPDATA% / %APPDATA% / %USERPROFILE% in place of the
-// folder each names (owner decision 2026-12-04: shorter, and the user name stays off screen).
 std::wstring shown_path(const fs::path& location) {
     std::vector<doujin::paths::Known> known;
     for (const auto* name : {L"USERPROFILE", L"APPDATA", L"LOCALAPPDATA"})
@@ -316,7 +310,6 @@ std::wstring shown_path(const fs::path& location) {
     return doujin::paths::shorthand(location.wstring(), known);
 }
 
-// A location as typed: %VARS% expanded.
 fs::path typed_path(const std::wstring& text) { return fs::path(doujin::paths::expand(text, environment)); }
 
 struct alignas(DWORD) DialogTemplate {
@@ -381,9 +374,7 @@ HostColors host_colors(const ui_config_manager::ptr& ui) {
 using Bitmap = std::shared_ptr<std::remove_pointer_t<HBITMAP>>;
 
 // A picture file scaled to size x size, 32-bit BGRA (WIC; `wic` is created on first use).
-// A cover decoded into a size x size square: kept in shape and centred on `background`, resized
-// with WIC's high-quality cubic filter (Fant where that is unavailable), any real size accepted
-// (cover_fit.hpp; it once refused anything over 1024 px and stretched covers to a square).
+// Kept in shape and centred on `background`; Fant where high-quality cubic is unavailable.
 Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& path, UINT size,
                     COLORREF background = RGB(0, 0, 0)) {
     if (!wic.is_valid() && FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -652,7 +643,7 @@ private:
             ListView_InsertColumn(list, column, &spec);
         }
         add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, status_id);
-        // The focused start's timeline (owner decisions 2026-12-05): selectable and copyable text.
+        // The focused start's timeline: selectable and copyable text.
         const auto timeline = add(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
                                   ES_AUTOVSCROLL | ES_AUTOHSCROLL, timeline_id, WS_EX_CLIENTEDGE);
         const std::array<int, 2> stops{44, 84};
@@ -831,8 +822,7 @@ private:
     }
 
     HWND window_ = nullptr;
-    // What the list shows about a reference, looked up when it fills: title and album from
-    // foobar2000's metadata for the path (the file name when untitled), the release from the name.
+    // Looked up when the list fills; the file name when untitled.
     struct About {
         std::string title, album, release;
     };
@@ -891,7 +881,7 @@ public:
                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), core_api::get_my_instance(), self);
     }
 
-    // Next chunks and requests live in the read log (#160); starts and seeks in the start log.
+    // Next chunks and requests live in the read log; starts and seeks in the start log.
     bool reads() const {
         return what == What::next_chunk || what == What::requests || what == What::headroom || what == What::cursor;
     }
@@ -1008,9 +998,7 @@ private:
         return doujin::stats::measures_bytes(kind()) ? wide(doujin::charts::iec_label(sample)) : time(sample);
     }
 
-    // The slice's bins, each prior's and all shown, cancellations, failures and the fitted view:
-    // re-read only when the log or a filter changed (owner 2026-12-04: "Only do work when
-    // something changes").
+    // Re-read only when the log or a filter changed.
     void refresh_data() {
         const auto generation = this->generation();
         if (data_generation_ == generation) return;
@@ -1133,7 +1121,7 @@ private:
     // The picked starts in the popup list (owner decision 2026-12-04).
     void open_selected(HWND window) {
         using namespace doujin::stats;
-        if (!from_playback(kind())) return;  // Paint: the window's own drawing, nothing to list
+        if (!from_playback(kind())) return;  // Paint: nothing to list
         Pick wanted;
         wanted.prior = selected_prior_ ? std::optional<Prior>(static_cast<Prior>(*selected_prior_)) : std::nullopt;
         std::wstring title;
@@ -1391,8 +1379,7 @@ private:
         const int text_height = extent(L"0").cy;
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1,
                                                                  HS_DIAGCROSS, HS_HORIZONTAL, HS_VERTICAL, -1};
-        // Legend: every series named with its count and median; entries wrap, never cut off. A series
-        // with no starts is dimmed: muted text and an outlined swatch (its "0" says so in words).
+        // Legend: entries wrap, never cut off; a series with no starts is dimmed.
         int x = 0, legend_top = 0;
         const auto category_names = names();
         for (std::size_t prior = 0; prior < doujin::stats::category_count(kind()); ++prior) {
@@ -1667,8 +1654,7 @@ public:
                         L"DoujinStyle", MB_OK | MB_ICONWARNING);
             return;
         }
-        // A new catalog location is created only when asked (owner decision 2026-12-04: never
-        // silently); an empty file is a new SQLite database, and the worker adds its tables.
+        // An empty file is a new SQLite database; the worker adds its tables.
         std::error_code error;
         if (!doujin::paths::same_path(cache.wstring(), default_catalog().wstring()) && !fs::exists(cache, error)) {
             const auto question = L"No catalog exists at\n" + shown_path(cache) + L"\n\nStart a new, empty catalog there?";
@@ -2074,8 +2060,7 @@ void report_job(const Handle& job, std::string_view role) noexcept {
 
 void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& job, Handle& running,
                   Handle& reader, fs::path& worker, bool background = false) {
-    // A configured catalog that has gone missing is never silently recreated (owner decision
-    // 2026-12-04); only the default location is created on first use.
+    // Only the default location is created on first use.
     std::error_code missing;
     if (!doujin::paths::same_path(cache.wstring(), default_catalog().wstring()) && !fs::exists(cache, missing))
         throw std::runtime_error(utf8(L"The catalog at " + shown_path(cache) +
@@ -2598,8 +2583,7 @@ public:
 
 void configure_catalog_queue() { CatalogLookupQueue::get().configure(); }
 
-// Covers decoded off the window's thread (owner, 2026-12-05: scrolling and dropdowns stuttered while
-// covers arrived - each was decoded on the window's thread and re-projected every result).
+// Covers are decoded off the window's thread.
 constexpr UINT cover_ready_message = WM_APP + 0x31;
 
 class CoverDecoder {
@@ -2666,8 +2650,7 @@ private:
             }
             Done result{job.id, {}, 0};
             try {
-                // The best cover known, best first: the release page's own (about 400 px), the
-                // site's thumbnail (240 px), the archive's.
+                // Best first: the release page's own, the site's thumbnail, the archive's.
                 for (int at = 0; at < static_cast<int>(sources.size()) && 3 - at > job.have; ++at) {
                     result.cover = decode_image(wic, job.folder / (job.id + sources[static_cast<std::size_t>(at)]),
                                                 job.size, job.background);
@@ -2789,7 +2772,6 @@ private:
         fill_suggestions();
         control(L"STATIC", L"Result &pages", 0, id_pages_label, 260, 37, 58, 12, 0, right);
         control(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, id_pages, 320, 32, 63, 66, 0, right);
-        // Every page by default, or a cap (owner decisions 2026-12-05; labels PROPOSAL).
         for (auto* option : {L"All", L"1 · 20 max", L"5 · 100 max", L"20 · 400 max"}) {
             SendDlgItemMessageW(window_, id_pages, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option));
         }
@@ -2899,8 +2881,7 @@ private:
         SetWindowPos(window_, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
     }
 
-    // Every control placed by search_layout.hpp (owner direction 2026-12-04: grouped by concern,
-    // compact, every function kept; tested there). Drop-down lists get their opened list's height.
+    // Drop-down lists get their opened list's height.
     void layout() {
         namespace place = doujin::search_layout;
         RECT client{}, units{0, 0, 4, 8};
@@ -3014,9 +2995,7 @@ private:
         return result;
     }
 
-    // What the results' covers hold in memory (owner decisions 2026-12-05: measure before changing
-    // how covers are kept): decoded covers, album-art tiles, the list's row-sized copies, and
-    // foobar2000's private bytes for scale.
+    // Covers, tiles and row copies in memory, with foobar2000's private bytes for scale.
     std::wstring cover_memory() const {
         std::size_t covers = 0, copies = 0;
         std::uint64_t copy_bytes = 0;
@@ -3099,9 +3078,7 @@ private:
         else rebuild_tiles();
     }
 
-    // Album Art: a wheel notch moves tiles by Windows' lines-per-notch setting, three lines being
-    // one row of tiles (owner report 2026-12-05: the list control's own step lagged behind the
-    // wheel); "one screen at a time" pages. High-resolution wheels add up their partial notches.
+    // Three wheel lines are one row of tiles; high-resolution wheels add up partial notches.
     bool scroll_tiles(HWND grid, int delta) {
         UINT lines = 3;
         SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
@@ -3220,8 +3197,7 @@ private:
             RECT tile{title_left, row_middle - cover_size_ / 2,
                       title_left + cover_size_, row_middle - cover_size_ / 2 + cover_size_};
             if (row.cover) {
-                // Scaled once (owner report 2026-12-05: scrolling lagged; every repaint rescaled every
-                // visible cover with HALFTONE); a repaint then only copies.
+                // Scaled once; a repaint then only copies.
                 if (!row.list_cover || row.list_cover_size != cover_size_) {
                     row.list_cover = scaled_cover(row.cover.get(), cover_pixels_, cover_size_);
                     row.list_cover_size = cover_size_;
@@ -3288,9 +3264,7 @@ private:
         RestoreDC(dc, saved);
     }
 
-    // The indexing activity panel (owner decisions 2026-12-04): hidden by default and collapsible;
-    // its toggle carries an activity light in words - working, new lines unseen, or idle (labels
-    // PROPOSAL) - with Stop beside it. Open or closed is remembered for the session.
+    // Open or closed is remembered for the session.
     void toggle_activity() {
         activity_open_ = !activity_open_;
         if (activity_open_) unseen_ = false;
@@ -3510,7 +3484,6 @@ private:
             if (visible_.size() != rows_.size() || pending_results_) label += L"/" + std::to_wstring(rows_.size());
             label += L")";
             if (pending_results_) label += L"  ·  " + std::to_wstring(pending_results_) + L" checking";
-            // While a search is still fetching pages (owner decisions 2026-12-05: every page).
             if (search_running_ && search_page_ && (!search_pages_ || search_page_ < search_pages_))
                 label += L"  ·  page " + std::to_wstring(search_page_) +
                          (search_pages_ ? L" of " + std::to_wstring(search_pages_) : std::wstring{});
@@ -3599,8 +3572,7 @@ private:
     void project_results(std::optional<ResultPosition> restore = std::nullopt) {
         auto projection = doujin::project_results(rows_, result_filter_, search_running_, compare_text);
         const bool pending_changed = pending_results_ != projection.pending;
-        // Only new rows at the end (results arriving, owner report 2026-12-05: scrolling fought the
-        // rebuilds): append them, keep the views where they are, then update changed rows below.
+        // Only new rows at the end: append them and keep the views where they are.
         const bool appended = !restore && projection.indices.size() > visible_.size() &&
             std::equal(visible_.begin(), visible_.end(), projection.indices.begin());
         if (appended) {
@@ -3722,9 +3694,7 @@ private:
         return handles;
     }
 
-    // Play now / Add to current playlist (owner decisions 2026-12-04): the releases' published tracks
-    // go to the end of the active playlist; Play now then runs foobar2000's default action on the
-    // first of them, so the user's own playback settings apply.
+    // Play now runs the default action on the first added track, so the user's settings apply.
     void to_playlist(const std::vector<int>& rows, bool play) {
         const auto handles = tracks_of(rows);
         if (handles.get_count() == 0) {
@@ -3794,7 +3764,7 @@ private:
         auto self = reinterpret_cast<SearchDialog*>(reference);
         const auto keep_alive = self->shared_from_this();
         try {
-            if (msg == WM_PAINT) {  // paint-time statistics (owner decisions 2026-12-05)
+            if (msg == WM_PAINT) {  // paint-time statistics
                 const auto began = std::chrono::steady_clock::now();
                 const auto result = DefSubclassProc(list, msg, wp, lp);
                 doujin::record_paint(GetDlgCtrlID(list) == id_grid ? 1 : 0, std::chrono::steady_clock::now() - began);
@@ -3889,8 +3859,6 @@ private:
             if (row >= 0 && static_cast<std::size_t>(row) < visible_.size() && !visible_row(row).tracks.empty()) published = true;
         const auto menu = CreatePopupMenu();
         if (!menu) return;
-        // The allow list (owner decisions 2026-12-04): Play now and Add to current playlist, not
-        // foobar2000's whole track menu; greyed until the release has published tracks.
         AppendMenuW(menu, published ? MF_STRING : MF_GRAYED, 4, L"&Play now\tEnter");
         AppendMenuW(menu, published ? MF_STRING : MF_GRAYED, 5, L"&Add to current playlist");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -4410,8 +4378,7 @@ private:
     }
 
     void poll() {
-        // Search updates in the Paint statistics (owner, 2026-12-05): the window's time taking in the
-        // worker's output, when there was any - scrolling stutters while this runs.
+        // Timed as Search updates in the Paint statistics.
         const auto began = std::chrono::steady_clock::now();
         pending_ += read_child_output(read_.value);
         std::size_t start = 0;

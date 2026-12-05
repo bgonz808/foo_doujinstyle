@@ -17,9 +17,7 @@
 
 namespace doujin {
 
-// Queued in this order (lower first). Bulk: decodes that are not playback - conversions, scans
-// (USER DECISION 2026-12-05, option A) - read at full speed after playback and metadata, never
-// paced by playback nor cancelled with it.
+// Queued in this order (lower first). Bulk is never paced by nor cancelled with playback.
 enum class ReadClass : std::uint8_t { interactive = 0, streaming = 1, metadata = 2, bulk = 3, background = 4 };
 enum class ReaderRole : std::uint8_t { playback, metadata, background, bulk };
 

@@ -1,6 +1,4 @@
-// Requests to one destination are spaced out (owner decisions 2026-12-05): DoujinStyle gets at most
-// a few requests a second, shared by search pages, release pages and download-link requests from
-// every worker thread - a gentle, steady pace instead of bursts.
+// Requests to one destination are spaced out at a steady pace.
 #include "request_pacer.hpp"
 #include <algorithm>
 #include <cassert>
@@ -36,7 +34,6 @@ int main() {
     for (std::size_t i = 1; i < slots.size(); ++i) assert(slots[i] - slots[i - 1] == 250ms);
 
     // DoujinStyle's pace: a named rate, as an interval.
-    // Owner decision 2026-12-05: "6 per second burst is admissible for Doujinstyle".
     static_assert(doujin::site_requests_per_second == 6);
     assert(doujin::site_pacer().interval() == std::chrono::duration_cast<Clock::duration>(1s) / doujin::site_requests_per_second);
 
@@ -48,9 +45,7 @@ int main() {
     quick.wait();
     assert(Clock::now() - start >= 40ms);
 
-    // Images keep their own lane (owner, 2026-12-05: a search page's 20 covers load in a fifth of a
-    // second in a browser - "1/5 of a second for 20 is 100 per second"): 100 a second, apart from
-    // the 6 a second for pages.
+    // Images keep their own lane.
     static_assert(doujin::image_requests_per_second == 100);
     assert(&doujin::image_pacer() != &doujin::site_pacer());
     assert(doujin::image_pacer().interval() * doujin::image_requests_per_second <= std::chrono::seconds(1));

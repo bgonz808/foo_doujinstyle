@@ -1,11 +1,6 @@
 #pragma once
 
-// Zoomable time histogram (owner decisions 2026-12-04), as numbers only. Drawn from a slice's bins
-// (80 per decade, sparse_histogram.hpp), so a view can be any log range of 100 us-100 s: bars of 10,
-// 20, 40 or 80 per decade (the finest that keeps bars at least 6 px wide; the full view looks as
-// before, zooming in reveals up to 80), each an exact sum of bins; the initial view fits the data to
-// whole decades; quantiles within a bin; starts outside the view are counted at its edges (which also
-// marks the faster/slower overflow). A bin straddling a view edge counts inside the view.
+// Zoomable log histogram, as numbers only; each bar is an exact sum of bins.
 #include "log_histogram.hpp"
 #include "sparse_histogram.hpp"
 #include "start_stats.hpp"
@@ -28,13 +23,12 @@ struct View {
     double low, high;  // microseconds, or bytes on a bytes axis
 };
 
-// What the axis measures (owner decisions 2026-12-05: cursor statistics are bytes): its range, as
-// values and as logs, and whether its grid is powers of two in IEC units or 1-2-5 decades in time.
+// bytes: grid on powers of two in IEC units; otherwise 1-2-5 decades of time.
 struct Axis {
     double low, high, low_log, high_log;
     bool bytes;
 };
-inline constexpr Axis time_axis{100, 1e9, 2, 9, false};  // 100 us - 1000 s (a MEGA start took 103 s)
+inline constexpr Axis time_axis{100, 1e9, 2, 9, false};  // 100 us - 1000 s
 inline constexpr Axis bytes_axis{1024, 4294967296.0, 3.0102999566398120, 9.6329598612473980, true};  // 1 KiB - 4 GiB
 
 // A byte count in IEC units: 512 B, 1 KiB, 64 KiB, 1 MiB, 4 GiB (whole at powers of two).
@@ -189,8 +183,7 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
         const auto k = std::clamp(static_cast<long long>(stats::detail::floor_div(bin, fine)), first, last - 1);
         return static_cast<std::size_t>(k - first);
     };
-    // Completed starts fill the bars and the plain quantiles; cancelled and failed starts are counted
-    // for their own bins (cancellations can also be drawn at their cancel time).
+    // Completed starts fill the bars; cancelled and failed starts are counted apart.
     for (std::size_t prior = 0; prior < stats::priors; ++prior) {
         const auto& done = binned.completed[prior];
         plot.before += done.below();
@@ -268,8 +261,7 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
             plot.boxes[prior] = box_of(binned.completed[prior]);
             ++categories;
         }
-    // All shown: the categories pooled - or, for stages, the starts' own times (the stages add up to
-    // time to first audio; owner decisions 2026-12-05).
+    // All shown: the categories pooled, or for stages the starts' own times.
     const auto all = binned.overall ? *binned.overall : all_priors(binned.completed);
     if (all.total()) {
         if (categories > 1) plot.boxes[stats::priors] = box_of(all);  // one category: its row says it all

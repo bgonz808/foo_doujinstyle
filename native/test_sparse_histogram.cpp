@@ -1,9 +1,4 @@
-// A sparse, log-spaced histogram (owner decisions 2026-12-04): bins exist only where values land
-// (the DDSketch / OpenTelemetry exponential / Prometheus native histogram idea), 80 per decade by
-// default; small counters with an exact overflow table - or saturating, or plain for wide counters -
-// chosen at compile time so an unused feature costs nothing; exact special bins below and above the
-// range and for invalid values; pairs merge to a coarser resolution (never split); and
-// Kaplan-Meier on bins (a life table) for cancelled starts.
+// The sparse log-spaced histogram and Kaplan-Meier on bins.
 #include "sparse_histogram.hpp"
 #include <algorithm>
 #include <cassert>
@@ -16,9 +11,7 @@
 namespace {
 bool close_to(double got, double want, double tolerance) { return std::fabs(got / want - 1.0) <= tolerance; }
 
-// Reference: the exact Kaplan-Meier on raw times (both sorted). Completed starts are events,
-// cancelled ones right-censored; each start at or past an event time is at risk then. The smallest
-// event time where the estimated share done reaches q; none when too much was cancelled to tell.
+// Reference: the exact Kaplan-Meier on raw, sorted times.
 std::optional<double> exact_km(const std::vector<std::uint64_t>& events, const std::vector<std::uint64_t>& censored,
                                double q) {
     double surviving = 1.0;
@@ -46,8 +39,7 @@ int main() {
     assert(empty.total() == 0 && !empty.quantile(0.5) && empty.bins_held() == 0 && empty.per_decade() == 80);
     assert(empty.first() == empty.last());
 
-    // Bins: decades fall exactly on edges; each bin is 10^(1/80) wide; counters appear only when used,
-    // as one contiguous run between the lowest and highest bin seen.
+    // Bins: decades exactly on edges; one contiguous run of counters.
     LogHistogram<> h;
     h.add(1'000);
     assert(h.bins_held() == 1 && h.count(h.index_of(1'000)) == 1);
@@ -60,8 +52,7 @@ int main() {
     assert(h.bins_held() == 401 && h.count(h.index_of(10)) == 1 && h.count(h.index_of(1'000)) == 1);
     assert(h.total() == 3 && h.in_range() == 3 && h.first() == h.index_of(10) && h.last() == h.index_of(1e6) + 1);
 
-    // Exact special bins: below the range (zero included), above it, and invalid values. They never
-    // mix with the bins; quantiles that land there report the range's ends.
+    // Exact special bins: below (zero included), above, and invalid.
     LogHistogram<> special(80, 1, 1e10);
     special.add(0);
     special.add(0.5);
@@ -84,8 +75,7 @@ int main() {
     LogHistogram<std::uint8_t, WhenFull::saturate> capped;
     for (int i = 0; i < 300; ++i) capped.add(2'000);
     assert(capped.count(capped.index_of(2'000)) == 255 && capped.saturated() && capped.total() == 300);
-    // Or, with a wide counter, it counts plainly and carries no overflow store at all (u8/u16 refuse
-    // this combination at compile time).
+    // Or, with a wide counter, it counts plainly and carries no overflow store.
     LogHistogram<std::uint32_t, WhenFull::none> wide;
     wide.add(2'000, 100'000);
     assert(wide.count(wide.index_of(2'000)) == 100'000);
@@ -137,7 +127,7 @@ int main() {
     budget.add(5e8);
     assert(budget.per_decade() == 10 && budget.bins_held() <= 100 && budget.total() == 2);
 
-    // Kaplan-Meier on bins (a life table): cancelled starts count as "at least this long".
+    // Kaplan-Meier on bins: cancelled starts are right-censored.
     std::vector<std::uint64_t> done, cancelled;
     LogHistogram<> done_bins, cancelled_bins;
     for (int i = 0; i < 400; ++i) {
@@ -152,8 +142,7 @@ int main() {
     }
     std::sort(done.begin(), done.end());
     std::sort(cancelled.begin(), cancelled.end());
-    // The reference itself: no censoring gives the empirical step quantile; a censored start leaves
-    // the risk set after its time.
+    // The reference itself.
     assert(exact_km({1, 2, 3, 4}, {}, 0.5) == 2);
     assert(exact_km({10, 20, 30, 40}, {25}, 0.5) == 30);  // S: .8, .6, then .3 at 30
     assert(!exact_km({10}, {20, 30, 40}, 0.5));

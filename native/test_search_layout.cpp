@@ -45,13 +45,10 @@ int main() {
     assert(q[results_label].top == q[sort].bottom + 3 + 2);
     assert(q[art_view].right == w - 6 && q[list_view].right + 4 == q[art_view].left);
     assert(q[release].right + 8 == q[list_view].left);
-    // Play now and Add to current playlist sit with Open release (owner decision 2026-12-04).
     assert(q[add_to_playlist].right + 4 == q[release].left && q[play_now].right + 4 == q[add_to_playlist].left);
     assert(q[ready_filter].right + 8 == q[play_now].left && q[results_label].right <= q[ready_filter].left);
     assert(q[results].top == q[list_view].bottom + 3 && q[results].left == 6 && q[results].right == w - 6);
-    // Activity: its header with Stop, then the log down to the margin. The header is the panel's
-    // toggle (owner decision 2026-12-04: hidden by default, collapsible, with an activity light in
-    // words): a full row, wide enough for "Indexing activity" and its state.
+    // Activity: its header with Stop, then the log down to the margin.
     assert(q[stop].right == w - 6 && q[stop].top == q[activity_label].top && q[stop].bottom == q[activity_label].bottom);
     assert(q[activity_label].left == 6 && q[activity_label].right - q[activity_label].left >= 140);
     assert(q[results].bottom + 3 == q[stop].top && q[log].top == q[stop].bottom + 3 && q[log].bottom == h - 6);

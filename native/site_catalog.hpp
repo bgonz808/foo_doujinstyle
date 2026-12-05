@@ -7,9 +7,8 @@
 
 namespace doujin::discovery {
 inline constexpr sqlite3_int64 listing_ttl = 600;
-// The listing parser's version, kept with each fetched page (raise it when listing() changes).
+// Raise when listing() changes.
 inline constexpr int listing_parser = 1;
-// Search pages not fetched for this long are pruned (owner decisions 2026-12-05).
 inline constexpr sqlite3_int64 page_keep_seconds = 30 * 24 * 3600;
 inline constexpr std::size_t listing_limit = 20;
 
@@ -29,7 +28,6 @@ inline PageFetch as_page_fetch(std::pair<std::string, std::string> page) {
     return {std::move(page.first), std::move(page.second), Json::object()};
 }
 
-// Provenance for fetched pages, in its own table beside `pages` (created when first written).
 inline void ensure_page_fetches(sqlite3* db) {
     execute(db, "CREATE TABLE IF NOT EXISTS page_fetches(url TEXT PRIMARY KEY, fetched INTEGER NOT NULL, "
                 "referrer TEXT, parser INTEGER, status INTEGER, wire_bytes INTEGER, body_bytes INTEGER, "
@@ -45,8 +43,7 @@ inline void save_page_fetch(sqlite3* db, const std::string& url, sqlite3_int64 n
            static_cast<std::int64_t>(body_bytes), field("elapsed_us"), field("protocol")});
 }
 
-// Search pages not fetched for page_keep_seconds go, with their provenance; every release they
-// listed stays in `releases`. Chart and browsing pages are not touched.
+// The releases a pruned page listed stay in `releases`.
 inline void prune_search_pages(sqlite3* db, sqlite3_int64 now) {
     const auto pattern = std::string(origin) + "/?p=search&%";
     Transaction transaction(db);
@@ -69,14 +66,12 @@ Json search_page(sqlite3* db, const std::string& url, sqlite3_int64 now, bool re
     auto page = listing(fetch(url), listing_limit, true);
     Transaction transaction(db);
     save_page(db, {{"url", url}, {"page", page}, {"now", now}, {"checkpoint", nullptr}});
-    if (with_page) with_page();  // written through with the page, in one transaction
+    if (with_page) with_page();
     transaction.commit();
     return {{"snapshot", std::move(page)}, {"cache_hit", false}};
 }
 
-// `fetch(url, referrer, policy)` returns the page body and its own referrer policy (for the next
-// page). Page 1 is referred by the site's home page, as a search typed there; the caller passes
-// each later page the one before it, as someone clicking "next" (owner decisions 2026-12-05).
+// Page 1 is referred by the site's home page; each later page by the one before it.
 template<typename Fetch>
 Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch) {
     const auto& number = request.at("page");

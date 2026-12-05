@@ -52,9 +52,7 @@ int main() {
         const auto same = bin_samples(censored.samples({}));  // raw samples bin the same way
         assert(same.total() == 3 && same.cancelled[nothing].count(same.cancelled[nothing].index_of(7'000)) == 1);
     }
-    // Picking a bin (owner decision 2026-12-04): each start names its reference - one shared path
-    // per reference; title and album come from foobar2000, the release from the file name, when a
-    // bin is listed - with the requests and bytes it took, so a bin lists what is in it.
+    // Picking a bin: each start names its reference path, requests and bytes.
     {
         StartLog picked;
         const auto album = picked.track("C:\\refs\\5-aa.djt");
@@ -83,8 +81,7 @@ int main() {
         assert(row.ends_with("C:\\refs\\5-aa.djt"));
         assert(row_text(bar[1], "Closing", "").find("\tClosing\t") != std::string::npos);  // no album: the title
     }
-    // The track table keeps a path only while a start refers to it (owner 2026-12-04: no text kept
-    // for starts the log has let go); a freed id is reused, and a start without a track names none.
+    // The track table keeps a path only while a start refers to it; a freed id is reused.
     {
         StartLog small(1, 2);
         const auto first = small.track("C:\\refs\\1-a.djt");
@@ -114,15 +111,12 @@ int main() {
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     assert(log.size() == 5 && total(log, {.storage = Storage::stored}) == 1);  // first start gone
-    // Every change shows in generation(), even once the log is full (owner 2026-12-04: "Only do work
-    // when something changes"; comparing size() would freeze the chart at the cap).
+    // Every change shows in generation(), even once the log is full.
     const auto before = log.generation();
     assert(before == 6);  // six starts recorded so far, one already dropped at the cap
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     assert(log.size() == 5 && log.generation() == before + 1);
-    // Session bins (owner decisions 2026-12-04): every start counted by prior and outcome for the
-    // whole session - also past the cap, where the raw log has let the oldest go; "recent" bins the
-    // raw log's last starts.
+    // Session bins count every start, also past the cap; recent bins the raw log's last starts.
     const auto session = log.binned({});
     assert(session.total() == 7 && log.size() == 5);
     assert(log.binned({.host = Host::mediafire}).total() == 2);
@@ -138,16 +132,12 @@ int main() {
         assert(emptied.size() == 0 && emptied.generation() > recorded);
     }
 
-    // Up to eight categories a kind (owner decisions 2026-12-05: each stage of a start will be one,
-    // on a validated 8-slot palette); starts, next chunks and requests use four.
+    // Up to eight categories a kind; starts, next chunks and requests use four.
     static_assert(categories == 8 && priors == categories);
     assert(category_count(Kind::file_start) == 4 && category_count(Kind::seek) == 4);
     assert(category_count(Kind::chunk) == 4 && category_count(Kind::request) == 4);
 
-    // The stages of a start (owner decisions 2026-12-05): each start carries how long each stage took -
-    // its own time, nested stages excluded, 0 when skipped - and the Stage kind bins them, one
-    // category a stage, skipped ones counted apart, with the starts' own times as the total (the
-    // stages add up to time to first audio).
+    // Stages: one category each, skipped ones counted apart, the starts' own times as the total.
     assert(category_count(Kind::stage) == 8);
     assert(std::string_view(category_names(Kind::stage)[0]) == "Link resolution");
     assert(std::string_view(category_names(Kind::stage)[6]) == "First decode");
@@ -168,11 +158,9 @@ int main() {
         assert(staged.details({.kind = Kind::file_start}, {0, 1e18}).at(0).stages[0] == 2'000'000);
     }
 
-    // Paint times (owner decisions 2026-12-05: decide the renderer with data): each repaint of the
-    // search results (list or album art) and of the statistics chart, timed.
+    // Paint: repaints of the search results and the statistics chart.
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::paint)]) == "Paint");
-    // Paint also measures the window's own updates between paints (owner, 2026-12-05: scrolling and
-    // dropdowns stutter while every measured paint is under 3 ms).
+    // Paint also measures the window's own updates between paints.
     assert(category_count(Kind::paint) == 4);
     assert(std::string_view(category_names(Kind::paint)[3]) == "Search updates");
     assert(std::string_view(category_names(Kind::paint)[0]) == "Results list");
@@ -180,8 +168,7 @@ int main() {
     assert(std::string_view(category_names(Kind::paint)[2]) == "Statistics chart");
     assert(!measures_bytes(Kind::paint));
 
-    // Cursors (owner decisions 2026-12-05): each network fetch a playback cursor makes - the window it
-    // asked for, in bytes - coloured by how the cursor moved; the jump distance travels in `bytes`.
+    // Cursors: each fetch's window in bytes; the jump distance travels in `bytes`.
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::cursor)]) == "Cursor");
     assert(category_count(Kind::cursor) == 4);
     assert(std::string_view(category_names(Kind::cursor)[0]) == "Sequential");
@@ -194,9 +181,7 @@ int main() {
         assert(moves.binned({.kind = Kind::cursor}).completed[1].total() == 1);
     }
 
-    // Beyond starts (owner decisions 2026-12-05): each playback read that waited on the network (the
-    // next chunk) and each archive request is recorded too - in a log of its own, so steady playback
-    // never pushes starts out - each kind naming its own four categories (labels PROPOSAL).
+    // Next chunks and requests name their own four categories.
     assert(std::string_view(category_names(Kind::seek)[0]) == "Nothing known");
     assert(std::string_view(category_names(Kind::chunk)[0]) == "Joined a read in flight");
     assert(std::string_view(category_names(Kind::chunk)[1]) == "New request");
@@ -229,8 +214,7 @@ int main() {
     assert(prior_of(false, false, true) == Prior::warm_session);
     assert(prior_of(false, false, false) == Prior::nothing);
 
-    // A picked bin lists its samples' tracks (owner, 2026-12-05: some bins "will not work because it's
-    // not something that maps to a release or song"): every kind but Paint comes from playback.
+    // Every kind but Paint comes from playback.
     for (const auto kind : {Kind::file_start, Kind::cue_track, Kind::seek, Kind::chunk, Kind::request,
                             Kind::stage, Kind::headroom, Kind::cursor})
         assert(from_playback(kind));

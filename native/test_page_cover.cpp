@@ -1,8 +1,4 @@
-// The release page's own cover (owner, 2026-12-05: "the 400 pixel artwork inside of the release
-// page looks better than the 240 pixel one"). Each release page embeds its cover as a base64 data
-// URI - about 400 px, quality 75, 19-43 KB in the six sampled - better than the 240 px /thumbs/ file
-// and free whenever indexing reads the page. page_cover() takes it as it is: the first embedded
-// JPEG or PNG, decoded, checked by its magic bytes, bounded only against hostile sizes.
+// The release page's embedded cover and the full cover's link.
 #include "page_cover.hpp"
 #include <cassert>
 #include <string>
@@ -27,9 +23,7 @@ int main() {
     assert(!cover(jpeg_page, 4));
     assert(cover(jpeg_page, 10));
 
-    // The full cover's own link, as the page gives it (owner, 2026-12-05: "Are you for sure certain you
-    // know exactly what the paths are"): .jpg for most, .png for some (31335), and default_cover.png
-    // when the release has no artwork (2728) - the release then counts as having no site cover.
+    // The full cover's link; default_cover.png means no site cover.
     using doujin::page_cover::cover_link;
     using doujin::page_cover::no_cover;
     assert(cover_link(jpeg_page) == "covers/31077.jpg");

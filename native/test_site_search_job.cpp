@@ -1,8 +1,4 @@
-// Depaginated searches (owner decisions 2026-12-05): every page of a query by default - a cap of 1, 5
-// or 20 pages when asked, and a 250-page safety stop - each page fetched as someone clicking "next"
-// would: referred by the page before it, under that page's referrer policy; page 1 referred by the
-// site's home page, as a search typed there. Pages already fetched within ten minutes come from the
-// catalog with no request at all.
+// Depaginated searches: referral trail, provenance, cache, pruning and page caps.
 #include "site_catalog.hpp"
 #include <cassert>
 #include <chrono>
@@ -50,9 +46,7 @@ int main() {
         assert(std::get<1>(asked[2]) == std::get<0>(asked[1]));
         assert(parameter(std::get<0>(asked[2]), "page") == "2");
 
-        // Provenance with each fetched page (owner decisions 2026-12-05), in its own table: when,
-        // which referrer was sent, which parser read it, the body's size - plus what the transport
-        // measured, when the fetch reports it.
+        // Provenance with each fetched page.
         const auto provenance = [&](const std::string& url) {
             auto row = doujin::query(db.get(),
                 "SELECT fetched, referrer, parser, body_bytes, status, wire_bytes, elapsed_us, protocol "
@@ -88,8 +82,7 @@ int main() {
         assert(full.at("status") == 200 && full.at("wire_bytes") == 900 && full.at("elapsed_us") == 1234 &&
                full.at("protocol") == "HTTP/2" && full.at("body_bytes") == results(2000, 3, 3).size());
 
-        // Search pages not fetched in 30 days go, with their provenance; every release they listed
-        // stays in `releases`. Other cached pages (charts, browsing) are not touched.
+        // Stale search pages are pruned with their provenance; other cached pages stay.
         const auto old_search = std::string(origin) + "/?p=search&source=1&type=blanket&result=old&page=0";
         const auto old_chart = std::string(origin) + "/?p=home&page=3";
         doujin::write(db.get(), "INSERT INTO pages VALUES (?,?,?)", {old_search, "{}", 1});

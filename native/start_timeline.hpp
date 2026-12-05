@@ -1,9 +1,6 @@
 #pragma once
 
-// A start's timeline (owner decisions 2026-12-05): the whole list of things that happened on the way
-// to first audio - stages, requests, waits - with when each began (since playback was asked for) and
-// how long it took. The component fills one per file or CUE start; the starts list shows and copies
-// the selected start's timeline. Portable.
+// What happened on the way to a start's first audio.
 #include "trace_time.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -19,13 +16,13 @@ namespace doujin::timeline {
 
 struct Event {
     std::uint64_t at_us;    // since playback was asked for
-    std::uint64_t took_us;  // how long it took
+    std::uint64_t took_us;
     std::string what;
 };
 
 class Trace {
 public:
-    static constexpr std::size_t most = 256;  // events kept per start; the rest are counted
+    static constexpr std::size_t most = 256;
 
     void add(std::uint64_t at_us, std::uint64_t took_us, std::string what) {
         if (events_.size() < most) events_.push_back({at_us, took_us, std::move(what)});
@@ -81,7 +78,6 @@ private:
     std::uint32_t last_ = 0;
 };
 
-// The session's timelines (component and starts list).
 inline Book& book() {
     static Book timelines;
     return timelines;

@@ -37,7 +37,7 @@ std::string zip_with_artwork(std::initializer_list<std::string_view> names) {
     return files + directory + tail;
 }
 
-// The same, with each entry's size (owner decision 2026-12-05: the largest picture in a folder wins).
+// The same, with each entry's size.
 std::string zip_with_sized_artwork(std::initializer_list<std::pair<std::string_view, std::uint32_t>> names) {
     std::string files, directory;
     const auto set = [](std::string& target, std::size_t at, std::uint32_t value, unsigned bytes) {
@@ -302,8 +302,7 @@ int main(int argc, char** argv) {
     assert(doujin::find_zip_artwork(discography.size(), "Vol.8/Disc 1/Evolution Schema.flac", "",
              ArtworkType::front, 2, art_read).empty());
 
-    // Within one folder the largest picture wins; a closer folder still beats a larger picture above it,
-    // and another album's folder in a discography is never used.
+    // Largest picture within a folder; a closer folder wins; another album's folder never.
     const auto sized = zip_with_sized_artwork({{"Album/folder.jpg", 900}, {"Album/Disc 1/front.jpg", 10},
                                                {"Album/Disc 1/cover.png", 50}, {"Other/cover.jpg", 999}});
     const auto sized_read = [&](std::uint64_t offset, std::span<unsigned char> result) {

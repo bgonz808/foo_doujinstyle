@@ -1,11 +1,6 @@
 #pragma once
 
-// Now Playing's pecking order (USER DECISIONS 2026-12-05): specificity first - art embedded in the
-// track, then the track's own folder in the archive, then folders above it (never another album's
-// folder in a discography), then the release page (less specific: a release can be a whole
-// discography). A more specific picture under the floor on its long side gives way to a less
-// specific one at least twice its size; within one level the largest picture wins (descriptor.cpp
-// find_zip_artwork); the site icon is never album art. Portable.
+// Most specific first: embedded, the track's folder, folders above it, then the release page.
 #include <cstdint>
 #include <optional>
 #include <string_view>

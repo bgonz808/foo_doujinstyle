@@ -180,9 +180,7 @@ bool is_release_site(std::string_view url) {
     return host == "doujinstyle.com" || host == "www.doujinstyle.com";
 }
 
-// What is playing, sampled on the main thread every 100 ms while a DoujinStyle decoder plays, for
-// buffer headroom (owner decisions 2026-12-05, #160): position heard, the playing track's length and
-// its path (to tell whether a decoder is on it or already on the next track).
+// Sampled on the main thread every 100 ms while a DoujinStyle decoder plays.
 class PlayingSampler {
 public:
     static PlayingSampler& get() {
@@ -234,9 +232,7 @@ private:
     bool valid_ = false;
 };
 
-// The stages of one start, from playback intent to first audio (owner decisions 2026-12-05): each
-// stage's own time - stages nested in it excluded - in stage_names order (start_stats.hpp). Active
-// on the playback thread while a start is pending.
+// Active on the playback thread while a start is pending.
 struct StageTrace {
     std::array<std::uint64_t, doujin::stats::priors> own{};  // microseconds
     std::vector<std::chrono::steady_clock::duration> nested;   // children's time, per open stage
@@ -350,8 +346,8 @@ struct HttpResponse {
     DWORD status = 0;
     const char* protocol = "HTTP version unavailable";
     bool trace = false;
-    bool new_connection = false;  // the first request on its connection (statistics, #160)
-    std::string reuse_key;        // the host whose connection reuse is learned (connection_reuse.hpp)
+    bool new_connection = false;  // the first request on its connection
+    std::string reuse_key;        // the host whose connection reuse is learned
     std::optional<doujin::ContentRange> mega_range;
 };
 
@@ -469,12 +465,11 @@ void report_http_body(const HttpResponse& response, std::size_t bytes, PlaybackC
 
 // Set where a range failure is raised: true only for conditions range_retry deems transient.
 thread_local bool g_range_transient = false;
-// The most a playback read had to do (next-chunk statistics, #160): 0 served from cache, 1 joined
-// a read in flight, 2 new request, 3 new connection, 4 retried. And the attempt fetch() is on.
+// 0 served from cache, 1 joined a read in flight, 2 new request, 3 new connection, 4 retried.
 thread_local int g_read_effort = 0;
 thread_local int g_decode_effort = 0;  // the most any read of the current decode call had to do
 thread_local unsigned g_fetch_attempt = 1;
-// The track a decoder thread is reading for (its read samples list it); none on background threads.
+// None on background threads.
 thread_local const std::string* g_reading_path = nullptr;
 struct ReadingTrack {
     const std::string* prior = g_reading_path;
@@ -758,7 +753,6 @@ private:
         }
 #endif
         DWORD disabled_features = WINHTTP_DISABLE_REDIRECTS;
-        // A host whose reused connections stall gets a new connection per request (#160).
         if (!response.reuse_key.empty() && !doujin::connection_reuse::registry().reuse(response.reuse_key))
             disabled_features |= WINHTTP_DISABLE_KEEP_ALIVE;
         if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled_features, sizeof disabled_features)) {
@@ -1010,8 +1004,6 @@ public:
                         elapsed_text(started_)).c_str());
     }
 
-    // A playback cursor's fetch (#160): the window it asked for, how it moved (sequential, forward,
-    // backward, new), how far.
     void record_cursor(int move, std::uint64_t window, std::uint64_t distance) noexcept {
         try {
             doujin::read_log.record({window, static_cast<doujin::stats::Prior>(move), stats_host_,
@@ -1023,7 +1015,6 @@ public:
         }
     }
 
-    // What playback reads from this archive, for the statistics (#160).
     void stats_context(doujin::stats::Storage storage, doujin::stats::Format format) {
         stats_storage_.store(static_cast<std::uint8_t>(storage), std::memory_order_relaxed);
         stats_format_.store(static_cast<std::uint8_t>(format), std::memory_order_relaxed);
@@ -1033,8 +1024,7 @@ public:
                         std::size_t read_ahead = block_size, std::uint64_t end_limit = UINT64_MAX,
                         std::size_t exact_range_limit = stream_block_size,
                         doujin::ReadClass klass = doujin::ReadClass::metadata) {
-        // Steady playback reads that had to wait are the next-chunk samples (owner, 2026-12-05:
-        // "the sunny day case of give me the next chunk of audio"); cache hits are not.
+        // Steady playback reads that had to wait are next-chunk samples; cache hits are not.
         const auto asked = Clock::now();
         g_read_effort = 0;
         struct ChunkSample {
@@ -1148,9 +1138,7 @@ private:
     std::pair<doujin::ContentRange, Bytes> fetch(const std::string& header, abort_callback& abort,
                                                 std::size_t byte_limit = block_size) {
         const auto& validator = etag_.empty() ? modified_ : etag_;
-        // Each request in the read log (#160): reused or new connection, or a retry; failed when it
-        // throws. The read that made it records the same effort for its next-chunk sample. The
-        // response is declared first so it outlives the sample, which reads it on the way out.
+        // Declared before the sample, which reads it on the way out.
         HttpResponse response;
         response.reuse_key = reuse_key();
         struct RequestSample {
@@ -1590,7 +1578,7 @@ public:
                     if (decision == doujin::PlaybackFollow::Decision::orphaned) cancel_orphan();
                     klass = doujin::follower_class(decision);
                 }
-                // Cursor statistics (#160): how this read moved the cursor, kept when it fetched.
+                // Cursor move: 0 sequential, 1 forward, 2 backward, 3 new.
                 const int move = !last_end_ ? 3 : at == *last_end_ ? 0 : at > *last_end_ ? 1 : 2;
                 const auto distance = !last_end_ ? 0 : at > *last_end_ ? at - *last_end_ : *last_end_ - at;
                 const auto window = static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential));
@@ -2360,7 +2348,7 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
             if (end != length.c_str() + length.size() || !count || count > limit) return {};
             expected = static_cast<std::size_t>(count);
         }
-        // Sized to the response (the bound is for hostile responses only, not an allocation).
+        // The bound is for hostile responses only, not an allocation size.
         Bytes data(expected ? expected + 1 : std::min<std::size_t>(limit + 1, 256 * 1024));
         std::size_t size = 0;
         for (;;) {
@@ -2389,13 +2377,12 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
     }
 }
 
-// The Artwork folder (the profile's DoujinStyle\\Artwork), as a native path.
 std::filesystem::path artwork_folder() {
     const auto profile = filesystem::g_get_native_path(core_api::get_profile_path());
     return std::filesystem::path(http_wide(profile.c_str())) / L"DoujinStyle" / L"Artwork";
 }
 
-// The full cover's link the worker recorded from the release page: "covers/<name>", checked again.
+// Checked again on read.
 std::optional<std::string> recorded_cover_link(const std::string& release_id) {
     const auto path = artwork_folder() / http_wide(release_id + "-cover.link");
     // Win32 directly: Clang's EnumCastOutOfRange rejects MSVC std::filesystem status flags.
@@ -2408,7 +2395,6 @@ std::optional<std::string> recorded_cover_link(const std::string& release_id) {
     return doujin::page_cover::cover_link("\"./" + text + "\"");
 }
 
-// A fetched full cover, kept beside the others (written whole, then renamed into place).
 void keep_site_picture(const std::string& name, const album_art_data_ptr& picture) noexcept {
     try {
         const auto target = artwork_folder() / http_wide(name);
@@ -2660,8 +2646,7 @@ public:
                 std::shared_ptr<RangeObject> resource;
                 if (!track_.member.empty())
                     resource = shared_range_object(track_.url, track_.referrer, abort, member_opening(track_.member_data));
-                // Most specific first (art_policy.hpp, USER DECISIONS 2026-12-05): a less specific picture
-                // is only looked for, and only wins, while the best so far is under the 500 px floor.
+                // Less specific pictures are looked for only while the best is under the floor.
                 album_art_data_ptr best;
                 std::optional<std::uint32_t> best_side;
                 const auto consider = [&](const album_art_data_ptr& found) {
@@ -2687,7 +2672,7 @@ public:
                         consider(indexed_archive_cover(track_.release_id, abort));
                     }
                 }
-                // Least specific: the release page's covers already on disk, largest first (no network).
+                // Least specific: the release page's covers already on disk (no network).
                 if (best.is_valid() && !settled() && what == album_art_ids::cover_front && !track_.release_id.empty()) {
                     album_art_data_ptr site;
                     std::optional<std::uint32_t> site_side;
@@ -2737,14 +2722,12 @@ public:
         if (releases_.empty() || what != album_art_ids::cover_front) throw exception_album_art_not_found();
         for (const auto& id : releases_) {
             abort.check();
-            // The release page's level, largest first (USER DECISIONS 2026-12-05): the full cover
-            // (cached, else fetched - .jpg or .png), the page's own (about 400 px), the thumbnail.
+            // Largest first: the full cover, the page's own, the thumbnail.
             const auto name = id + ".jpg";
             const auto referrer = release_url(id);
             if (auto picture = cached_site_picture((id + "-full.img").c_str(), false, abort); picture.is_valid())
                 return picture;
-            // The page's own link when indexing recorded it (none for the site's default cover: the
-            // release has no art); else .jpg, then .png. A fetched full cover is kept on disk.
+            // The site's default cover means the release has no art.
             const auto link = recorded_cover_link(id);
             if (!link || !link->starts_with("covers/default_cover.")) {
                 std::vector<std::string> paths;
@@ -2762,7 +2745,7 @@ public:
             if (auto picture = remote_site_picture("/thumbs/" + name, referrer, false, abort); picture.is_valid())
                 return picture;
         }
-        // Never the site icon: a release without art shows none (owner, 2026-12-05).
+        // Never the site icon.
         throw exception_album_art_not_found();
     }
 
@@ -3658,7 +3641,7 @@ private:
                                    doujin::stats::format_of(codec == descriptor_.technical_text.end()
                                                                 ? std::string_view{} : std::string_view(codec->second)),
                                    kind, outcome, track, requests, bytes};
-        // A file or CUE start's stages (owner decisions 2026-12-05); Other is the rest of its time.
+        // Other is the rest of the start's time.
         if (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) {
             constexpr std::uint64_t most = UINT32_MAX - 1;
             std::uint64_t accounted = 0;
@@ -3684,8 +3667,6 @@ private:
             check_golden_path(start.stages);
     }
 
-    // Golden paths (owner decisions 2026-12-05): the stages this start's situation requires against
-    // the stages it ran; a mismatch is a shortcut that is not one, or a layer bypassed.
     void check_golden_path(const std::array<std::uint32_t, doujin::stats::priors>& stages) const {
         const doujin::StartSituation situation{archive_resource_ != nullptr,
                                                host_of(descriptor_.url) != doujin::stats::Host::direct,
@@ -3733,7 +3714,7 @@ private:
     StageTrace stage_trace_;  // the pending start's stages
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
     bool sampling_ = false;       // holds the playing sampler while this decoder plays
-    bool link_remembered_ = false;  // a remembered direct link stood in for resolution (golden path)
+    bool link_remembered_ = false;  // a remembered direct link stood in for resolution
 
     // Decoded audio ahead of the listener when this decode began, and whether the wait outlasted it.
     void record_headroom(double decoded_before, std::chrono::steady_clock::duration waited) const {
@@ -3752,8 +3733,6 @@ private:
     doujin::stats::Storage storage_ = doujin::stats::Storage::plain;
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
     // compete with playback for the archive's one transport.
-    // A decode that is not playback (a conversion, a scan) reads in bulk: full speed after playback,
-    // never paced by it nor cancelled when it moves on (USER DECISION 2026-12-05, option A).
     doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::bulk; }
     bool trace_bitrate_ = false, reported_native_live_ = false;
     bool sampled_legacy_info_ = false, have_legacy_live_baseline_ = false;

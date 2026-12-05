@@ -1,7 +1,4 @@
-// The cover queue (owner, 2026-12-05: "Any idea why some of these thumbnails don't show up?"): the
-// worker dropped every cover asked for while 64 were waiting, so a search streaming 20 results a page
-// lost covers for good (31077-31081 among them). Now nothing is dropped below an adversarial bound,
-// a cover is asked for once, covers on screen go first, and a failed fetch is tried once more.
+// The cover queue: nothing dropped below the bound, on-screen covers first, one retry.
 #include "art_queue.hpp"
 #include <array>
 #include <cassert>
@@ -11,7 +8,7 @@ int main() {
     using doujin::art_queue::Queue;
     Queue queue;
     for (std::int64_t id = 1; id <= 200; ++id) assert(queue.push(id, ""));
-    assert(queue.size() == 200);              // nothing dropped at 64
+    assert(queue.size() == 200);              // nothing dropped
     assert(!queue.push(10, ""));              // asked for once
     assert(queue.size() == 200);
     assert(queue.pop()->id == 1 && queue.pop()->id == 2);  // in the order asked

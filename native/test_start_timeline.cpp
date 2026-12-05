@@ -1,7 +1,4 @@
-// A start's timeline (owner decisions 2026-12-05): "what if we had the whole list of things that
-// happened and at what time, and how long each step took?" Each file or CUE start keeps its events -
-// stages, requests, waits - with their time since playback was asked for and how long they took;
-// the starts list shows the selected start's timeline and copies it as text.
+// A start's timeline: its events in order, bounded, kept under rising ids.
 #include "start_stats.hpp"
 #include "start_timeline.hpp"
 #include <cassert>
@@ -11,8 +8,7 @@ int main() {
     using doujin::timeline::Book;
     using doujin::timeline::Trace;
 
-    // Events read in the order they began, whatever order they were added (a stage is added when it
-    // ends, after the requests inside it).
+    // Events read in the order they began, whatever order they were added.
     Trace trace;
     trace.add(1'000, 20'000'000, "request bytes=0-262143 · 262144 B · reused connection");
     trace.add(0, 22'600'000, "ZIP member open");

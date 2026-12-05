@@ -1,7 +1,6 @@
 #pragma once
 
-// How many result pages a search fetches (owner decisions 2026-12-05): every page by default - this
-// limit is only a safety stop, 5,000 results - or a cap the search window offers: 1, 5 or 20 pages.
+// search_page_limit is a safety stop only (5,000 results).
 #include <cstddef>
 
 namespace doujin::discovery {

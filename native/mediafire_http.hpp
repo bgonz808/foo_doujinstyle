@@ -139,9 +139,6 @@ class MediaFireHttp {
     template<typename Reply>
     auto exchange(const std::string& url, const wchar_t* method, const std::string& referring_url,
                   std::string_view policy, const std::wstring& headers, std::string body, Reply reply) {
-        // One steady pace for everything sent to DoujinStyle, from every thread (owner decisions
-        // 2026-12-05); hosts are paced by their own lanes.
-        // Images on their own lane (100 a second); pages and link requests at 6 a second.
         if (discovery::site_url(url)) (site_image(url) ? image_pacer() : site_pacer()).wait();
         if (catalog_http_trace && catalog_http_trace->size() < 128)
             catalog_http_trace->push_back({{"method", method[0] == L'P' ? "POST" : "GET"}, {"http_status", nullptr}, {"stage", "request-construction"}});
@@ -171,10 +168,7 @@ class MediaFireHttp {
         DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof autologon))
             fail("credential policy");
-        // Compressed on the wire (owner decisions 2026-12-05): only for requests that ask for HTML or
-        // JSON - pages and API replies - WinHTTP asks for gzip/deflate and decodes; the byte caps apply
-        // to the decoded body. Archive bytes (ranged reads, full downloads) stay identity-encoded, as
-        // does everything when the option is unavailable.
+        // gzip/deflate for HTML and JSON only; the byte caps apply to the decoded body.
         auto sent = headers;
         constexpr std::wstring_view identity = L"Accept-Encoding: identity\r\n";
         const bool text = sent.find(L"Accept: text/html") != sent.npos || sent.find(L"Accept: application/json") != sent.npos;
@@ -444,9 +438,7 @@ public:
             });
     }
 
-    // What the transport measured for one response, read after its body (owner decisions
-    // 2026-12-05: provenance with each cached page): status, HTTP version, body bytes on the wire
-    // and decoded. Keys WinHTTP cannot report are left out.
+    // Read after the body; keys WinHTTP cannot report are left out.
     static discovery::Json transfer_provenance(HINTERNET request, DWORD status) {
         discovery::Json measured{{"status", status}};
 #ifdef WINHTTP_OPTION_HTTP_PROTOCOL_USED
@@ -475,8 +467,6 @@ public:
         return measured;
     }
 
-    // A catalog page with its referrer, under the referring page's policy, and what fetching it
-    // cost: the page's own policy and the transport's measurements (elapsed: request to body end).
     template<typename Allowed>
     discovery::PageFetch catalog_page_fetch(const std::string& url, std::size_t cap, Allowed allowed,
                                             const std::string& referrer, const std::string& policy) {

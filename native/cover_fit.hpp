@@ -1,15 +1,12 @@
 #pragma once
 
-// A cover in its tile (owner, 2026-12-05): kept in shape and centred, never stretched to a square,
-// and any real size accepted - only empty or hostile dimensions are refused. Portable; the search
-// window decodes each cover straight to its placement.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 namespace doujin::cover_fit {
 
-inline constexpr std::uint32_t largest_side = 16384;  // hostile files only; real covers are far below
+inline constexpr std::uint32_t largest_side = 16384;  // bound for hostile files only
 
 struct Placement {
     int x, y, width, height;

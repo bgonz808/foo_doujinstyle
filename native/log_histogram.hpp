@@ -1,8 +1,5 @@
 #pragma once
 
-// Time labels for the statistics chart's axis (owner request 2026-12-04): whole microseconds,
-// milliseconds or seconds. (The fixed tenth-decade bins that lived here were replaced by the
-// zoomable chart, stats_view.hpp, which bins raw samples at the view's resolution.)
 #include <cmath>
 #include <string>
 

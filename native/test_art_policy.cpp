@@ -1,8 +1,4 @@
-// Now Playing's pecking order (USER DECISIONS 2026-12-05): specificity first - art embedded in the
-// track, then the track's own folder in the archive, then folders above it, then the release page
-// (less specific: a release can be a whole discography) - with a 500 px floor: a more specific
-// picture under 500 px on its long side gives way to a less specific one at least twice its size.
-// Within one level the largest picture wins; the site icon is never album art.
+// Now Playing art: a picture under the floor gives way to a less specific one twice its size.
 #include "art_policy.hpp"
 #include <cassert>
 #include <string>

@@ -182,7 +182,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
     std::set<std::int64_t> offers_seen;
     Json dispatch_request{{"operation", "catalog_index_dispatch"},
           {"ids", ids}, {"workers", options.workers}, {"stream_events", true}};
-    if (!options.artwork.empty()) dispatch_request["artwork"] = options.artwork;  // release pages' own covers
+    if (!options.artwork.empty()) dispatch_request["artwork"] = options.artwork;
     const auto dispatch = request(dispatch_request,
         [&](const Json& event) {
             if (!event.is_object() || !event.contains("id") ||
@@ -196,7 +196,6 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
                 throw std::runtime_error("Malformed native committed offer event");
             offered.push_back(event);
             emit("  " + event.at("id").dump() + "   Offer response committed");
-            // Its release page was read: the tile may now have the page's own cover.
             if (!options.artwork.empty()) emit("\x1d" + event.at("id").dump());
         });
     if (!dispatch.is_object() || dispatch.value("cancelled", true) ||
@@ -345,8 +344,7 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
             header += std::string("  •  ") + (batch.at("cache_hit") == true ? "cached" : "saved") +
                 " by native catalog";
             emit(header);
-            // Progress for the window's results header (owner decisions 2026-12-05): the page, a tab,
-            // the pages expected from the match count within the cap (0 when the site gave none).
+            // Progress: page, tab, pages expected (0 when the site gave no match count).
             std::size_t expected = 0;
             if (!total.is_null())
                 expected = std::min<std::size_t>(static_cast<std::size_t>(options.pages),

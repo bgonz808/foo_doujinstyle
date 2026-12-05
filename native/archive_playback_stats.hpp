@@ -70,13 +70,10 @@ private:
 inline ArchivePlaybackStats archive_playback_stats;
 // Every start and seek this session, for the preferences page's time-to-first-audio charts.
 inline stats::StartLog start_log;
-// Playback reads that waited on the network (the next chunk) and archive requests (owner decisions
-// 2026-12-05, #160): a log of their own, so steady playback never pushes starts out.
+// Separate from start_log so steady playback never pushes starts out.
 inline stats::StartLog read_log;
-// Repaints of the search results and the statistics chart (the renderer decision, by data): a log
-// of its own, which the chart watches only while it shows paints, so drawing never feeds itself.
+// Separate so drawing the chart never feeds itself.
 inline stats::StartLog paint_log;
-// Golden-path checks of completed file and CUE starts this session (start_path.hpp).
 inline std::atomic<std::uint64_t> paths_checked{0}, paths_mismatched{0};
 
 inline void record_paint(int what, std::chrono::steady_clock::duration took) noexcept {

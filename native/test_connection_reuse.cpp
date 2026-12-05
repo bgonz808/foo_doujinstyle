@@ -1,7 +1,4 @@
-// Connection reuse is learned per host (owner decisions 2026-12-05, #160): MEGA's storage nodes
-// answered requests on a reused connection only after ~20 s, against 0.29 s on a new one. A host
-// whose reused connections stall gets a new connection per request for the rest of the session.
-// Nothing names a host: the requests' own times decide, so any hoster behaving so is handled alike.
+// Connection reuse is learned per host from the requests' own times.
 #include "connection_reuse.hpp"
 #include <cassert>
 
@@ -16,7 +13,7 @@ int main() {
     assert(!healthy.record(false, 0.25));
     assert(healthy.reuse());
 
-    // MEGA's pattern: the first reused request that stalls turns reuse off, once.
+    // The first reused request that stalls turns reuse off, once.
     Health mega;
     mega.record(true, 0.29);
     mega.record(true, 0.31);

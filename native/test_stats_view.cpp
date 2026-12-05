@@ -1,9 +1,4 @@
-// Zoomable time histogram (owner decisions 2026-12-04): drawn from the slice's bins (80 per decade,
-// sparse_histogram.hpp), so a view can be any log range of 100 us-100 s; bars of 10, 20, 40 or 80 per
-// decade (the finest that keeps bars at least 6 px wide: the full view looks as before, zooming in
-// reveals up to 80), each an exact sum of bins; the initial view fits the data to whole decades;
-// scroll zooms around the pointer, dragging pans; quantiles within a bin; starts outside the view
-// are counted at its edges.
+// Zoomable log histogram: views, resolution, layout, quantiles and the bytes axis.
 #include "stats_view.hpp"
 #include <cassert>
 #include <cmath>
@@ -21,8 +16,7 @@ int main() {
     using stats::Prior;
     using stats::Timed;
     using stats::bin_samples;
-    // Views: full, fitted to the data's decades, zoomed and panned, always inside 100 us-1000 s (owner,
-    // 2026-12-05: MEGA's 103 s starts "draws off the right side" of a 100 s axis).
+    // Views: full, fitted to the data's decades, zoomed and panned, always inside 100 us-1000 s.
     const auto full = charts::full_view();
     assert(full.low == 100 && full.high == 1e9);
     assert(charts::fit_view(stats::Binned{}).low == 100 && charts::fit_view(stats::Binned{}).high == 1e9);
@@ -94,8 +88,7 @@ int main() {
     assert(has_3s);
     for (const auto& mark : wide_plot.grid) assert(mark.label != "3 s");
 
-    // Markers and boxes from the slice's bins (not only the view), within a bin of the exact value:
-    // a bin is 10 px wide here.
+    // Markers and boxes from the slice's bins, within a bin (10 px here) of the exact value.
     const auto x_of = [&](double us) { return static_cast<int>(std::lround(charts::x_at(us, fitted, 0, 800))); };
     assert(plot.median_x && plot.p95_x && *plot.p95_x > *plot.median_x);
     assert(std::abs(*plot.median_x - x_of(1'100'000)) <= 10);
@@ -104,8 +97,7 @@ int main() {
            known->q3 <= known->high);
     assert(plot.boxes[static_cast<std::size_t>(Prior::nothing)]);  // the 200 s start has a box (at the edge)
     assert(plot.boxes[stats::priors]);                                      // all shown
-    // Stages: each stage its own category on the same axis, and the All shown row and markers from the
-    // starts' own times (the stages add up to time to first audio), not from the stages pooled.
+    // Stages: All shown and markers from the starts' own times, not the stages pooled.
     stats::Binned staged;
     staged.add_stages({100'000, 0, 0, 0, 0, 0, 1'000'000, 0}, 3'000'000);
     staged.add_stages({0, 0, 0, 0, 0, 0, 1'000'000, 0}, 3'000'000);
@@ -114,8 +106,7 @@ int main() {
     assert(stage_plot.boxes[0] && stage_plot.boxes[6] && stage_plot.boxes[stats::priors]);
     assert(std::abs(*stage_plot.median_x - full_x(3'000'000)) <= 2 && std::abs(stage_plot.boxes[stats::priors]->median - full_x(3'000'000)) <= 2);
 
-    // A bytes axis (owner decisions 2026-12-05: cursor windows and jumps): 1 KiB-4 GiB, grid lines on
-    // powers of two labelled in IEC units; zoom, pan and fit work the same.
+    // A bytes axis: 1 KiB-4 GiB, powers of two in IEC units.
     const auto& bytes = charts::bytes_axis;
     const auto all_bytes = charts::full_view(bytes);
     assert(all_bytes.low == 1024 && all_bytes.high == 4294967296.0);
@@ -138,8 +129,7 @@ int main() {
     for (const auto& bar : eight.bars) in_seventh += bar.counts[6];
     assert(in_seventh == 1 && eight.boxes[6] && eight.boxes[stats::priors]);
 
-    // One category with data: its own row says it all, so no "All shown" row (owner request
-    // 2026-12-04); the median and p95 markers stay.
+    // One category with data: no All shown row; the median and p95 markers stay.
     const std::vector<Timed> lone{{1'000'000, Prior::cached}, {2'000'000, Prior::cached}};
     const auto single = charts::lay_out(bin_samples(lone), fitted, 0, 800, 0, 100, measure, 4);
     assert(single.boxes[static_cast<std::size_t>(Prior::cached)] && !single.boxes[stats::priors]);
