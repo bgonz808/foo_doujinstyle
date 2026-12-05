@@ -401,7 +401,10 @@ class NativePublisherTests(unittest.TestCase):
             actual = export(cache, paths[1], [26], structured=True)
             self.assertEqual(export(cache, paths[1], [26], structured=True)["written"], 0)
         self.assertEqual(expected, actual)
-        content = lambda root: {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*.djt")}
+        # BITRATE_KBPS deliberately differs (native counts audio only); its spec is test_audio_bitrate.cpp.
+        content = lambda root: {p.relative_to(root).as_posix(): b"".join(
+            line for line in p.read_bytes().splitlines(keepends=True) if not line.startswith(b"BITRATE_KBPS="))
+            for p in root.rglob("*.djt")}
         self.assertEqual(len(content(paths[0])), 2)
         self.assertIn(survivor, content(paths[1]))
         self.assertTrue(any(b"TRACKNUMBER=2\n" in data for data in content(paths[1]).values()))

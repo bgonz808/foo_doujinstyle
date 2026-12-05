@@ -125,38 +125,6 @@ def legacy_zip_name(item):
     return path
 
 
-def audio_average_bps(existing, observed, stream, size, duration):
-    """Parity oracle for reference_projection.hpp audio_average_bps: audio, not tags and art."""
-    def probe(key):
-        value = observed.get(key)
-        return existing.get(key) if value is None else value
-
-    codec = stream.get("codec")
-    if codec in ("PCM", "IEEE float PCM") and stream.get("nominal_bitrate_bps"):
-        return stream["nominal_bitrate_bps"]
-    if duration and duration > 0 and isinstance(size, int) and size >= 0 and codec in ("FLAC", "MP3"):
-        metadata = 0
-        if codec == "FLAC":
-            metadata = 42
-            points = probe("seek_table_entries")
-            if isinstance(points, int) and points >= 0:
-                metadata += 4 + 18 * points
-            for picture in probe("artwork") or []:
-                block = picture.get("block_bytes")
-                if picture.get("source") == "FLAC PICTURE" and isinstance(block, int) and block >= 0:
-                    metadata += 4 + block
-        elif isinstance(probe("id3v2_bytes"), int) and probe("id3v2_bytes") >= 0:
-            metadata = probe("id3v2_bytes")
-        if metadata < size:
-            return (size - metadata) * 8 / duration
-    average = stream.get("file_average_bitrate_bps")
-    if average:
-        return average
-    if duration and duration > 0 and isinstance(size, (int, float)):
-        return size * 8 / duration
-    return None
-
-
 @standalone_only
 def descriptor_filename(release_id, item, cache, output, output_key):
     previous = legacy_zip_name(item)
@@ -256,8 +224,9 @@ def make_descriptor(release, item, url, archive, tracks, *, album_artist=None, a
     }
     if stream.get("duration_seconds"):
         meta["DURATION_MS"] = round(stream["duration_seconds"] * 1000)
-        average = audio_average_bps(existing, observed, stream, item.get("uncompressed_bytes"),
-                                    stream["duration_seconds"])
+        average = stream.get("file_average_bitrate_bps")
+        if average is None and item.get("uncompressed_bytes"):
+            average = item["uncompressed_bytes"] * 8 / stream["duration_seconds"]
         if average:
             meta["BITRATE_KBPS"] = round(average / 1000)
     if clean(member) != member:
