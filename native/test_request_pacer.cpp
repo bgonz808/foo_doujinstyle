@@ -36,7 +36,8 @@ int main() {
     for (std::size_t i = 1; i < slots.size(); ++i) assert(slots[i] - slots[i - 1] == 250ms);
 
     // DoujinStyle's pace: a named rate, as an interval.
-    assert(doujin::site_requests_per_second >= 1 && doujin::site_requests_per_second <= 5);
+    // Owner decision 2026-12-05: "6 per second burst is admissible for Doujinstyle".
+    static_assert(doujin::site_requests_per_second == 6);
     assert(doujin::site_pacer().interval() == std::chrono::duration_cast<Clock::duration>(1s) / doujin::site_requests_per_second);
 
     // wait() sleeps until the reserved slot.
