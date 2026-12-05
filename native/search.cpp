@@ -6,6 +6,8 @@
 #include "job_accounting.hpp"
 #include "archive_playback_stats.hpp"
 #include "prefs_layout.hpp"
+#include "stats_chart.hpp"
+#include "trace_time.hpp"
 #include "doujin_settings.hpp"
 #include "descriptor.hpp"
 #include "heal_settle.hpp"
@@ -56,6 +58,8 @@ constexpr int id_sort = 140, id_tag_filter = 141, id_format_filter = 142, id_rea
 constexpr int id_sort_label = 144, id_tag_clear = 145, id_format_clear = 146;
 constexpr int id_pref_catalog_title = 147, id_pref_tracks_title = 148, id_pref_tracks_hint = 149;
 constexpr int id_pref_order_title = 150, id_pref_order = 151;
+constexpr int id_stats_title = 152, id_stats_summary = 153, id_stats_kind = 154, id_stats_host = 155;
+constexpr int id_stats_storage = 156, id_stats_format = 157, id_stats_window = 158, id_stats_chart = 159;
 constexpr std::array layer_labels{L"Browse pages", L"Release details", L"Download links",
                                   L"ZIP directories", L"Track metadata", L"Covers"};
 // These indices are persisted as a bitmask. The worker deepens the catalog before browsing.
@@ -270,6 +274,246 @@ std::wstring catalog_order_text() {
 void open_index_status(HWND owner);
 void configure_catalog_queue();
 
+// The preferences page's session histogram (owner request 2026-12-04): time to first audio or to
+// a seek's first audio, stacked by what was known beforehand, on the shared microsecond log axis
+// with 1-2-5 grid lines (stats_chart.hpp computes every position). Colours: the dataviz reference
+// palette's first four slots, validated for both surfaces (adjacent CVD dE >= 11, light contrast
+// relieved by the legend's labels and the summary line); high contrast uses system colours and
+// hatching, so a category never depends on colour alone.
+class StatsChart {
+public:
+    enum class What { first_audio, file_starts, cue_starts, seeks };
+    What what = What::first_audio;
+    doujin::stats::Slice slice{};
+    bool dark = false;
+    HWND summary = nullptr;
+
+    static HWND create(HWND parent, int id, StatsChart* self) {
+        static const ATOM atom = [] {
+            WNDCLASSW type{};
+            type.lpfnWndProc = procedure;
+            type.hInstance = core_api::get_my_instance();
+            type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            type.lpszClassName = L"DoujinStyleStatsChart";
+            return RegisterClassW(&type);
+        }();
+        if (!atom) return nullptr;
+        return CreateWindowExW(0, L"DoujinStyleStatsChart", L"Time to first audio histogram", WS_CHILD | WS_VISIBLE,
+                               0, 0, 0, 0, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                               core_api::get_my_instance(), self);
+    }
+
+    std::array<doujin::stats::Histogram, doujin::stats::priors> query() const {
+        using doujin::stats::Kind;
+        auto filter = slice;
+        const auto one = [&](Kind kind) {
+            filter.kind = kind;
+            return doujin::start_log.histograms(filter);
+        };
+        if (what == What::seeks) return one(Kind::seek);
+        if (what == What::file_starts) return one(Kind::file_start);
+        if (what == What::cue_starts) return one(Kind::cue_track);
+        auto both = one(Kind::file_start);
+        const auto cue = one(Kind::cue_track);
+        for (std::size_t prior = 0; prior < both.size(); ++prior) both[prior].merge(cue[prior]);
+        return both;
+    }
+
+    // The summary line: the whole slice, or the bar under the pointer. Also the chart's text.
+    void describe() const {
+        if (!summary) return;
+        const auto data = query();
+        doujin::stats::Histogram all;
+        for (const auto& series : data) all.merge(series);
+        const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
+        std::wstring text;
+        if (hover_ >= 0 && hover_ < doujin::stats::bins && all.count(hover_)) {
+            const auto low = doujin::stats::lower_edge(hover_), high = doujin::stats::lower_edge(hover_ + 1);
+            text = hover_ == 0 ? L"under " + wide(doujin::trace_duration(high / 1e6))
+                 : hover_ == doujin::stats::bins - 1 ? wide(doujin::trace_duration(low / 1e6)) + L" or more"
+                 : wide(doujin::trace_duration(low / 1e6)) + L"\x2013" + wide(doujin::trace_duration(high / 1e6));
+            text += L": " + std::to_wstring(all.count(hover_)) + noun;
+        } else if (all.total()) {
+            text = std::to_wstring(all.total()) + noun + L" \x00b7 median " +
+                   wide(doujin::trace_duration(*all.quantile(0.5) / 1e6)) + L" \x00b7 p95 " +
+                   wide(doujin::trace_duration(*all.quantile(0.95) / 1e6));
+        } else {
+            text = L"No" + noun + L" yet this session";
+        }
+        SetWindowTextW(summary, text.c_str());
+    }
+
+private:
+    struct Colors {
+        COLORREF surface, text, muted, grid;
+        std::array<COLORREF, doujin::stats::priors> series;
+        bool hatch;
+    };
+
+    Colors colors() const {
+        HIGHCONTRASTW contrast{};
+        contrast.cbSize = sizeof contrast;
+        if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof contrast, &contrast, 0) &&
+            (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+            const auto text = GetSysColor(COLOR_WINDOWTEXT);
+            return {GetSysColor(COLOR_WINDOW), text, text, text, {text, text, text, text}, true};
+        }
+        if (dark)
+            return {RGB(0x20, 0x20, 0x20), RGB(0xef, 0xef, 0xef), RGB(0x9c, 0x9c, 0x9c), RGB(0x3a, 0x3a, 0x3a),
+                    {RGB(0x33, 0x8c, 0xed), RGB(0xe7, 0x66, 0x24), RGB(0x00, 0xa8, 0x88), RGB(0xd2, 0x8e, 0x05)}, false};
+        return {GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_WINDOWTEXT), RGB(0x66, 0x66, 0x66), RGB(0xd9, 0xd9, 0xd9),
+                {RGB(0x25, 0x7d, 0xe0), RGB(0xf4, 0x72, 0x30), RGB(0x00, 0xb8, 0x94), RGB(0xf2, 0xa6, 0x00)}, false};
+    }
+
+    static LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM wp, LPARAM lp) noexcept {
+        if (msg == WM_NCCREATE) {
+            const auto create = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto* self = reinterpret_cast<StatsChart*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        try {
+            if (self && msg == WM_PAINT) {
+                self->paint(window);
+                return 0;
+            }
+            if (msg == WM_ERASEBKGND) return 1;
+            if (self && msg == WM_MOUSEMOVE) {
+                const int x = static_cast<short>(LOWORD(lp));
+                const auto slot = static_cast<double>(self->right_ - self->left_) / doujin::stats::bins;
+                const int bin = slot > 0 && x >= self->left_ && x < self->right_
+                    ? static_cast<int>((x - self->left_) / slot) : -1;
+                if (bin != self->hover_) {
+                    self->hover_ = bin;
+                    TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
+                    TrackMouseEvent(&track);
+                    InvalidateRect(window, nullptr, FALSE);
+                    self->describe();
+                }
+                return 0;
+            }
+            if (self && msg == WM_MOUSELEAVE) {
+                self->hover_ = -1;
+                InvalidateRect(window, nullptr, FALSE);
+                self->describe();
+                return 0;
+            }
+        } catch (...) {
+        }
+        return DefWindowProcW(window, msg, wp, lp);
+    }
+
+    void paint(HWND window) {
+        PAINTSTRUCT ps{};
+        const auto target = BeginPaint(window, &ps);
+        RECT client{};
+        GetClientRect(window, &client);
+        const auto canvas = CreateCompatibleDC(target);
+        const auto bitmap = CreateCompatibleBitmap(target, std::max<LONG>(client.right, 1), std::max<LONG>(client.bottom, 1));
+        const auto old_bitmap = SelectObject(canvas, bitmap);
+        const auto font = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
+        const auto old_font = font ? SelectObject(canvas, font) : nullptr;
+        const auto palette = colors();
+        const auto fill = [&](RECT box, COLORREF color, int hatch = -1) {
+            const auto brush = hatch >= 0 ? CreateHatchBrush(hatch, color) : CreateSolidBrush(color);
+            FillRect(canvas, &box, brush);
+            DeleteObject(brush);
+        };
+        const auto line = [&](int x0, int y0, int x1, int y1, COLORREF color, int style = PS_SOLID) {
+            const auto pen = CreatePen(style, 1, color);
+            const auto old = SelectObject(canvas, pen);
+            MoveToEx(canvas, x0, y0, nullptr);
+            LineTo(canvas, x1, y1);
+            SelectObject(canvas, old);
+            DeleteObject(pen);
+        };
+        const auto extent = [&](const std::wstring& text) {
+            SIZE size{};
+            GetTextExtentPoint32W(canvas, text.c_str(), static_cast<int>(text.size()), &size);
+            return size;
+        };
+        const auto write = [&](int x, int y, const std::wstring& text, COLORREF color) {
+            SetTextColor(canvas, color);
+            TextOutW(canvas, x, y, text.c_str(), static_cast<int>(text.size()));
+        };
+        fill(client, palette.surface);
+        SetBkMode(canvas, TRANSPARENT);
+        const auto data = query();
+        const int text_height = extent(L"0").cy;
+        // Legend: every series named with its count (identity is never colour alone).
+        constexpr std::array<const wchar_t*, doujin::stats::priors> names{L"Nothing known", L"Warm session",
+                                                                           L"Start known", L"Cached"};
+        constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
+        int x = 0;
+        for (std::size_t prior = 0; prior < names.size(); ++prior) {
+            const auto label = std::wstring(names[prior]) + L" " + std::to_wstring(data[prior].total());
+            const int swatch = std::max(text_height - 4, 6);
+            fill({x, (text_height - swatch) / 2, x + swatch, (text_height - swatch) / 2 + swatch}, palette.series[prior],
+                 palette.hatch ? hatches[prior] : -1);
+            write(x + swatch + 4, 0, label, palette.text);
+            x += swatch + 4 + extent(label).cx + 12;
+        }
+        std::vector<int> widths;
+        for (const auto& mark : doujin::stats::grid_125()) widths.push_back(extent(wide(mark.label)).cx);
+        const int top = text_height + 4, bottom = client.bottom - text_height - 3;
+        left_ = 0;
+        right_ = client.right;
+        if (bottom - top < 8 || right_ - left_ < doujin::stats::bins) {
+            finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
+            return;
+        }
+        const auto plot = doujin::charts::lay_out(data, left_, right_, top, bottom, widths, 6);
+        for (const auto& mark : plot.grid) {
+            line(mark.x, top, mark.x, bottom, palette.grid);
+            if (mark.label_left) write(*mark.label_left, bottom + 2, wide(mark.label), palette.muted);
+        }
+        line(left_, bottom, right_, bottom, palette.muted);
+        for (int bin = 0; bin < static_cast<int>(plot.bars.size()); ++bin) {
+            const auto& bar = plot.bars[static_cast<std::size_t>(bin)];
+            int y = bottom;
+            for (std::size_t prior = 0; prior < bar.heights.size(); ++prior) {
+                const int height = bar.heights[prior];
+                if (!height) continue;
+                fill({bar.left, y - height, bar.right, y}, palette.series[prior], palette.hatch ? hatches[prior] : -1);
+                y -= height;
+                // A 1 px surface gap above a segment that has another on top of it.
+                bool more = false;
+                for (auto next = prior + 1; next < bar.heights.size(); ++next) more = more || bar.heights[next] > 0;
+                if (more && height >= 3) line(bar.left, y, bar.right, y, palette.surface);
+            }
+            if (bin == hover_ && y < bottom) {
+                const auto pen = CreatePen(PS_SOLID, 1, palette.text);
+                const auto old_pen = SelectObject(canvas, pen);
+                const auto old_brush = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+                Rectangle(canvas, bar.left - 1, y - 1, bar.right + 1, bottom + 1);
+                SelectObject(canvas, old_brush);
+                SelectObject(canvas, old_pen);
+                DeleteObject(pen);
+            }
+        }
+        if (plot.median_x) line(*plot.median_x, top, *plot.median_x, bottom, palette.text);
+        if (plot.p95_x) line(*plot.p95_x, top, *plot.p95_x, bottom, palette.text, PS_DOT);
+        if (plot.peak) write(2, top, std::to_wstring(plot.peak), palette.muted);
+        else {
+            const std::wstring empty = what == What::seeks ? L"No seeks yet this session" : L"No starts yet this session";
+            const auto size = extent(empty);
+            write((client.right - size.cx) / 2, top + (bottom - top - size.cy) / 2, empty, palette.muted);
+        }
+        finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
+    }
+
+    static void finish(HWND window, HDC target, PAINTSTRUCT& ps, HDC canvas, HBITMAP bitmap, HGDIOBJ old_bitmap,
+                       HGDIOBJ old_font, const RECT& client) {
+        BitBlt(target, 0, 0, client.right, client.bottom, canvas, 0, 0, SRCCOPY);
+        if (old_font) SelectObject(canvas, old_font);
+        SelectObject(canvas, old_bitmap);
+        DeleteObject(bitmap);
+        DeleteDC(canvas);
+        EndPaint(window, &ps);
+    }
+
+    int hover_ = -1, left_ = 0, right_ = 0;
+};
+
 class StoragePreferences : public preferences_page_instance {
 public:
     explicit StoragePreferences(preferences_page_callback::ptr callback) : callback_(std::move(callback)) {}
@@ -344,7 +588,10 @@ private:
                 if ((id == id_cache || id == id_output || id == id_pref_order) && HIWORD(wp) == EN_CHANGE)
                     self->callback_->on_state_changed();
                 if (id == id_bangumi && HIWORD(wp) == BN_CLICKED) self->callback_->on_state_changed();
+                if (is_list(id) && HIWORD(wp) == CBN_SELCHANGE) self->refilter();
             }
+            if (msg == WM_TIMER && wp == stats_timer && self->ready_) self->refresh();
+            if (msg == WM_DESTROY) KillTimer(window, stats_timer);
             if (msg == WM_DESTROY && self->folder_icon_) {
                 DestroyIcon(self->folder_icon_);
                 self->folder_icon_ = nullptr;
@@ -376,7 +623,21 @@ private:
         Placed{doujin::prefs_layout::order_edit, id_pref_order},
         Placed{doujin::prefs_layout::index_status, id_pref_status},
         Placed{doujin::prefs_layout::bangumi, id_bangumi},
+        Placed{doujin::prefs_layout::stats_title, id_stats_title},
+        Placed{doujin::prefs_layout::stats_summary, id_stats_summary},
+        Placed{doujin::prefs_layout::stats_kind, id_stats_kind},
+        Placed{doujin::prefs_layout::stats_host, id_stats_host},
+        Placed{doujin::prefs_layout::stats_storage, id_stats_storage},
+        Placed{doujin::prefs_layout::stats_format, id_stats_format},
+        Placed{doujin::prefs_layout::stats_window, id_stats_window},
+        Placed{doujin::prefs_layout::stats_plot, id_stats_chart},
     };
+    // Drop-down lists are created taller than their row: the extra is the opened list.
+    static constexpr int list_extra = 96;
+    static bool is_list(int id) {
+        return id == id_stats_kind || id == id_stats_host || id == id_stats_storage || id == id_stats_format ||
+               id == id_stats_window;
+    }
 
     void init() {
         const auto catalog = configured_path(cache_path, default_catalog), tracks = configured_path(export_path, default_output);
@@ -427,9 +688,57 @@ private:
         tip(tracks_folder, L"Open tracks folder");
         tip(status, L"Index coverage and idle backfill");
         tip(order, L"First available source wins: track, release, lookup, album");
+        // Session statistics: what to chart, then filters; the summary is the chart's text.
+        add(L"STATIC", L"Session statistics", SS_NOPREFIX, id_stats_title, stats_title);
+        chart_.summary = add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, id_stats_summary, stats_summary);
+        const auto list = [&](int id, doujin::prefs_layout::Slot slot, std::initializer_list<const wchar_t*> items) {
+            auto box = boxes[slot];
+            box.bottom += list_extra;
+            const auto child = make_control(window_, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, id,
+                                            {box.left, box.top, box.right, box.bottom});
+            SendMessageW(child, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), TRUE);
+            for (const auto* item : items) SendMessageW(child, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
+            SendMessageW(child, CB_SETCURSEL, 0, 0);
+        };
+        list(id_stats_kind, stats_kind, {L"Time to first audio", L"\x2013 whole files", L"\x2013 CUE tracks",
+                                         L"Seek to first audio"});
+        list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
+        list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
+        list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
+        list(id_stats_window, stats_window, {L"Session", L"Recent"});
+        StatsChart::create(window_, id_stats_chart, &chart_);
         hooks_.AddDialogWithControls(window_);
+        chart_.dark = static_cast<bool>(hooks_);
+        chart_.describe();
+        seen_starts_ = doujin::start_log.size();
+        SetTimer(window_, stats_timer, 1000, nullptr);
         ready_ = true;
         layout();
+    }
+
+    // A filter changed: read every list into the chart's slice.
+    void refilter() {
+        const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
+        using namespace doujin::stats;
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 3));
+        const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
+        chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
+        chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
+        chart_.slice.format = format > 0 ? std::optional<Format>(static_cast<Format>(format - 1)) : std::nullopt;
+        chart_.slice.recent_only = pick(id_stats_window) == 1;
+        InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
+        chart_.describe();
+    }
+
+    // Once a second: redraw only when a start was recorded (or the theme changed).
+    void refresh() {
+        const auto starts = doujin::start_log.size();
+        const bool dark = static_cast<bool>(hooks_);
+        if (starts == seen_starts_ && dark == chart_.dark) return;
+        seen_starts_ = starts;
+        chart_.dark = dark;
+        InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
+        chart_.describe();
     }
 
     void layout() {
@@ -439,7 +748,7 @@ private:
                                                        static_cast<int>(client.bottom * 8 / units.bottom));
         for (const auto& [slot, id] : placed) {
             const auto& box = boxes[slot];
-            RECT bounds{box.left, box.top, box.right, box.bottom};
+            RECT bounds{box.left, box.top, box.right, box.bottom + (is_list(id) ? list_extra : 0)};
             MapDialogRect(window_, &bounds);
             MoveWindow(GetDlgItem(window_, id), bounds.left, bounds.top,
                        std::max<LONG>(0, bounds.right - bounds.left), bounds.bottom - bounds.top, TRUE);
@@ -496,6 +805,9 @@ private:
     }
 
     static constexpr short nominal_width = 300, nominal_height = 208;
+    static constexpr UINT_PTR stats_timer = 1;
+    StatsChart chart_;
+    std::size_t seen_starts_ = 0;
     HWND window_ = nullptr;
     HWND tips_ = nullptr;
     HICON folder_icon_ = nullptr;

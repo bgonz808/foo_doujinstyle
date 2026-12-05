@@ -80,11 +80,12 @@ inline std::size_t one_to_drop(std::span<const Label> labels, std::span<const st
     std::size_t from_middle = shown.size();
     for (std::size_t place = 1; place + 1 < shown.size(); ++place) {
         const int tick = labels[shown[place]].tick;
-        const int near = std::min(tick - labels[shown[place - 1]].tick, labels[shown[place + 1]].tick - tick);
+        // (Renamed from "near": windows.h defines near as a macro.)
+        const int closest = std::min(tick - labels[shown[place - 1]].tick, labels[shown[place + 1]].tick - tick);
         const std::size_t twice = place * 2;
         const std::size_t off = twice > shown.size() - 1 ? twice - (shown.size() - 1) : (shown.size() - 1) - twice;
-        if (near < nearest || (near == nearest && off < from_middle)) {
-            nearest = near;
+        if (closest < nearest || (closest == nearest && off < from_middle)) {
+            nearest = closest;
             from_middle = off;
             drop = place;
         }
