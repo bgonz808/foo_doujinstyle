@@ -100,7 +100,7 @@ class NativeHealCLI(unittest.TestCase):
         first = self.heal([START1, START2], url=url)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(len(self.announced(first)), 3)
-        self.assertEqual(self.bitrates(), {"1": "500", "2": "900", "3": "900"})
+        self.assertEqual(self.bitrates(), {"1": "500", "2": "836", "3": "836"})
         self.assertTrue(all(line.startswith("\x195\t") for line in self.announced(first)))
 
         # More points (merged with the catalog's): only the tracks that changed are announced.
@@ -124,7 +124,7 @@ class NativeHealCLI(unittest.TestCase):
     def test_other_member_identity_never_changes_the_bitrates(self):
         result = self.heal([START1, START2, START3], crc=CRC ^ 1)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.bitrates(), {"1": "900", "2": "900", "3": "900"})
+        self.assertEqual(self.bitrates(), {"1": "836", "2": "836", "3": "836"})
 
     def test_arguments_fail_closed(self):
         url = self.url()

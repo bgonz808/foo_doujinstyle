@@ -156,6 +156,8 @@ timed catalog_index_plan_run build-linux/test_catalog_index_plan
 # Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
 timed measured_seek_maps_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
 timed measured_seek_maps_run build-linux/test_measured_seek_maps
+timed audio_bitrate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_audio_bitrate.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_audio_bitrate
+timed audio_bitrate_run build-linux/test_audio_bitrate
 # Hand matchers that replaced std::regex, checked against the former regexes (test-only oracles).
 timed hand_matchers_compile "$CXX" -std=c++20 -O1 -g0 -Wall -Wextra -Werror -I native native/test_hand_matchers.cpp -o build-linux/test_hand_matchers
 timed hand_matchers_run build-linux/test_hand_matchers

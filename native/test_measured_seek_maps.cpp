@@ -24,7 +24,8 @@ bool has_table(sqlite3* db) {
 }
 
 // A 30 s, 44.1 kHz CUE image (4096-sample frames) whose three tracks are 500, 1200 and 800 kbps
-// by their byte spans; the image as a whole averages 900 kbps by the probe.
+// by their byte spans; the image's audio averages 836 kbps (3,133,192 bytes after its 42-byte
+// header, over 30 s), though the probe's whole-file figure says 900.
 constexpr std::uint64_t audio_offset = 8234, total_samples = 1323000;
 constexpr std::uint64_t member_size = audio_offset + 2125000 + 1000000;
 constexpr std::uint32_t member_crc = 0x1234abcd;
@@ -114,25 +115,25 @@ int main() {
     assert(refused && for_url(db, url).at(member).map.points.size() == 3);
 
     // The projection: each CUE track's own bitrate once both of its ends are measured.
-    assert(bitrates({}) == std::vector<std::string>({"900", "900", "900"}));
+    assert(bitrates({}) == std::vector<std::string>({"836", "836", "836"}));
     const auto all = for_url(db, url);
     assert(bitrates(all) == std::vector<std::string>({"500", "1200", "800"}));
     auto partial = all;
     partial.at(member).map.points = {start1, start2};
-    assert(bitrates(partial) == std::vector<std::string>({"500", "900", "900"}));
+    assert(bitrates(partial) == std::vector<std::string>({"500", "836", "836"}));
     assert(sources({}) == std::vector<std::string>({"disc", "disc", "disc"}));
     assert(sources(all) == std::vector<std::string>({"track", "track", "track"}));
     assert(sources(partial) == std::vector<std::string>({"track", "disc", "disc"}));
     // Only while the member is the one measured (CRC, size) and the stream agrees.
     auto changed = all;
     changed.at(member).crc ^= 1;
-    assert(bitrates(changed) == std::vector<std::string>({"900", "900", "900"}));
+    assert(bitrates(changed) == std::vector<std::string>({"836", "836", "836"}));
     changed = all;
     changed.at(member).size += 1;
-    assert(bitrates(changed) == std::vector<std::string>({"900", "900", "900"}));
+    assert(bitrates(changed) == std::vector<std::string>({"836", "836", "836"}));
     changed = all;
     changed.at(member).map.meta.sample_rate = 48000;
-    assert(bitrates(changed) == std::vector<std::string>({"900", "900", "900"}));
+    assert(bitrates(changed) == std::vector<std::string>({"836", "836", "836"}));
 
     // The member changed at the host: a new identity replaces the old measurement outright.
     assert(record(db, url, member, member_crc + 1, member_size, method_version, map_of({start1}), 15));
