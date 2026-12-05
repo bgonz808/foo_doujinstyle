@@ -17,8 +17,11 @@
 
 namespace doujin {
 
-enum class ReadClass : std::uint8_t { interactive = 0, streaming = 1, metadata = 2, background = 3 };
-enum class ReaderRole : std::uint8_t { playback, metadata, background };
+// Queued in this order (lower first). Bulk: decodes that are not playback - conversions, scans
+// (USER DECISION 2026-12-05, option A) - read at full speed after playback and metadata, never
+// paced by playback nor cancelled with it.
+enum class ReadClass : std::uint8_t { interactive = 0, streaming = 1, metadata = 2, bulk = 3, background = 4 };
+enum class ReaderRole : std::uint8_t { playback, metadata, background, bulk };
 
 // After a playback start/seek request, background requests wait until the session has been
 // quiet this long: a start is a chain of small requests, and a background request slipped into
@@ -35,6 +38,7 @@ inline ReadClass read_class(ReaderRole role, std::uint64_t sequential_bytes) {
     switch (role) {
     case ReaderRole::playback: return stored_read_ahead(sequential_bytes) ? ReadClass::streaming : ReadClass::interactive;
     case ReaderRole::metadata: return ReadClass::metadata;
+    case ReaderRole::bulk: return ReadClass::bulk;
     default: return ReadClass::background;
     }
 }
@@ -44,6 +48,7 @@ inline const char* read_class_name(ReadClass klass) {
     case ReadClass::interactive: return "playback start/seek";
     case ReadClass::streaming: return "playback";
     case ReadClass::metadata: return "metadata";
+    case ReadClass::bulk: return "bulk decode";
     default: return "background";
     }
 }
@@ -53,6 +58,7 @@ inline std::uint64_t class_read_ahead(ReadClass klass, std::uint64_t sequential_
     case ReadClass::streaming: return stored_read_ahead(sequential_bytes);
     case ReadClass::background: return std::min(stored_read_ahead(sequential_bytes), background_window);
     case ReadClass::interactive: return start_window;
+    case ReadClass::bulk: return std::max(stored_read_ahead(sequential_bytes), start_window);
     default: return 0;  // metadata requests exactly what it needs
     }
 }
@@ -87,7 +93,8 @@ public:
         std::lock_guard lock(mutex_);
         if (holder_ || waiting_.empty() || waiting_.begin()->second != ticket) return false;
         const auto klass = static_cast<ReadClass>(waiting_.begin()->first.first);
-        if (klass == ReadClass::background && last_start_ && clock_() - *last_start_ < startup_quiet)
+        if ((klass == ReadClass::background || klass == ReadClass::bulk) && last_start_ &&
+            clock_() - *last_start_ < startup_quiet)
             return false;
         waiting_.erase(waiting_.begin());
         holder_ = ticket;

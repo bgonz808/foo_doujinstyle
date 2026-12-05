@@ -1865,6 +1865,7 @@ public:
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
+            : role_ == doujin::ReaderRole::bulk ? doujin::ReadClass::bulk
             : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
             : (coalescing_ && sequential_ ? doujin::ReadClass::streaming : doujin::ReadClass::interactive);
         if (role_ == doujin::ReaderRole::background) {
@@ -3645,7 +3646,9 @@ private:
     doujin::stats::Storage storage_ = doujin::stats::Storage::plain;
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
     // compete with playback for the archive's one transport.
-    doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::background; }
+    // A decode that is not playback (a conversion, a scan) reads in bulk: full speed after playback,
+    // never paced by it nor cancelled when it moves on (USER DECISION 2026-12-05, option A).
+    doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::bulk; }
     bool trace_bitrate_ = false, reported_native_live_ = false;
     bool sampled_legacy_info_ = false, have_legacy_live_baseline_ = false;
     file_info_impl legacy_live_baseline_, legacy_live_info_;
