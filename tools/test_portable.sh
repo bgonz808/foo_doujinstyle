@@ -149,6 +149,8 @@ timed art_policy_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthrea
 timed art_policy_run build-linux/test_art_policy
 timed id3_tags_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_id3_tags.cpp -o build-linux/test_id3_tags
 timed id3_tags_run build-linux/test_id3_tags
+timed link_estimate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_link_estimate.cpp -o build-linux/test_link_estimate
+timed link_estimate_run build-linux/test_link_estimate
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
