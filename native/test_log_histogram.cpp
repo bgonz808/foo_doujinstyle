@@ -24,7 +24,8 @@ int main() {
     assert(grid.size() == 19);
     assert(grid.front().us == 100 && grid.front().label == "100 \xc2\xb5s");
     assert(grid[1].us == 200 && grid[2].us == 500 && grid[3].us == 1000 && grid[3].label == "1 ms");
-    assert(grid[9].label == "1 s" && grid[10].label == "2 s" && grid.back().us == 100'000'000 && grid.back().label == "100 s");
+    assert(grid[9].label == "100 ms" && grid[12].label == "1 s" && grid[13].label == "2 s");
+    assert(grid.back().us == 100'000'000 && grid.back().label == "100 s");
     // Every grid line sits on (or within 0.6% of) a bin edge, so lines never cut a bar.
     for (const auto& line : grid) {
         const auto edge = lower_edge(bin_of(static_cast<std::uint64_t>(line.us + 0.5)));
