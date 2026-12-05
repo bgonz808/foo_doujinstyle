@@ -168,6 +168,15 @@ int main() {
         assert(staged.details({.kind = Kind::file_start}, {0, 1e18}).at(0).stages[0] == 2'000'000);
     }
 
+    // Paint times (owner decisions 2026-12-05: decide the renderer with data): each repaint of the
+    // search results (list or album art) and of the statistics chart, timed.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::paint)]) == "Paint");
+    assert(category_count(Kind::paint) == 3);
+    assert(std::string_view(category_names(Kind::paint)[0]) == "Results list");
+    assert(std::string_view(category_names(Kind::paint)[1]) == "Album art");
+    assert(std::string_view(category_names(Kind::paint)[2]) == "Statistics chart");
+    assert(!measures_bytes(Kind::paint));
+
     // Cursors (owner decisions 2026-12-05): each network fetch a playback cursor makes - the window it
     // asked for, in bytes - coloured by how the cursor moved; the jump distance travels in `bytes`.
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::cursor)]) == "Cursor");
