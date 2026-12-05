@@ -113,6 +113,8 @@ timed link_reuse_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I nati
 timed link_reuse_run build-linux/test_link_reuse
 timed sqlite_config_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I build-linux/sqlite native/test_sqlite_config.cpp build-linux/sqlite3.o -o build-linux/test_sqlite_config
 timed sqlite_config_run build-linux/test_sqlite_config
+timed heal_settle_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_heal_settle.cpp -o build-linux/test_heal_settle
+timed heal_settle_run build-linux/test_heal_settle
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
