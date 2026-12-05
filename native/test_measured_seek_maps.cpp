@@ -44,9 +44,9 @@ std::vector<std::uint8_t> map_of(std::vector<SeekPoint> points, Metadata m = ima
     return doujin::flac::encode_seek_map(m, points);
 }
 
-const nlohmann::json release = nlohmann::json::parse(R"({"id":5,"url":"https://doujinstyle.com/?p=page&type=1&id=5",
+const doujin::Json release = doujin::Json::parse(R"({"id":5,"url":"https://doujinstyle.com/?p=page&type=1&id=5",
     "title":"Album","album":"Album"})");
-const nlohmann::json archive = nlohmann::json::parse(R"({"format":"zip",
+const doujin::Json archive = doujin::Json::parse(R"({"format":"zip",
     "inventory":[{"path":"a/disc.cue","suffix":".cue","kind":"metadata"},
                  {"path":"a/Disc.flac","suffix":".flac","kind":"audio_candidate","zip_method":0,
                   "uncompressed_bytes":3133234,"compressed_bytes":3133234,"crc32":"1234abcd","zip_header_offset":0}],
@@ -56,8 +56,11 @@ const nlohmann::json archive = nlohmann::json::parse(R"({"format":"zip",
         {"number":1,"start":0,"end":750},{"number":2,"start":750,"end":1500},{"number":3,"start":1500}]}]}}})");
 constexpr std::string_view share = "https://www.mediafire.com/file/abc/Album (Disc).zip/file";
 
+const doujin::Json no_tracklists = doujin::Json::array();
+
 std::vector<std::string> bitrates(const doujin::measured::Members& members) {
-    doujin::projection::ReleaseProjection projection(release, archive, nlohmann::json::array());
+    // The projection holds its inputs by reference: all of them outlive it here.
+    doujin::projection::ReleaseProjection projection(release, archive, no_tracklists);
     projection.measured(members);
     const auto& item = archive.at("inventory").at(1);
     std::vector<std::string> out;

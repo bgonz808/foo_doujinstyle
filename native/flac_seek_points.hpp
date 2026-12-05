@@ -363,26 +363,46 @@ inline std::vector<std::uint8_t> encode_seek_map(const Metadata& m, std::span<co
     return out;
 }
 
-inline std::optional<std::vector<SeekPoint>> decode_seek_map(std::span<const std::uint8_t> data, const Metadata& m) {
+// A saved map read on its own, with the stream binding it carries (no image head needed: the
+// catalog has none). Its PADDING's last-block flag is not recorded.
+struct SavedMap {
+    Metadata meta;
+    std::vector<SeekPoint> points;
+};
+
+inline std::optional<SavedMap> read_seek_map(std::span<const std::uint8_t> data) {
     if (data.size() < detail::map_header + 4 || !std::equal(detail::map_magic, detail::map_magic + 4, data.begin()) ||
-        data[4] != 1 || !m.padding)
+        data[4] != 1)
         return std::nullopt;
     const auto body = data.first(data.size() - 4);
     if (detail::crc32(body) != static_cast<std::uint32_t>(detail::be(data, data.size() - 4, 4))) return std::nullopt;
-    if (detail::be(data, 5, 4) != m.sample_rate || detail::be(data, 9, 8) != m.total_samples ||
-        detail::be(data, 17, 8) != m.audio_offset || detail::be(data, 25, 8) != m.padding->header_offset ||
-        detail::be(data, 33, 4) != m.padding->length)
-        return std::nullopt;
+    SavedMap saved;
+    saved.meta.sample_rate = static_cast<unsigned>(detail::be(data, 5, 4));
+    saved.meta.total_samples = detail::be(data, 9, 8);
+    saved.meta.audio_offset = static_cast<std::size_t>(detail::be(data, 17, 8));
+    saved.meta.padding = Padding{static_cast<std::size_t>(detail::be(data, 25, 8)),
+                                 static_cast<std::uint32_t>(detail::be(data, 33, 4)), false};
     const auto count = detail::be(data, 37, 2);
-    if (body.size() != detail::map_header + 18 * count || count > seektable_capacity(*m.padding)) return std::nullopt;
-    std::vector<SeekPoint> points;
+    if (body.size() != detail::map_header + 18 * count || count > seektable_capacity(*saved.meta.padding))
+        return std::nullopt;
     for (std::size_t at = detail::map_header; at < body.size(); at += 18) {
         SeekPoint point{detail::be(data, at, 8), detail::be(data, at + 8, 8), static_cast<std::uint16_t>(detail::be(data, at + 16, 2))};
-        if (!points.empty() && (point.sample <= points.back().sample || point.offset <= points.back().offset))
+        if (!saved.points.empty() &&
+            (point.sample <= saved.points.back().sample || point.offset <= saved.points.back().offset))
             return std::nullopt;
-        points.push_back(point);
+        saved.points.push_back(point);
     }
-    return points;
+    return saved;
+}
+
+inline std::optional<std::vector<SeekPoint>> decode_seek_map(std::span<const std::uint8_t> data, const Metadata& m) {
+    auto saved = read_seek_map(data);
+    if (!saved || !m.padding || saved->meta.sample_rate != m.sample_rate ||
+        saved->meta.total_samples != m.total_samples || saved->meta.audio_offset != m.audio_offset ||
+        saved->meta.padding->header_offset != m.padding->header_offset ||
+        saved->meta.padding->length != m.padding->length)
+        return std::nullopt;
+    return std::move(saved->points);
 }
 
 // Patch the bytes of `buffer` (member bytes starting at `at`) that fall inside the overlay.

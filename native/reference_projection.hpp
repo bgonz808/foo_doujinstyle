@@ -1,9 +1,11 @@
 #pragma once
 
 #include "catalog_ingest.hpp"
+#include "measured_seek_maps.hpp"
 #include "site_offers.hpp"
 #include "third_party/utf8proc/utf8proc.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 
@@ -17,6 +19,12 @@ inline const Json& get(const Json& object, const char* key) {
 
 inline std::string_view text(const Json& value) {
     return value.is_string() ? value.get_ref<const std::string&>() : std::string_view{};
+}
+
+// A copy's share URL exactly as a published reference carries it (URL=): what playback reports,
+// so measurements are keyed by it.
+inline std::string reference_url(std::string_view url) {
+    return discovery::percent_encode(url, ":/?&=%+#[]!$'()*+,;@~-");
 }
 
 inline std::string unicode_map(std::string_view value, utf8proc_option_t options) {
@@ -409,7 +417,7 @@ public:
             if (!value.empty()) add_text(key, value);
         };
         const auto either = [](const Json& left, const Json& right) -> const Json& { return truthy(left) ? left : right; };
-        add_text("URL", discovery::percent_encode(url, ":/?&=%+#[]!$'()*+,;@~-"));
+        add_text("URL", reference_url(url));
         add("REFERRER", get(release_, "url"));
         add_text("MEMBER", member);
         const auto raw = text(get(get(item, "zip_name"), "raw"));
@@ -501,7 +509,10 @@ public:
             if (length > 0) add("DURATION_MS", static_cast<std::uint64_t>(std::nearbyint(length * 1000)));
             auto average = get(stream, "file_average_bitrate_bps");
             if (average.is_null() && bytes.is_number() && total > 0) average = bytes.get<double>() * 8 / total;
-            if (average.is_number() && truthy(average))
+            // The track's own bitrate once playback has measured both of its ends; else the disc's.
+            if (const auto own = measured_kbps(item, stream, *cue))
+                add("BITRATE_KBPS", static_cast<std::uint64_t>(*own));
+            else if (average.is_number() && truthy(average))
                 add("BITRATE_KBPS", static_cast<std::uint64_t>(std::nearbyint(average.get<double>() / 1000)));
         } else if (seconds.is_number() && seconds.get<double>() > 0) {
             const auto duration = seconds.get<double>();
@@ -522,8 +533,34 @@ public:
         return result;
     }
 
+    // Seek maps measured during playback for this copy (by MEMBER), from the catalog.
+    void measured(doujin::measured::Members members) { measured_ = std::move(members); }
+
 private:
+    // A CUE track's own bitrate from its member's measured map: only while the member is the one
+    // measured (CRC and size as the catalog lists it) and the stream agrees; nullopt while either
+    // end of the track is unmeasured.
+    std::optional<std::uint32_t> measured_kbps(const Json& item, const Json& stream, const CueTrack& cue) const {
+        const auto found = measured_.find(std::string(text(get(item, "path"))));
+        if (found == measured_.end()) return std::nullopt;
+        const auto& member = found->second;
+        const auto& meta = member.map.meta;
+        const auto crc_text = text(get(item, "crc32"));
+        std::uint32_t crc = 0;
+        const auto parsed = std::from_chars(crc_text.data(), crc_text.data() + crc_text.size(), crc, 16);
+        const auto& bytes = get(item, "uncompressed_bytes");
+        const auto& rate = get(stream, "sample_rate_hz");
+        if (parsed.ec != std::errc{} || parsed.ptr != crc_text.data() + crc_text.size() || crc != member.crc ||
+            !bytes.is_number_unsigned() || bytes.get<std::uint64_t>() != member.size || !meta.sample_rate ||
+            (rate.is_number() && rate.get<double>() != static_cast<double>(meta.sample_rate)))
+            return std::nullopt;
+        std::optional<std::uint64_t> end;
+        if (cue.end) end = *cue.end * meta.sample_rate / 75;
+        return flac::track_bitrate_kbps(member.map.points, meta, member.size, cue.start * meta.sample_rate / 75, end);
+    }
+
     const Json &release_, &archive_, &tracks_, &lookup_, &external_;
+    doujin::measured::Members measured_;
     Texts release_tags_, genres_, events_;
     std::string album_artist_;
     std::map<std::string, std::set<std::string>> folder_catalogs_;

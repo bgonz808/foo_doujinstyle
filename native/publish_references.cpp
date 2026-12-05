@@ -46,6 +46,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -55,10 +56,12 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -836,6 +839,7 @@ public:
                 request.value("exclude", ""));
         }
         if (operation == "bangumi") return bangumi_job(db_path, request);
+        if (operation == "heal_seek_map") return heal_seek_map(db_path, request);
         if (operation == "bangumi_idle") {
             const auto db = doujin::connect(db_path, SQLITE_OPEN_READONLY);
             return doujin::bangumi::idle_candidates(db.get(), doujin::bangumi::unix_seconds());
@@ -1202,8 +1206,10 @@ private:
         const auto id = request.at("id").dump();
         if (!digits(id)) throw std::runtime_error("Invalid release ID for publication");
         const auto& url = snapshot.at(1).get_ref<const std::string&>();
-        const doujin::projection::ReleaseProjection projection(release, archive, snapshot.at(3));
         const auto db = doujin::connect(db_path, SQLITE_OPEN_READONLY);
+        doujin::projection::ReleaseProjection projection(release, archive, snapshot.at(3));
+        // What playback measured in this copy's members (each CUE track's own bitrate).
+        projection.measured(doujin::measured::for_url(db.get(), doujin::projection::reference_url(url)));
         auto lookup = doujin::prepare(db.get(), "SELECT path FROM published_references WHERE root=? AND filename=?");
         std::optional<std::vector<std::string>> shards;
         const auto file_name = [&](std::string_view member) {
@@ -1256,6 +1262,42 @@ private:
             references.push_back({std::move(filename), std::move(descriptor), {}});
         }
         return publish_references(db_path, output, root_key, references);
+    }
+
+    // Playback measured a member's seek map: record it in the catalog (the source of truth), then
+    // republish the release from it, so each CUE track's reference carries its own bitrate. Only
+    // references whose text changed are returned (for foobar2000 to reload); republishing also
+    // heals a stale reference when the catalog already knew.
+    static Json heal_seek_map(const std::string& db_path, const Json& request) {
+        const auto& id = request.at("id");
+        const auto& crc = request.at("crc32");
+        const auto& size = request.at("size");
+        if (!id.is_number_integer() || id.get<std::int64_t>() < 0 || !crc.is_number_unsigned() ||
+            crc.get<std::uint64_t>() > UINT32_MAX || !size.is_number_unsigned())
+            throw std::runtime_error("Invalid measured seek map request");
+        const auto& url = request.at("url").get_ref<const std::string&>();
+        const auto& member = request.at("member").get_ref<const std::string&>();
+        if (!url.starts_with("http://") && !url.starts_with("https://"))
+            throw std::runtime_error("Invalid measured seek map URL");
+        const auto map = doujin::decode_hex(request.at("map").get_ref<const std::string&>(),
+                                            doujin::measured::max_map_bytes);
+        const auto source = publication_output(request).u8string();
+        const auto [output_name, root_key] = canonical_output_and_key(std::string(source.begin(), source.end()));
+        {
+            const auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
+            const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            (void)doujin::measured::record(db.get(), url, member, static_cast<std::uint32_t>(crc.get<std::uint64_t>()),
+                size.get<std::uint64_t>(), doujin::measured::method_version,
+                std::span(reinterpret_cast<const std::uint8_t*>(map.data()), map.size()), now);
+        }
+        auto references = Json::array();
+        doujin::PublicationLock lock(fs::path(std::u8string(db_path.begin(), db_path.end())));
+        const auto published = publish_release(db_path, {{"id", id}, {"output", output_name}, {"root", root_key}});
+        if (published.is_array())
+            for (const auto& entry : published)
+                if (entry.at(1) == true) references.push_back(Json::array({id, entry.at(0)}));
+        return {{"references", std::move(references)}};
     }
 
     static Json publish_many(const std::string& db_path, const Json& request) {
@@ -1651,6 +1693,55 @@ int native_catalog_read(const std::vector<std::string>& args) {
     }
 }
 
+// Playback's heal request (Publisher::heal_seek_map): every named flag exactly once, the map read
+// from the file the component saved. Prints \x19<release>\t<file> per changed reference. Fails
+// closed without echoing a value, and never creates a missing catalog.
+int native_heal_seek_map(const std::vector<std::string>& args) {
+    try {
+        constexpr std::array<std::string_view, 8> keys{"--cache", "--output", "--release", "--map",
+                                                       "--crc", "--size", "--url", "--member"};
+        if (args.size() != 2 + 2 * keys.size()) throw std::runtime_error("usage");
+        std::map<std::string, std::string, std::less<>> values;
+        for (std::size_t i = 2; i < args.size(); i += 2)
+            if (std::find(keys.begin(), keys.end(), args[i]) == keys.end() || !values.emplace(args[i], args[i + 1]).second)
+                throw std::runtime_error("usage");
+        const auto number = [&](std::string_view key) {
+            const auto& text = values.find(key)->second;
+            std::uint64_t value = 0;
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+            if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+                throw std::runtime_error("number");
+            return value;
+        };
+        const auto& cache = values.find("--cache")->second;
+        const auto catalog = fs::path(std::u8string(cache.begin(), cache.end()));
+        if (!catalog.is_absolute() || !fs::is_regular_file(catalog)) throw std::runtime_error("catalog");
+        const auto& map_name = values.find("--map")->second;
+        std::ifstream in(fs::path(std::u8string(map_name.begin(), map_name.end())), std::ios::binary);
+        std::string map(doujin::measured::max_map_bytes + 1, '\0');
+        in.read(map.data(), static_cast<std::streamsize>(map.size()));
+        map.resize(static_cast<std::size_t>(in.gcount()));
+        if (map.empty() || map.size() > doujin::measured::max_map_bytes) throw std::runtime_error("map");
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string hex;
+        hex.reserve(map.size() * 2);
+        for (const auto byte : map) {
+            hex.push_back(digits[static_cast<unsigned char>(byte) >> 4]);
+            hex.push_back(digits[static_cast<unsigned char>(byte) & 15]);
+        }
+        const auto result = Publisher{}.run({{"operation", "heal_seek_map"}, {"db", cache},
+            {"output", values.find("--output")->second}, {"id", number("--release")}, {"crc32", number("--crc")},
+            {"size", number("--size")}, {"url", values.find("--url")->second},
+            {"member", values.find("--member")->second}, {"map", std::move(hex)}});
+        for (const auto& entry : result.at("references"))
+            std::printf("\x19%s\t%s\n", entry.at(0).dump().c_str(), entry.at(1).get_ref<const std::string&>().c_str());
+        return std::fflush(stdout) == 0 ? 0 : 2;
+    } catch (const std::exception&) {
+        std::fputs("Seek map heal unavailable.\n", stderr);
+        return 2;
+    }
+}
+
 int native_explicit_archive(const std::vector<std::string>& args) {
     try {
         doujin::explicit_job::Options options;
@@ -1738,6 +1829,8 @@ int worker_main(const std::vector<std::string>& args) {
         return native_foreground(args);
     if (args.size() >= 2 && (args[1] == "--catalog-status" || args[1] == "--catalog-tags"))
         return native_catalog_read(args);
+    if (args.size() >= 2 && args[1] == "--heal-seek-map")
+        return native_heal_seek_map(args);
     if (args.size() >= 2 && args[1] == "--explicit-archive")
         return native_explicit_archive(args);
     if (args.size() >= 2 && args[1] == "--idle-backfill") {
