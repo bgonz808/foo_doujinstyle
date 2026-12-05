@@ -19,10 +19,7 @@
 
 namespace doujin::charts {
 
-struct Sample {
-    std::uint64_t us;
-    stats::Prior prior;
-};
+using Sample = stats::Timed;  // a start's exact time and prior (start_stats.hpp)
 
 struct View {
     double low, high;  // microseconds

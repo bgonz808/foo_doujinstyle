@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace doujin::stats {
 // What was known before the start, most informed last (stack order). The recorder picks the most
@@ -31,6 +32,12 @@ struct Start {
     Storage storage;
     Format format;
     Kind kind;
+};
+
+// A start's time and prior alone (what the zoomable chart draws).
+struct Timed {
+    std::uint64_t us;
+    Prior prior;
 };
 
 struct Slice {
@@ -69,16 +76,15 @@ public:
     // One histogram per prior (index = Prior) over the starts matching `slice`.
     std::array<Histogram, priors> histograms(const Slice& slice) const {
         std::array<Histogram, priors> by_prior;
-        std::lock_guard lock(mutex_);
-        const auto first = slice.recent_only && starts_.size() > recent_ ? starts_.size() - recent_ : 0;
-        for (auto at = first; at < starts_.size(); ++at) {
-            const auto& start = starts_[at];
-            if ((slice.host && *slice.host != start.host) || (slice.storage && *slice.storage != start.storage) ||
-                (slice.format && *slice.format != start.format) || (slice.kind && *slice.kind != start.kind))
-                continue;
-            by_prior[static_cast<std::size_t>(start.prior)].add(start.us);
-        }
+        each(slice, [&](const Start& start) { by_prior[static_cast<std::size_t>(start.prior)].add(start.us); });
         return by_prior;
+    }
+
+    // Each matching start's exact time and prior, in recording order (the zoomable chart).
+    std::vector<Timed> samples(const Slice& slice) const {
+        std::vector<Timed> found;
+        each(slice, [&](const Start& start) { found.push_back({start.us, start.prior}); });
+        return found;
     }
 
     std::size_t size() const {
@@ -92,6 +98,19 @@ public:
     }
 
 private:
+    template <class Visit>
+    void each(const Slice& slice, Visit visit) const {
+        std::lock_guard lock(mutex_);
+        const auto first = slice.recent_only && starts_.size() > recent_ ? starts_.size() - recent_ : 0;
+        for (auto at = first; at < starts_.size(); ++at) {
+            const auto& start = starts_[at];
+            if ((slice.host && *slice.host != start.host) || (slice.storage && *slice.storage != start.storage) ||
+                (slice.format && *slice.format != start.format) || (slice.kind && *slice.kind != start.kind))
+                continue;
+            visit(start);
+        }
+    }
+
     std::size_t recent_, cap_;
     mutable std::mutex mutex_;
     std::deque<Start> starts_;
