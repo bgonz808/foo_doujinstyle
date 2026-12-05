@@ -78,6 +78,10 @@ public:
     }
     std::uint64_t count(int bin) const { return counts_[static_cast<std::size_t>(bin)]; }
     std::uint64_t total() const { return total_; }
+    void merge(const Histogram& other) {
+        for (std::size_t bin = 0; bin < counts_.size(); ++bin) counts_[bin] += other.counts_[bin];
+        total_ += other.total_;
+    }
     void clear() {
         counts_.fill(0);
         total_ = 0;
