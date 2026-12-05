@@ -131,7 +131,7 @@ struct ReleaseRow {
     // Scaled once to the row; redone on zoom or a new cover.
     mutable std::shared_ptr<std::remove_pointer_t<HBITMAP>> list_cover{};
     mutable LONG list_cover_size = 0;
-    int tile_image = I_IMAGENONE;
+    int tile_image = I_IMAGENONE;  // the album art view's image slot
     std::shared_ptr<std::remove_pointer_t<HBITMAP>> tile_cover{};
     int tile_cover_size = 0;
     int cover_rank = 0;  // 3 the release page's cover, 2 the site's thumbnail, 1 the archive's, 0 none
@@ -2864,7 +2864,8 @@ private:
                 grow_width | grow_height);
         INITCOMMONCONTROLSEX commons{sizeof commons, ICC_LISTVIEW_CLASSES};
         InitCommonControlsEx(&commons);
-        control(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_SHAREIMAGELISTS | LVS_SHOWSELALWAYS,
+        control(WC_LISTVIEWW, L"", WS_TABSTOP | LVS_ICON | LVS_AUTOARRANGE | LVS_SHAREIMAGELISTS | LVS_SHOWSELALWAYS |
+                LVS_OWNERDATA,
                 id_grid, 12, 89, 432, 166, WS_EX_CLIENTEDGE, grow_width | grow_height);
         const auto grid = GetDlgItem(window_, id_grid);
         ListView_SetExtendedListViewStyle(grid, LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
@@ -3123,7 +3124,8 @@ private:
         ListView_SetImageList(grid, tiles_, LVSIL_NORMAL);
         ListView_SetIconSpacing(grid, pixels + MulDiv(26, dpi_, 96), pixels + MulDiv(38, dpi_, 96));
         for (auto& row : rows_) row.tile_image = I_IMAGENONE;
-        for (int index = 0; index < static_cast<int>(visible_.size()); ++index) sync_tile(index);
+        slot_owner_.clear();
+        slot_used_.clear();
         ListView_Arrange(grid, LVA_DEFAULT);
         if (focused >= 0) ListView_EnsureVisible(grid, focused, FALSE);
         SendMessageW(grid, WM_SETREDRAW, TRUE, 0);
@@ -3395,21 +3397,46 @@ private:
 
     void sync_tile(int index, bool insert = false) {
         auto& row = visible_row(index);
-        if (row.cover && row.tile_image < 0 && tiles_) {
-            if (const auto scaled = tile_bitmap(row))
-                row.tile_image = ImageList_Add(tiles_, scaled.get(), nullptr);
-        }
+        (void)row;
+        if (!insert) ListView_RedrawItems(GetDlgItem(window_, id_grid), index, index);
+    }
+
+    std::wstring tile_label(const ReleaseRow& row) const {
         auto label = row.rank.empty() ? row.title : row.rank.substr(0, row.rank.find(L' ')) + L" " + row.title;
         if (doujin::match_result(row, result_filter_, search_running_, compare_text) == doujin::FilterMatch::pending)
             label += L" · Checking";
-        LVITEMW item{};
-        item.mask = LVIF_TEXT | LVIF_IMAGE;
-        item.iItem = index;
-        item.pszText = label.data();
-        item.iImage = row.tile_image;
-        const auto grid = GetDlgItem(window_, id_grid);
-        if (insert) ListView_InsertItem(grid, &item);
-        else ListView_SetItem(grid, &item);
+        return label;
+    }
+
+    // A drawn tile's image slot; the least recently drawn slot is reused once all are taken.
+    int tile_slot(ReleaseRow& row) {
+        if (!tiles_ || !row.cover) return I_IMAGENONE;
+        ++slot_clock_;
+        if (row.tile_image >= 0 && static_cast<std::size_t>(row.tile_image) < slot_used_.size()) {
+            slot_used_[static_cast<std::size_t>(row.tile_image)] = slot_clock_;
+            return row.tile_image;
+        }
+        if (row.tile_cover_size != tile_pixels_ && row.cover_rank > 0 && !art_folder_.empty())
+            covers_.ask(window_, {row.id, art_folder_, static_cast<UINT>(cover_pixels_), static_cast<UINT>(cover_size_),
+                                  static_cast<UINT>(tile_pixels_), surface_color_, row.cover_rank - 1});
+        const auto bitmap = tile_bitmap(row);
+        if (!bitmap) return I_IMAGENONE;
+        int slot = -1;
+        if (slot_owner_.size() < tile_slots) {
+            slot = ImageList_Add(tiles_, bitmap.get(), nullptr);
+            if (slot < 0) return I_IMAGENONE;
+            slot_owner_.resize(static_cast<std::size_t>(slot) + 1);
+            slot_used_.resize(static_cast<std::size_t>(slot) + 1);
+        } else {
+            slot = static_cast<int>(std::min_element(slot_used_.begin(), slot_used_.end()) - slot_used_.begin());
+            if (const auto owner = find_row(slot_owner_[static_cast<std::size_t>(slot)]); owner != rows_.end())
+                owner->tile_image = I_IMAGENONE;
+            ImageList_Replace(tiles_, slot, bitmap.get(), nullptr);
+        }
+        slot_owner_[static_cast<std::size_t>(slot)] = row.id;
+        slot_used_[static_cast<std::size_t>(slot)] = slot_clock_;
+        row.tile_image = slot;
+        return slot;
     }
 
     void accept_cover(std::string_view id) {
@@ -3424,7 +3451,9 @@ private:
     void take_covers() {
         for (auto& done : covers_.take()) {
             auto row = find_row(done.id);
-            if (row == rows_.end() || done.rank <= row->cover_rank) continue;
+            if (row == rows_.end()) continue;
+            const bool resized = done.rank == row->cover_rank && done.tile && done.tile_size != static_cast<UINT>(row->tile_cover_size);
+            if (done.rank <= row->cover_rank && !resized) continue;
             row->cover = std::move(done.cover);
             row->cover_rank = done.rank;
             row->list_cover = std::move(done.list);
@@ -3519,6 +3548,11 @@ private:
             if (existing_only) result.rank = std::move(previous->rank);
             result.tracks = std::move(previous->tracks);
             result.cover = std::move(previous->cover);
+            result.cover_rank = previous->cover_rank;
+            result.list_cover = std::move(previous->list_cover);
+            result.list_cover_size = previous->list_cover_size;
+            result.tile_cover = std::move(previous->tile_cover);
+            result.tile_cover_size = previous->tile_cover_size;
             result.tile_image = previous->tile_image;
             *previous = std::move(result);
         } else rows_.push_back(std::move(result));
@@ -3656,6 +3690,8 @@ private:
                 insert_result(static_cast<int>(index));
                 visible_row(index).changed = false;
             }
+            ListView_SetItemCountEx(GetDlgItem(window_, id_grid), static_cast<int>(visible_.size()),
+                                    LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
             projection.indices = visible_;
         }
         if (restore || projection.indices != visible_) {
@@ -3664,7 +3700,7 @@ private:
             const auto active = !index_visible_ ? (view_ == list_view ? list : grid) : nullptr;
             if (active) SendMessageW(active, WM_SETREDRAW, FALSE, 0);
             SendMessageW(list, LB_RESETCONTENT, 0, 0);
-            ListView_DeleteAllItems(grid);
+            ListView_SetItemCountEx(grid, 0, 0);
             visible_ = std::move(projection.indices);
             std::vector<int> selected;
             int focused = -1, top = -1;
@@ -3677,6 +3713,7 @@ private:
                 insert_result(index);
                 visible_row(index).changed = false;
             }
+            ListView_SetItemCountEx(grid, static_cast<int>(visible_.size()), 0);
             ListView_Arrange(grid, LVA_DEFAULT);
             apply_selection(selected, focused, top);
             if (active) SendMessageW(active, WM_SETREDRAW, TRUE, 0);
@@ -4106,8 +4143,10 @@ private:
 
     void clear_results() {
         SendDlgItemMessageW(window_, id_results, LB_RESETCONTENT, 0, 0);
-        ListView_DeleteAllItems(GetDlgItem(window_, id_grid));
+        ListView_SetItemCountEx(GetDlgItem(window_, id_grid), 0, 0);
         if (tiles_) ImageList_RemoveAll(tiles_);
+        slot_owner_.clear();
+        slot_used_.clear();
         rows_.clear();
         visible_.clear();
         pending_results_ = 0;
@@ -4642,6 +4681,32 @@ private:
                 if ((change->uChanged & LVIF_STATE) && ((change->uOldState ^ change->uNewState) & LVIS_SELECTED))
                     doujin::host_trace::emit("component.ui.search.selection.changed");
                 enable_result_actions(ListView_GetSelectedCount(grid) > 0);
+            } else if (notice->code == LVN_GETDISPINFOW) {
+                auto& item = reinterpret_cast<NMLVDISPINFOW*>(lp)->item;
+                if (item.iItem >= 0 && static_cast<std::size_t>(item.iItem) < visible_.size()) {
+                    auto& row = visible_row(item.iItem);
+                    if ((item.mask & LVIF_TEXT) && item.pszText && item.cchTextMax > 0)
+                        lstrcpynW(item.pszText, tile_label(row).c_str(), item.cchTextMax);
+                    if (item.mask & LVIF_IMAGE) item.iImage = tile_slot(row);
+                }
+            } else if (notice->code == LVN_ODFINDITEMW) {
+                const auto* find = reinterpret_cast<const NMLVFINDITEMW*>(lp);
+                LRESULT found = -1;
+                if ((find->lvfi.flags & (LVFI_STRING | LVFI_PARTIAL)) && find->lvfi.psz && !visible_.empty()) {
+                    const std::wstring_view typed(find->lvfi.psz);
+                    const auto count = visible_.size();
+                    const auto start = find->iStart >= 0 ? static_cast<std::size_t>(find->iStart) % count : 0;
+                    for (std::size_t step = 0; step < count && found < 0; ++step) {
+                        const auto at = (start + step) % count;
+                        const auto& title = visible_row(at).title;
+                        if (title.size() >= typed.size() &&
+                            CompareStringOrdinal(title.data(), static_cast<int>(typed.size()), typed.data(),
+                                                 static_cast<int>(typed.size()), TRUE) == CSTR_EQUAL)
+                            found = static_cast<LRESULT>(at);
+                    }
+                }
+                SetWindowLongPtrW(window_, DWLP_MSGRESULT, found);
+                return TRUE;
             } else if (notice->code == LVN_BEGINDRAG) {
                 drag_rows_ = selection();
                 drag_tracks(grid);
@@ -4809,6 +4874,10 @@ private:
     std::vector<std::wstring> charts_updated_;
     pfc::com_ptr_t<IWICImagingFactory> wic_;
     CoverDecoder covers_;  // covers decoded off the window's thread
+    static constexpr std::size_t tile_slots = 256;
+    std::vector<std::wstring> slot_owner_;
+    std::vector<std::uint64_t> slot_used_;
+    std::uint64_t slot_clock_ = 0;
     std::string pending_;
     std::wstring index_text_;
     std::wstring repairing_release_;
