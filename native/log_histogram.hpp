@@ -52,21 +52,23 @@ struct GridLine {
     std::string label;  // UTF-8
 };
 
+// A grid value's label (UTF-8): whole microseconds, milliseconds or seconds.
+inline std::string time_label(double us) {
+    const auto whole = [](double value) { return std::to_string(static_cast<long long>(std::llround(value))); };
+    if (us < 1e3) return whole(us) + " \xc2\xb5s";
+    if (us < 1e6) return whole(us / 1e3) + " ms";
+    return whole(us / 1e6) + " s";
+}
+
 // 1, 2 and 5 of every decade, then 100 s: labelled in us, ms or s.
 inline std::vector<GridLine> grid_125() {
     std::vector<GridLine> lines;
-    const auto label = [](double us) {
-        const auto whole = [](double value) { return std::to_string(static_cast<long long>(std::llround(value))); };
-        if (us < 1e3) return whole(us) + " \xc2\xb5s";
-        if (us < 1e6) return whole(us / 1e3) + " ms";
-        return whole(us / 1e6) + " s";
-    };
     for (int decade = 0; decade < decades; ++decade)
         for (const double step : {1.0, 2.0, 5.0}) {
             const auto us = decade_us[static_cast<std::size_t>(decade)] * step;
-            lines.push_back({us, label(us)});
+            lines.push_back({us, time_label(us)});
         }
-    lines.push_back({decade_us.back(), label(decade_us.back())});
+    lines.push_back({decade_us.back(), time_label(decade_us.back())});
     return lines;
 }
 
