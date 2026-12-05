@@ -79,4 +79,35 @@ inline std::optional<std::string> cover(std::string_view body, std::size_t bound
     }
     return std::nullopt;
 }
+
+// The full cover's own link as the page gives it: "covers/<name>" - .jpg for most releases, .png for
+// some, "covers/default_cover.png" for a release without artwork. Only the site's relative link, a
+// picture name (letters, digits, '_', '-', one '.') and nothing outside covers/.
+inline std::optional<std::string> cover_link(std::string_view body) {
+    for (std::size_t at = 0; (at = body.find("covers/", at)) != body.npos; at += 7) {
+        const auto before = at >= 2 ? body.substr(at - 2, 2) : std::string_view{};
+        if (before != "./" && (at == 0 || (body[at - 1] != '"' && body[at - 1] != '\'')))
+            continue;  // relative to the page only (absolute links elsewhere are not the page's cover)
+        const auto end = body.find_first_of("\"')", at);
+        if (end == body.npos) return std::nullopt;
+        const auto name = body.substr(at + 7, end - at - 7);
+        const auto dot = name.find('.');
+        if (name.empty() || dot == name.npos || dot == 0 || name.find('.', dot + 1) != name.npos) continue;
+        bool plain = true;
+        for (const unsigned char c : name.substr(0, dot))
+            plain = plain && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-');
+        const auto extension = name.substr(dot + 1);
+        if (!plain || (extension != "jpg" && extension != "jpeg" && extension != "png" && extension != "gif" &&
+                       extension != "webp"))
+            continue;
+        return "covers/" + std::string(name);
+    }
+    return std::nullopt;
+}
+
+// The release has no artwork of its own on the site (its page links the site's default cover).
+inline bool no_cover(std::string_view body) {
+    const auto link = cover_link(body);
+    return link && link->starts_with("covers/default_cover.");
+}
 }  // namespace doujin::page_cover
