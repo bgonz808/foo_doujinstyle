@@ -101,6 +101,16 @@ int main() {
            known->q3 <= known->high);
     assert(plot.boxes[static_cast<std::size_t>(Prior::nothing)]);  // the 200 s start has a box (at the edge)
     assert(plot.boxes[stats::priors]);                                      // all shown
+    // Stages: each stage its own category on the same axis, and the All shown row and markers from the
+    // starts' own times (the stages add up to time to first audio), not from the stages pooled.
+    stats::Binned staged;
+    staged.add_stages({100'000, 0, 0, 0, 0, 0, 1'000'000, 0}, 3'000'000);
+    staged.add_stages({0, 0, 0, 0, 0, 0, 1'000'000, 0}, 3'000'000);
+    const auto stage_plot = charts::lay_out(staged, charts::full_view(), 0, 600, 0, 100, measure, 4);
+    const auto full_x = [&](double us) { return static_cast<int>(std::lround(charts::x_at(us, charts::full_view(), 0, 600))); };
+    assert(stage_plot.boxes[0] && stage_plot.boxes[6] && stage_plot.boxes[stats::priors]);
+    assert(std::abs(*stage_plot.median_x - full_x(3'000'000)) <= 2 && std::abs(stage_plot.boxes[stats::priors]->median - full_x(3'000'000)) <= 2);
+
     // Any of eight categories draws: a sample in the seventh is counted, stacked and boxed.
     const std::vector<Timed> seventh{{1'100'000, static_cast<Prior>(6)}, {1'200'000, Prior::cached}};
     const auto eight = charts::lay_out(bin_samples(seventh), fitted, 0, 800, 0, 100, measure, 4);
