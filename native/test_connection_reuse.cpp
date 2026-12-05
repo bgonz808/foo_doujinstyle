@@ -38,6 +38,13 @@ int main() {
     assert(!unknown.record(false, 20.0));
     assert(unknown.reuse());
 
+    // A slow reused request is not a stall: true stalls take ~20 s, slow links a few seconds.
+    Health slow_link;
+    slow_link.record(true, 0.3);
+    assert(!slow_link.record(false, 3.0));
+    assert(slow_link.reuse());
+    static_assert(doujin::connection_reuse::stall_floor_seconds == 5.0);
+
     // The registry keeps hosts apart.
     Registry registry;
     registry.record("MEGA", true, 0.3);
