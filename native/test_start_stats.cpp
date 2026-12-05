@@ -27,6 +27,11 @@ int main() {
     assert(total(log.histograms({.storage = Storage::compressed})) == 1);
     assert(total(log.histograms({.format = Format::flac, .kind = Kind::cue_track})) == 1);
     assert(total(log.histograms({.kind = Kind::seek})) == 1);
+    // Raw samples for the zoomable chart: each matching start's exact time and prior, in order.
+    const auto mediafire = log.samples({.host = Host::mediafire});
+    assert(mediafire.size() == 2 && mediafire[0].us == 2'000 && mediafire[0].prior == Prior::nothing &&
+           mediafire[1].us == 900 && mediafire[1].prior == Prior::cached);
+    assert(log.samples({.recent_only = true}).size() == 3 && log.samples({.kind = Kind::seek}).size() == 1);
     // Recent: only the last 3 starts.
     assert(total(log.histograms({.recent_only = true})) == 3);
     assert(total(log.histograms({.host = Host::mediafire, .recent_only = true})) == 1);
