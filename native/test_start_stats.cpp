@@ -7,12 +7,18 @@
 int main() {
     using namespace doujin::stats;
     StartLog log(3, 5);  // recent = the last 3 starts; the session keeps at most 5
-    const auto total = [](const std::array<Histogram, priors>& by_prior) {
-        std::uint64_t n = 0;
-        for (const auto& h : by_prior) n += h.total();
+    // Completed starts matching a slice (what the chart's bars count).
+    const auto total = [](const StartLog& from, const Slice& slice) {
+        std::size_t n = 0;
+        for (const auto& sample : from.samples(slice)) n += sample.outcome == Outcome::completed ? 1 : 0;
         return n;
     };
-    assert(total(log.histograms({})) == 0 && log.size() == 0);
+    const auto of_prior = [](const StartLog& from, Prior prior) {
+        std::size_t n = 0;
+        for (const auto& sample : from.samples({})) n += sample.prior == prior ? 1 : 0;
+        return n;
+    };
+    assert(total(log, {}) == 0 && log.size() == 0);
 
     log.record({2'000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start});
     log.record({900, Prior::cached, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track});
@@ -20,13 +26,12 @@ int main() {
     log.record({300, Prior::known_start, Host::direct, Storage::plain, Format::wav, Kind::seek});
 
     // Colour (stack) by prior knowledge; every slice is a filter over the same samples.
-    const auto all = log.histograms({});
-    assert(total(all) == 4);
-    assert(all[static_cast<std::size_t>(Prior::nothing)].total() == 1 && all[static_cast<std::size_t>(Prior::cached)].total() == 1);
-    assert(total(log.histograms({.host = Host::mediafire})) == 2);
-    assert(total(log.histograms({.storage = Storage::compressed})) == 1);
-    assert(total(log.histograms({.format = Format::flac, .kind = Kind::cue_track})) == 1);
-    assert(total(log.histograms({.kind = Kind::seek})) == 1);
+    assert(total(log, {}) == 4);
+    assert(of_prior(log, Prior::nothing) == 1 && of_prior(log, Prior::cached) == 1);
+    assert(total(log, {.host = Host::mediafire}) == 2);
+    assert(total(log, {.storage = Storage::compressed}) == 1);
+    assert(total(log, {.format = Format::flac, .kind = Kind::cue_track}) == 1);
+    assert(total(log, {.kind = Kind::seek}) == 1);
     // Starts that ended before first audio keep their elapsed time and how they ended (owner
     // decision 2026-12-04: right-censored, never mixed into completed starts).
     {
@@ -39,16 +44,21 @@ int main() {
         const auto all = censored.samples({});
         assert(all.size() == 3 && all[0].outcome == Outcome::completed && all[1].outcome == Outcome::cancelled &&
                all[2].outcome == Outcome::failed && all[1].us == 7'000);
-        assert(total(censored.histograms({})) == 1);  // the bins hold completed starts only
+        assert(total(censored, {}) == 1);  // the bars count completed starts only
+        const auto split = censored.binned({});
+        const auto nothing = static_cast<std::size_t>(Prior::nothing);
+        assert(split.completed[nothing].total() == 1 && split.cancelled[nothing].total() == 1 &&
+               split.failed[nothing].total() == 1 && split.total() == 3);
+        const auto same = bin_samples(censored.samples({}));  // raw samples bin the same way
+        assert(same.total() == 3 && same.cancelled[nothing].count(same.cancelled[nothing].index_of(7'000)) == 1);
     }
-    // Picking a bin (owner decision 2026-12-04): each start names its track (one shared entry per
-    // reference), with the requests and bytes it took, so a bin lists what is in it.
+    // Picking a bin: each start names its reference path, requests and bytes.
     {
         StartLog picked;
-        const auto album = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
-        const auto again = picked.track({"C:\\refs\\5-aa.djt", "Opening", "Album", "5"});
-        const auto other = picked.track({"C:\\refs\\7-bb.djt", "Closing", "Other album", "7"});
-        assert(album == again && album != other && picked.track_ref(other).title == "Closing");
+        const auto album = picked.track("C:\\refs\\5-aa.djt");
+        const auto again = picked.track("C:\\refs\\5-aa.djt");
+        const auto other = picked.track("C:\\refs\\7-bb.djt");
+        assert(album == again && album != other && picked.track_path(other) == "C:\\refs\\7-bb.djt");
         picked.record({1'200'000, Prior::known_start, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
                        Outcome::completed, album, 3, 196'608});
         picked.record({1'300'000, Prior::warm_session, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
@@ -59,15 +69,35 @@ int main() {
                        Outcome::cancelled, album, 2, 131'072});
         // A bar: completed starts in [low, high); optionally one prior (a clicked segment).
         const auto bar = picked.details({}, {1'000'000, 1'500'000});
-        assert(bar.size() == 2 && bar[0].track.title == "Opening" && bar[0].requests == 3 && bar[1].track.release_id == "7");
+        assert(bar.size() == 2 && bar[0].path == "C:\\refs\\5-aa.djt" && bar[0].requests == 3 &&
+               bar[1].path == "C:\\refs\\7-bb.djt");
         assert(picked.details({}, {1'000'000, 1'500'000, Prior::warm_session}).size() == 1);
         // The cancelled bin: its own outcome.
         const auto cancelled = picked.details({}, {0, 1e18, std::nullopt, Outcome::cancelled});
         assert(cancelled.size() == 1 && cancelled[0].us == 2'000'000);
         // A row for the clipboard: tab-separated, the time first, the reference path last.
-        const auto row = row_text(bar[0]);
+        const auto row = row_text(bar[0], "Opening", "Album");
         assert(row.starts_with("1.20 s\tStart known\tMediaFire\tZIP stored\tFLAC\tCUE track\tAlbum \xe2\x80\xba Opening\t3\t196608\t"));
         assert(row.ends_with("C:\\refs\\5-aa.djt"));
+        assert(row_text(bar[1], "Closing", "").find("\tClosing\t") != std::string::npos);  // no album: the title
+    }
+    // The track table keeps a path only while a start refers to it; a freed id is reused.
+    {
+        StartLog small(1, 2);
+        const auto first = small.track("C:\\refs\\1-a.djt");
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                      Outcome::completed, first, 1, 1});
+        const auto second = small.track("C:\\refs\\2-b.djt");
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                      Outcome::completed, second, 1, 1});
+        assert(small.tracks_held() == 2);
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                      Outcome::completed, second, 1, 1});  // cap 2: the first start goes, and its path
+        assert(small.tracks_held() == 1 && small.track_path(first).empty());
+        const auto third = small.track("C:\\refs\\3-c.djt");
+        assert(third == first && small.tracks_held() == 2 && small.track_path(third) == "C:\\refs\\3-c.djt");
+        small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start});
+        assert(small.details({}, {0, 1e18}).back().path.empty() && small.tracks_held() == 2);
     }
     // Raw samples for the zoomable chart: each matching start's exact time and prior, in order.
     const auto mediafire = log.samples({.host = Host::mediafire});
@@ -75,12 +105,99 @@ int main() {
            mediafire[1].us == 900 && mediafire[1].prior == Prior::cached);
     assert(log.samples({.recent_only = true}).size() == 3 && log.samples({.kind = Kind::seek}).size() == 1);
     // Recent: only the last 3 starts.
-    assert(total(log.histograms({.recent_only = true})) == 3);
-    assert(total(log.histograms({.host = Host::mediafire, .recent_only = true})) == 1);
+    assert(total(log, {.recent_only = true}) == 3);
+    assert(total(log, {.host = Host::mediafire, .recent_only = true}) == 1);
     // The session is bounded: past the cap the oldest go.
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
-    assert(log.size() == 5 && total(log.histograms({.storage = Storage::stored})) == 1);  // first start gone
+    assert(log.size() == 5 && total(log, {.storage = Storage::stored}) == 1);  // first start gone
+    // Every change shows in generation(), even once the log is full.
+    const auto before = log.generation();
+    assert(before == 6);  // six starts recorded so far, one already dropped at the cap
+    log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
+    assert(log.size() == 5 && log.generation() == before + 1);
+    // Session bins count every start, also past the cap; recent bins the raw log's last starts.
+    const auto session = log.binned({});
+    assert(session.total() == 7 && log.size() == 5);
+    assert(log.binned({.host = Host::mediafire}).total() == 2);
+    assert(log.binned({.format = Format::flac, .kind = Kind::cue_track}).total() == 1);
+    assert(log.binned({.recent_only = true}).total() == 3);
+    const auto& cached = session.completed[static_cast<std::size_t>(Prior::cached)];
+    assert(cached.total() == 1 && cached.count(cached.index_of(900)) == 1);
+    {
+        StartLog emptied(2, 4);
+        emptied.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
+        const auto recorded = emptied.generation();
+        emptied.clear();
+        assert(emptied.size() == 0 && emptied.generation() > recorded);
+    }
+
+    // Up to eight categories a kind; starts, next chunks and requests use four.
+    static_assert(categories == 8 && priors == categories);
+    assert(category_count(Kind::file_start) == 4 && category_count(Kind::seek) == 4);
+    assert(category_count(Kind::chunk) == 4 && category_count(Kind::request) == 4);
+
+    // Stages: one category each, skipped ones counted apart, the starts' own times as the total.
+    assert(category_count(Kind::stage) == 8);
+    assert(std::string_view(category_names(Kind::stage)[0]) == "Link resolution");
+    assert(std::string_view(category_names(Kind::stage)[6]) == "First decode");
+    assert(std::string_view(category_names(Kind::stage)[7]) == "Other");
+    {
+        StartLog staged;
+        Start cold{2'500'000, Prior::nothing, Host::mega, Storage::stored, Format::flac, Kind::file_start};
+        cold.stages = {2'000'000, 300'000, 0, 0, 0, 0, 150'000, 50'000};
+        Start warm{400'000, Prior::warm_session, Host::mega, Storage::stored, Format::flac, Kind::file_start};
+        warm.stages = {0, 0, 0, 0, 0, 0, 350'000, 50'000};
+        staged.record(cold);
+        staged.record(warm);
+        const auto stages = staged.binned({.kind = Kind::stage});
+        assert(stages.completed[0].total() == 1 && stages.skipped[0] == 1);  // link resolution: once, skipped once
+        assert(stages.completed[6].total() == 2 && stages.skipped[6] == 0);  // first decode: both
+        assert(stages.overall && stages.overall->total() == 2);              // all shown: the starts' own times
+        assert(staged.binned({.kind = Kind::stage, .recent_only = true}).completed[0].total() == 1);
+        assert(staged.details({.kind = Kind::file_start}, {0, 1e18}).at(0).stages[0] == 2'000'000);
+    }
+
+    // Paint: repaints of the search results and the statistics chart.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::paint)]) == "Paint");
+    // Paint also measures the window's own updates between paints.
+    assert(category_count(Kind::paint) == 4);
+    assert(std::string_view(category_names(Kind::paint)[3]) == "Search updates");
+    assert(std::string_view(category_names(Kind::paint)[0]) == "Results list");
+    assert(std::string_view(category_names(Kind::paint)[1]) == "Album art");
+    assert(std::string_view(category_names(Kind::paint)[2]) == "Statistics chart");
+    assert(!measures_bytes(Kind::paint));
+
+    // Cursors: each fetch's window in bytes; the jump distance travels in `bytes`.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::cursor)]) == "Cursor");
+    assert(category_count(Kind::cursor) == 4);
+    assert(std::string_view(category_names(Kind::cursor)[0]) == "Sequential");
+    assert(std::string_view(category_names(Kind::cursor)[3]) == "New cursor");
+    assert(measures_bytes(Kind::cursor) && !measures_bytes(Kind::chunk) && !measures_bytes(Kind::file_start));
+    {
+        StartLog moves;
+        moves.record({1'048'576, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::cursor,
+                      Outcome::completed, no_track, 1, 33'554'432});
+        assert(moves.binned({.kind = Kind::cursor}).completed[1].total() == 1);
+    }
+
+    // Next chunks and requests name their own four categories.
+    assert(std::string_view(category_names(Kind::seek)[0]) == "Nothing known");
+    assert(std::string_view(category_names(Kind::chunk)[0]) == "Joined a read in flight");
+    assert(std::string_view(category_names(Kind::chunk)[1]) == "New request");
+    assert(std::string_view(category_names(Kind::chunk)[2]) == "New connection");
+    assert(std::string_view(category_names(Kind::chunk)[3]) == "Retried");
+    assert(std::string_view(category_names(Kind::request)[0]) == "Reused connection");
+    assert(std::string_view(category_names(Kind::request)[2]) == "Link resolution");
+    {
+        StartLog reads;
+        reads.record({120'000, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::chunk,
+                      Outcome::completed, no_track, 1, 65'536});
+        assert(reads.binned({.kind = Kind::chunk}).completed[1].total() == 1);
+        const auto listed = reads.details({.kind = Kind::chunk}, {});
+        const auto row = row_text(listed.at(0), "", "");
+        assert(row.find("\tNew request\t") != std::string::npos && row.find("\tNext chunk\t") != std::string::npos);
+    }
 
     // Audio format from a reference's CODEC.
     assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
@@ -96,4 +213,10 @@ int main() {
     assert(prior_of(false, true, true) == Prior::known_start);
     assert(prior_of(false, false, true) == Prior::warm_session);
     assert(prior_of(false, false, false) == Prior::nothing);
+
+    // Every kind but Paint comes from playback.
+    for (const auto kind : {Kind::file_start, Kind::cue_track, Kind::seek, Kind::chunk, Kind::request,
+                            Kind::stage, Kind::headroom, Kind::cursor})
+        assert(from_playback(kind));
+    assert(!from_playback(Kind::paint));
 }

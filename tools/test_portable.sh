@@ -125,6 +125,28 @@ timed search_layout_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I n
 timed search_layout_run build-linux/test_search_layout
 timed stats_view_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_stats_view.cpp -o build-linux/test_stats_view
 timed stats_view_run build-linux/test_stats_view
+timed sparse_histogram_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_sparse_histogram.cpp -o build-linux/test_sparse_histogram
+timed sparse_histogram_run build-linux/test_sparse_histogram
+timed user_paths_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_user_paths.cpp -o build-linux/test_user_paths
+timed user_paths_run build-linux/test_user_paths
+timed request_pacer_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_request_pacer.cpp -o build-linux/test_request_pacer
+timed request_pacer_run build-linux/test_request_pacer
+timed playback_headroom_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_playback_headroom.cpp -o build-linux/test_playback_headroom
+timed playback_headroom_run build-linux/test_playback_headroom
+timed start_path_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_start_path.cpp -o build-linux/test_start_path
+timed start_path_run build-linux/test_start_path
+timed connection_reuse_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_connection_reuse.cpp -o build-linux/test_connection_reuse
+timed connection_reuse_run build-linux/test_connection_reuse
+timed start_timeline_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_start_timeline.cpp -o build-linux/test_start_timeline
+timed start_timeline_run build-linux/test_start_timeline
+timed art_queue_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_art_queue.cpp -o build-linux/test_art_queue
+timed art_queue_run build-linux/test_art_queue
+timed cover_fit_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_cover_fit.cpp -o build-linux/test_cover_fit
+timed cover_fit_run build-linux/test_cover_fit
+timed page_cover_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_page_cover.cpp -o build-linux/test_page_cover
+timed page_cover_run build-linux/test_page_cover
+timed art_policy_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_art_policy.cpp -o build-linux/test_art_policy
+timed art_policy_run build-linux/test_art_policy
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
@@ -163,6 +185,8 @@ fi
 # Index re-probe eligibility (previously only exercised through the Windows worker IPC test).
 timed catalog_index_plan_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_index_plan.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_index_plan
 timed catalog_index_plan_run build-linux/test_catalog_index_plan
+timed site_search_job_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_site_search_job.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_site_search_job
+timed site_search_job_run build-linux/test_site_search_job
 # Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
 timed measured_seek_maps_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
 timed measured_seek_maps_run build-linux/test_measured_seek_maps

@@ -78,6 +78,8 @@ int main() {
     }));
     assert(std::find(output.begin(), output.end(),
         "Page 1  •  1 results of 1 matches  •  saved by native catalog") != output.end());
+    // Progress: "\x16" page, tab, pages expected (0 unknown).
+    assert(std::find(output.begin(), output.end(), std::string("\x16") + "1\t1") != output.end());
     assert(std::find(output.begin(), output.end(),
         "  52   Offer response committed") != output.end());
     assert(std::find(output.begin(), output.end(),

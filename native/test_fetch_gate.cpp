@@ -198,4 +198,31 @@ int main() {
         assert(f.decide(200 * mib, 201 * mib, independent) == Decision::unfollowed);
         assert(f.decide(5 * mib, 6 * mib, independent) == Decision::allow);
     }
+
+    // Bulk: windowed from the first read, after playback and metadata, clear of a start's quiet window.
+    {
+        using doujin::ReaderRole;
+        constexpr std::uint64_t far = 64 * 1024 * 1024;
+        assert(doujin::read_class(ReaderRole::bulk, 0) == ReadClass::bulk);
+        assert(doujin::read_class(ReaderRole::bulk, far) == ReadClass::bulk);
+        assert(doujin::class_read_ahead(ReadClass::bulk, 0) == doujin::start_window);
+        assert(doujin::class_read_ahead(ReadClass::bulk, far) == doujin::stored_read_ahead(far));
+        assert(doujin::class_read_ahead(ReadClass::bulk, far) > doujin::background_window);
+        Clock::time_point t{};
+        FetchGate bulk_gate([&] { return t; });
+        const auto start = bulk_gate.enqueue(ReadClass::interactive);
+        assert(bulk_gate.try_begin(start));
+        const auto converting = bulk_gate.enqueue(ReadClass::bulk);
+        const auto playing = bulk_gate.enqueue(ReadClass::streaming);
+        const auto tags = bulk_gate.enqueue(ReadClass::metadata);
+        bulk_gate.end(start);
+        assert(!bulk_gate.try_begin(converting) && bulk_gate.try_begin(playing));
+        bulk_gate.end(playing);
+        assert(!bulk_gate.try_begin(converting) && bulk_gate.try_begin(tags));
+        bulk_gate.end(tags);
+        assert(!bulk_gate.try_begin(converting));  // the start's quiet window
+        t += doujin::startup_quiet;
+        assert(bulk_gate.try_begin(converting));
+        bulk_gate.end(converting);
+    }
 }
