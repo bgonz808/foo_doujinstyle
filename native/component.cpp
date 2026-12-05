@@ -320,7 +320,6 @@ struct HttpResponse {
     bool trace = false;
     bool new_connection = false;  // the first request on its connection (statistics, #160)
     std::string reuse_key;        // the host whose connection reuse is learned (connection_reuse.hpp)
-    std::string phases;           // WinHTTP's request times when the headers were slow (console)
     std::optional<doujin::ContentRange> mega_range;
 };
 
@@ -338,7 +337,8 @@ std::string request_phases(const WINHTTP_REQUEST_TIMES& times) {
            ", connect " + span(WinHttpConnectionEstablishmentStart, WinHttpConnectionEstablishmentEnd) +
            ", TLS " + span(WinHttpTlsHandshakeClientLeg1Start, WinHttpTlsHandshakeClientLeg3End) +
            ", send " + span(WinHttpSendRequestStart, WinHttpSendRequestEnd) +
-           ", waiting for headers " + span(WinHttpSendRequestEnd, WinHttpReceiveResponseHeadersEnd);
+           ", waiting for headers " + span(WinHttpSendRequestEnd, WinHttpReceiveResponseHeadersEnd) +
+           ", body " + span(WinHttpReceiveResponseHeadersEnd, WinHttpReceiveResponseEnd);
 }
 #endif
 
@@ -782,16 +782,6 @@ private:
                 response.new_connection = (stats.ullFlags & WINHTTP_REQUEST_STAT_FLAG_FIRST_REQUEST) != 0;
         }
 #endif
-#ifdef WINHTTP_OPTION_REQUEST_TIMES
-        // Where a slow request's time went: pool, connection, TLS, sending, waiting for headers.
-        if (response.headers_at - response.started >= std::chrono::seconds(2)) {
-            WINHTTP_REQUEST_TIMES times{};
-            times.cTimes = WinHttpRequestTimeLast;
-            DWORD times_size = sizeof times;
-            if (WinHttpQueryOption(request, WINHTTP_OPTION_REQUEST_TIMES, &times, &times_size))
-                response.phases = request_phases(times);
-        }
-#endif
         if(response.live) {response.live->headers(request,response.status);response.live->failure_stage="body_or_validation";}
         if (response.trace || (!response.trace_label.empty() && response.status >= 400)) {
             std::string closure;
@@ -1124,7 +1114,10 @@ private:
                                                 std::size_t byte_limit = block_size) {
         const auto& validator = etag_.empty() ? modified_ : etag_;
         // Each request in the read log (#160): reused or new connection, or a retry; failed when it
-        // throws. The read that made it records the same effort for its next-chunk sample.
+        // throws. The read that made it records the same effort for its next-chunk sample. The
+        // response is declared first so it outlives the sample, which reads it on the way out.
+        HttpResponse response;
+        response.reuse_key = reuse_key();
         struct RequestSample {
             RangeObject& owner;
             Clock::time_point asked = Clock::now();
@@ -1137,11 +1130,11 @@ private:
                 g_read_effort = std::max(g_read_effort, retried ? 4 : fresh ? 3 : 2);
                 owner.record(doujin::stats::Kind::request, retried ? 3 : fresh ? 1 : 0, asked,
                              std::uncaught_exceptions() > exceptions, bytes);
-                if (!response || response->headers_at == PlaybackClock::time_point{}) return;
+                if (!response) return;
                 try {
-                    const auto wait = std::chrono::duration<double>(response->headers_at - response->started).count();
-                    const auto key = response->reuse_key;
-                    if (doujin::connection_reuse::registry().record(key, fresh, wait)) {
+                    const auto seconds = std::chrono::duration<double>(Clock::now() - asked).count();
+                    const auto& key = response->reuse_key;
+                    if (doujin::connection_reuse::registry().record(key, fresh, seconds)) {
                         const auto health = doujin::connection_reuse::registry().health(key);
                         char text[160];
                         std::snprintf(text, sizeof text, "requests on a reused connection stall (%.1f s, against %.2f s "
@@ -1149,16 +1142,23 @@ private:
                                       health.stalled_seconds(), health.new_median());
                         console::print(("DoujinStyle: " + key + ": " + text).c_str());
                     }
-                    if (!response->phases.empty())
-                        console::print(("DoujinStyle: slow " + key + " archive request, headers after " +
-                                        elapsed_text(response->started, response->headers_at) + " (" +
-                                        (fresh ? "new" : "reused") + " connection, " + response->protocol +
-                                        "): " + response->phases).c_str());
+                    if (seconds >= 2.0) {
+                        std::string phases;
+#ifdef WINHTTP_OPTION_REQUEST_TIMES
+                        WINHTTP_REQUEST_TIMES times{};
+                        times.cTimes = WinHttpRequestTimeLast;
+                        DWORD times_size = sizeof times;
+                        if (response->request.value &&
+                            WinHttpQueryOption(response->request.value, WINHTTP_OPTION_REQUEST_TIMES, &times, &times_size))
+                            phases = ": " + request_phases(times);
+#endif
+                        console::print(("DoujinStyle: slow " + key + " archive request " + elapsed_text(asked) +
+                                        " (" + (fresh ? "new" : "reused") + " connection, " + response->protocol +
+                                        ", " + std::to_string(bytes) + " bytes)" + phases).c_str());
+                    }
                 } catch (...) {}
             }
         } sample{*this};
-        HttpResponse response;
-        response.reuse_key = reuse_key();
         sample.response = &response;
         transport_.begin(header, validator, responses_.load() < 4, abort, response);
         const auto request = response.request.value;

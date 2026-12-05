@@ -671,7 +671,10 @@ private:
                 if (row.stages[at])
                     stages += (stages.empty() ? L"" : L"  \x00b7  ") + wide(doujin::stats::stage_names[at]) + L" " +
                               wide(doujin::trace_duration(static_cast<double>(row.stages[at]) / 1e6));
-            const std::array<std::wstring, 10> cells{wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
+            // A cursor sample's value is its fetch window in bytes; everything else is a time.
+            const std::array<std::wstring, 10> cells{doujin::stats::measures_bytes(row.kind)
+                    ? wide(doujin::charts::iec_label(static_cast<double>(row.us)))
+                    : wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
                 name(doujin::stats::category_names(row.kind), row.prior), name(doujin::stats::host_names, row.host),
                 name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
                 name(doujin::stats::kind_names, row.kind), what, std::to_wstring(row.requests), std::to_wstring(row.bytes),
