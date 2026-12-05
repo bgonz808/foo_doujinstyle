@@ -163,7 +163,7 @@ int main() {
         const auto stages = staged.binned({.kind = Kind::stage});
         assert(stages.completed[0].total() == 1 && stages.skipped[0] == 1);  // link resolution: once, skipped once
         assert(stages.completed[6].total() == 2 && stages.skipped[6] == 0);  // first decode: both
-        assert(stages.total && stages.total->total() == 2);                  // all shown: the starts' own times
+        assert(stages.overall && stages.overall->total() == 2);              // all shown: the starts' own times
         assert(staged.binned({.kind = Kind::stage, .recent_only = true}).completed[0].total() == 1);
         assert(staged.details({.kind = Kind::file_start}, {0, 1e18}).at(0).stages[0] == 2'000'000);
     }

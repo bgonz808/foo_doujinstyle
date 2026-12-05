@@ -36,7 +36,8 @@ enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Starts and seeks; and (owner decisions 2026-12-05, #160) playback reads that waited on the
 // network - the next chunk - and archive requests, which live in a log of their own.
-enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request };
+// Stage: the stages of file and CUE starts (owner decisions 2026-12-05), one category each.
+enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request, stage };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
@@ -49,18 +50,25 @@ inline constexpr std::array<const char*, priors> chunk_category_names{"Joined a 
                                                                       "New connection", "Retried", "", "", "", ""};
 inline constexpr std::array<const char*, priors> request_category_names{"Reused connection", "New connection",
                                                                         "Link resolution", "Retried", "", "", "", ""};
+// A start's stages, in order (labels PROPOSAL); "Other" is the time between them.
+inline constexpr std::array<const char*, priors> stage_names{"Link resolution", "Archive directory", "Member open",
+                                                             "Decoder open", "Decoder initialization",
+                                                             "CUE track start", "First decode", "Other"};
+
 // How many of the categories a kind uses (the legend shows these).
-inline std::size_t category_count(Kind) { return 4; }
+inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : 4; }
 
 inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::chunk) return chunk_category_names;
     if (kind == Kind::request) return request_category_names;
+    if (kind == Kind::stage) return stage_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 5> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request"};
+inline constexpr std::array<const char*, 6> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+                                                       "Stage"};
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
@@ -76,6 +84,9 @@ struct Start {
     std::uint32_t track = no_track;  // StartLog::track
     std::uint32_t requests = 0;  // archive range requests it took
     std::uint64_t bytes = 0;     // archive response bytes it took
+    // Each stage's own time in microseconds (nested stages excluded; 0 = skipped), file and CUE
+    // starts only, in stage_names order.
+    std::array<std::uint32_t, priors> stages{};
 };
 
 // A start's time and prior alone (what the zoomable chart draws).
@@ -93,6 +104,18 @@ using Bins = LogHistogram<>;
 // A slice's starts in bins, per prior: completed, cancelled and failed, each at its elapsed time.
 struct Binned {
     std::array<Bins, priors> completed{}, cancelled{}, failed{};
+    // For stages: how often each was skipped, and the starts' own times (the All shown row).
+    std::array<std::uint64_t, priors> skipped{};
+    std::optional<Bins> overall;
+
+    void add_stages(const std::array<std::uint32_t, priors>& stages, std::uint64_t us) {
+        for (std::size_t stage = 0; stage < priors; ++stage) {
+            if (stages[stage]) completed[stage].add(static_cast<double>(stages[stage]));
+            else ++skipped[stage];
+        }
+        if (!overall) overall.emplace();
+        overall->add(static_cast<double>(us));
+    }
 
     void add(const Timed& sample) {
         auto& by_prior = sample.outcome == Outcome::completed ? completed
@@ -105,6 +128,11 @@ struct Binned {
             completed[prior].merge(other.completed[prior]);
             cancelled[prior].merge(other.cancelled[prior]);
             failed[prior].merge(other.failed[prior]);
+            skipped[prior] += other.skipped[prior];
+        }
+        if (other.overall) {
+            if (!overall) overall.emplace();
+            overall->merge(*other.overall);
         }
     }
     std::uint64_t total() const {
@@ -133,6 +161,7 @@ struct Detail {
     std::uint32_t requests;
     std::uint64_t bytes;
     std::string path;  // the reference (UTF-8); empty when the start named none
+    std::array<std::uint32_t, priors> stages{};
 };
 
 struct Slice {
@@ -218,6 +247,8 @@ public:
             starts_.pop_front();
         }
         groups_[group_of(start.host, start.storage, start.format, start.kind)].add({start.us, start.prior, start.outcome});
+        if (staged(start))
+            groups_[group_of(start.host, start.storage, start.format, Kind::stage)].add_stages(start.stages, start.us);
         ++generation_;
     }
 
@@ -225,6 +256,12 @@ public:
     // recent_only the raw log's last starts.
     Binned binned(const Slice& slice) const {
         Binned found;
+        if (slice.recent_only && slice.kind == Kind::stage) {
+            auto starts = slice;
+            starts.kind.reset();
+            each(starts, [&](const Start& start) { if (staged(start)) found.add_stages(start.stages, start.us); });
+            return found;
+        }
         if (slice.recent_only) {
             each(slice, [&](const Start& start) { found.add({start.us, start.prior, start.outcome}); });
             return found;
@@ -258,7 +295,8 @@ public:
                 (pick.prior && *pick.prior != start.prior))
                 return;
             found.push_back({start.us, start.prior, start.host, start.storage, start.format, start.kind, start.outcome,
-                             start.requests, start.bytes, start.track < paths_.size() ? paths_[start.track] : std::string{}});
+                             start.requests, start.bytes, start.track < paths_.size() ? paths_[start.track] : std::string{},
+                             start.stages});
         });
         return found;
     }
@@ -303,6 +341,11 @@ private:
 
     std::size_t recent_, cap_;
     mutable std::mutex mutex_;
+    // Completed file and CUE starts carry stages.
+    static bool staged(const Start& start) {
+        return start.outcome == Outcome::completed && (start.kind == Kind::file_start || start.kind == Kind::cue_track);
+    }
+
     static std::uint32_t group_of(Host host, Storage storage, Format format, Kind kind) {
         return static_cast<std::uint32_t>(host) << 24 | static_cast<std::uint32_t>(storage) << 16 |
                static_cast<std::uint32_t>(format) << 8 | static_cast<std::uint32_t>(kind);
