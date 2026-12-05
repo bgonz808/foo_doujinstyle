@@ -8,6 +8,7 @@
 #include "prefs_layout.hpp"
 #include "stats_view.hpp"
 #include "trace_time.hpp"
+#include "user_paths.hpp"
 #include "doujin_settings.hpp"
 #include "descriptor.hpp"
 #include "heal_settle.hpp"
@@ -210,9 +211,11 @@ std::wstring text_of(HWND dialog, int id) {
     return out;
 }
 
-fs::path profile_directory() {
-    return fs::path(wide(filesystem::g_get_native_path(core_api::get_profile_path()).c_str())) / L"DoujinStyle";
+fs::path profile_folder() {
+    return fs::path(wide(filesystem::g_get_native_path(core_api::get_profile_path()).c_str()));
 }
+
+fs::path profile_directory() { return profile_folder() / L"DoujinStyle"; }
 
 fs::path default_output() {
     PWSTR music = nullptr;
@@ -235,10 +238,74 @@ fs::path downloads_folder() {
     return path;
 }
 
+// A file in the profile folder: the base foobar2000's relative paths resolve against (its rule
+// for portable installs: a path is relative only when it lies under that folder).
+pfc::string8 profile_base() {
+    pfc::string8 base = core_api::get_profile_path();
+    base << "\\DoujinStyle.cfg";
+    return base;
+}
+
+// A stored location (owner decisions 2026-12-04): empty is the default, which follows the profile;
+// a relative path lies under the profile folder (it moves with a portable install); else absolute.
 fs::path configured_path(cfg_string& setting, fs::path (*default_path)()) {
     const auto value = setting.get();
-    return value.is_empty() ? default_path() : fs::path(wide(value.c_str()));
+    if (value.is_empty()) return default_path();
+    const fs::path stored(wide(value.c_str()));
+    if (stored.is_absolute()) return stored;
+    try {
+        pfc::string8 parsed;
+        if (filesystem::g_relative_path_parse(value.c_str(), profile_base().c_str(), parsed)) {
+            const fs::path native(wide(filesystem::g_get_native_path(parsed.c_str()).c_str()));
+            if (native.is_absolute()) return native;
+        }
+    } catch (...) {
+    }
+    return profile_folder() / stored;
 }
+
+// What a location's setting stores: empty for the default; relative when foobar2000 makes it
+// relative to the profile folder (a plain relative path only, never one that climbs out); else
+// the absolute path.
+std::string setting_for(const fs::path& location, const fs::path& default_location) {
+    if (doujin::paths::stored(location.wstring(), default_location.wstring()).empty()) return {};
+    try {
+        pfc::string8 canonical, relative;
+        filesystem::g_get_canonical_path(utf8(location.wstring()).c_str(), canonical);
+        if (filesystem::g_relative_path_create(canonical.c_str(), profile_base().c_str(), relative) &&
+            !relative.is_empty()) {
+            const std::string text = relative.c_str();
+            if (!fs::path(wide(text)).is_absolute() && text.find("://") == std::string::npos &&
+                !text.starts_with(".."))
+                return text;
+        }
+    } catch (...) {
+    }
+    return utf8(location.wstring());
+}
+
+// The environment variable `name`, when set (for typed %VARS%).
+std::optional<std::wstring> environment(std::wstring_view name) {
+    const std::wstring key(name);
+    const auto size = GetEnvironmentVariableW(key.c_str(), nullptr, 0);
+    if (!size) return std::nullopt;
+    std::wstring value(size, L'\0');
+    value.resize(GetEnvironmentVariableW(key.c_str(), value.data(), size));
+    if (value.empty()) return std::nullopt;
+    return value;
+}
+
+// A location as the page shows it: %LOCALAPPDATA% / %APPDATA% / %USERPROFILE% in place of the
+// folder each names (owner decision 2026-12-04: shorter, and the user name stays off screen).
+std::wstring shown_path(const fs::path& location) {
+    std::vector<doujin::paths::Known> known;
+    for (const auto* name : {L"USERPROFILE", L"APPDATA", L"LOCALAPPDATA"})
+        if (auto folder = environment(name)) known.push_back({name, std::move(*folder)});
+    return doujin::paths::shorthand(location.wstring(), known);
+}
+
+// A location as typed: %VARS% expanded.
+fs::path typed_path(const std::wstring& text) { return fs::path(doujin::paths::expand(text, environment)); }
 
 struct alignas(DWORD) DialogTemplate {
     DLGTEMPLATE dialog;
@@ -1403,8 +1470,10 @@ public:
 
     t_uint32 get_state() override {
         auto state = preferences_state::resettable | preferences_state::dark_mode_supported;
-        if (window_ && (text_of(window_, id_cache) != configured_path(cache_path, default_catalog).wstring() ||
-                        text_of(window_, id_output) != configured_path(export_path, default_output).wstring() ||
+        if (window_ && (!doujin::paths::same_path(typed_path(text_of(window_, id_cache)).wstring(),
+                                                  configured_path(cache_path, default_catalog).wstring()) ||
+                        !doujin::paths::same_path(typed_path(text_of(window_, id_output)).wstring(),
+                                                  configured_path(export_path, default_output).wstring()) ||
                         (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get() ||
                         text_of(window_, id_pref_order) != catalog_order_text()))
             state |= preferences_state::changed;
@@ -1412,14 +1481,29 @@ public:
     }
 
     void apply() override {
-        const auto cache = text_of(window_, id_cache), tracks = text_of(window_, id_output);
-        if (!fs::path(cache).is_absolute() || !fs::path(tracks).is_absolute()) {
+        const auto cache = typed_path(text_of(window_, id_cache)), tracks = typed_path(text_of(window_, id_output));
+        if (!cache.is_absolute() || !tracks.is_absolute()) {
             MessageBoxW(window_, L"Enter full paths for the catalog and track folder.",
                         L"DoujinStyle", MB_OK | MB_ICONWARNING);
             return;
         }
-        cache_path = utf8(cache).c_str();
-        export_path = utf8(tracks).c_str();
+        // A new catalog location is created only when asked (owner decision 2026-12-04: never
+        // silently); an empty file is a new SQLite database, and the worker adds its tables.
+        std::error_code error;
+        if (!doujin::paths::same_path(cache.wstring(), default_catalog().wstring()) && !fs::exists(cache, error)) {
+            const auto question = L"No catalog exists at\n" + shown_path(cache) + L"\n\nStart a new, empty catalog there?";
+            if (MessageBoxW(window_, question.c_str(), L"DoujinStyle", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+            fs::create_directories(cache.parent_path(), error);
+            if (!std::ofstream(cache, std::ios::binary | std::ios::app)) {
+                MessageBoxW(window_, (L"Could not create " + shown_path(cache) + L".").c_str(), L"DoujinStyle",
+                            MB_OK | MB_ICONWARNING);
+                return;
+            }
+        }
+        cache_path = setting_for(cache, default_catalog()).c_str();
+        export_path = setting_for(tracks, default_output()).c_str();
+        SetDlgItemTextW(window_, id_cache, shown_path(cache).c_str());
+        SetDlgItemTextW(window_, id_output, shown_path(tracks).c_str());
         join_bangumi = IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED;
         if (const auto entry = catalog_order_entry(); entry.is_valid())
             entry->set_state(utf8(text_of(window_, id_pref_order)).c_str());
@@ -1428,8 +1512,8 @@ public:
     }
 
     void reset() override {
-        SetDlgItemTextW(window_, id_cache, default_catalog().c_str());
-        SetDlgItemTextW(window_, id_output, default_output().c_str());
+        SetDlgItemTextW(window_, id_cache, shown_path(default_catalog()).c_str());
+        SetDlgItemTextW(window_, id_output, shown_path(default_output()).c_str());
         CheckDlgButton(window_, id_bangumi, BST_UNCHECKED);
         SetDlgItemTextW(window_, id_pref_order, wide(catalog_priority_default).c_str());
         callback_->on_state_changed();
@@ -1521,12 +1605,12 @@ private:
         };
         using namespace doujin::prefs_layout;
         add(L"STATIC", L"SQLite &catalog", 0, id_pref_catalog_title, catalog_title);
-        add(L"EDIT", catalog.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
+        add(L"EDIT", shown_path(catalog).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
         add(L"BUTTON", L"&Browse…", WS_TABSTOP, id_cache_browse, catalog_browse);
         // The folder buttons show the shell's folder icon; their text stays their accessible name.
         const auto catalog_folder = add(L"BUTTON", L"Open catalog folder", WS_TABSTOP | BS_ICON, id_catalog_folder, catalog_open);
         add(L"STATIC", L"Published &tracks", 0, id_pref_tracks_title, tracks_title);
-        add(L"EDIT", tracks.c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
+        add(L"EDIT", shown_path(tracks).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
         add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, tracks_browse);
         const auto tracks_folder = add(L"BUTTON", L"Open tracks folder", WS_TABSTOP | BS_ICON, id_tracks_folder, tracks_open);
         add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, id_pref_tracks_hint, tracks_hint);
@@ -1645,7 +1729,7 @@ private:
             throw std::runtime_error("Location picker unavailable.");
         picker->SetOptions((choose_catalog ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) |
             FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT);
-        const fs::path current(text_of(window_, field));
+        const auto current = typed_path(text_of(window_, field));
         if (choose_catalog) {
             const COMDLG_FILTERSPEC types[]{{L"SQLite catalogs", L"*.sqlite;*.sqlite3;*.db"},
                                             {L"All files", L"*.*"}};
@@ -1662,13 +1746,13 @@ private:
         PWSTR native = nullptr;
         if (SUCCEEDED(picker->GetResult(selected.receive_ptr())) &&
             SUCCEEDED(selected->GetDisplayName(SIGDN_FILESYSPATH, &native))) {
-            SetDlgItemTextW(window_, field, native);
+            SetDlgItemTextW(window_, field, shown_path(native).c_str());
             CoTaskMemFree(native);
         }
     }
 
     void open_folder(int field) {
-        const fs::path current(text_of(window_, field));
+        const auto current = typed_path(text_of(window_, field));
         const auto folder = field == id_cache ? current.parent_path() : current;
         if (folder.empty() || !folder.is_absolute() || !fs::is_directory(folder) ||
             reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
@@ -1809,6 +1893,13 @@ void report_job(const Handle& job, std::string_view role) noexcept {
 
 void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& job, Handle& running,
                   Handle& reader, fs::path& worker, bool background = false) {
+    // A configured catalog that has gone missing is never silently recreated (owner decision
+    // 2026-12-04); only the default location is created on first use.
+    std::error_code missing;
+    if (!doujin::paths::same_path(cache.wstring(), default_catalog().wstring()) && !fs::exists(cache, missing))
+        throw std::runtime_error(utf8(L"The catalog at " + shown_path(cache) +
+                                      L" is missing. Choose it again in Preferences \x2192 Tools \x2192 DoujinStyle, "
+                                      L"or use Reset page there for the default location."));
     // The entire idle job is a native executable, not a Python entrypoint.
     const bool native_idle = arguments.starts_with(L" --idle-backfill ");
     // Foreground callers construct these fixed prefixes; user-controlled paths
