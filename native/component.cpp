@@ -26,6 +26,7 @@
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
 #include "connection_reuse.hpp"
+#include "link_estimate.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "start_timeline.hpp"
@@ -1183,6 +1184,9 @@ private:
                     std::string phases;
                     const auto first_byte = response->headers_at == PlaybackClock::time_point{} ? seconds
                         : std::chrono::duration<double>(response->headers_at - asked).count();
+                    if (response->headers_at != PlaybackClock::time_point{} &&
+                        std::uncaught_exceptions() == exceptions)
+                        doujin::link::registry().record(key, {fresh, first_byte, std::max(0.0, seconds - first_byte), bytes});
                     if (doujin::connection_reuse::registry().record(key, fresh, first_byte)) {
                         const auto health = doujin::connection_reuse::registry().health(key);
                         char text[160];

@@ -28,13 +28,17 @@ public:
         auto& first = sample.new_connection ? first_new_ : first_reused_;
         blend(first, sample.first_byte_seconds);
         if (sample.bytes >= throughput_floor && sample.transfer_seconds > 0)
-            blend(throughput_, static_cast<double>(sample.bytes) / sample.transfer_seconds);
+            blend(sample.new_connection ? throughput_new_ : throughput_reused_,
+                  static_cast<double>(sample.bytes) / sample.transfer_seconds);
     }
 
     std::optional<double> first_byte(bool new_connection) const {
         return new_connection ? first_new_ : first_reused_;
     }
-    std::optional<double> throughput() const { return throughput_; }  // bytes per second
+    // Bytes per second once data flows; new connections ramp up (TCP slow start), reused ones are warm.
+    std::optional<double> throughput(bool new_connection) const {
+        return new_connection ? throughput_new_ : throughput_reused_;
+    }
 
 private:
     void blend(std::optional<double>& value, double sample) const {
@@ -42,7 +46,7 @@ private:
     }
 
     double weight_;
-    std::optional<double> first_new_, first_reused_, throughput_;
+    std::optional<double> first_new_, first_reused_, throughput_new_, throughput_reused_;
 };
 
 struct Policy {
@@ -54,7 +58,8 @@ struct Policy {
 
 // Setup at most `setup_share` of a request, finished within `target_seconds`; the target wins.
 inline std::optional<std::uint64_t> window(const Estimate& estimate, bool new_connection, const Policy& policy) {
-    const auto rate = estimate.throughput();
+    auto rate = estimate.throughput(new_connection);
+    if (!rate) rate = estimate.throughput(!new_connection);
     auto first = estimate.first_byte(new_connection);
     if (!first) first = estimate.first_byte(!new_connection);
     if (!rate || !first) return std::nullopt;
