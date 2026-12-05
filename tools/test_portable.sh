@@ -169,6 +169,8 @@ fi
 # Index re-probe eligibility (previously only exercised through the Windows worker IPC test).
 timed catalog_index_plan_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_index_plan.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_index_plan
 timed catalog_index_plan_run build-linux/test_catalog_index_plan
+timed site_search_job_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_site_search_job.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_site_search_job
+timed site_search_job_run build-linux/test_site_search_job
 # Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
 timed measured_seek_maps_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
 timed measured_seek_maps_run build-linux/test_measured_seek_maps
