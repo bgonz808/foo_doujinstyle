@@ -3620,6 +3620,26 @@ private:
 
     bool pretranslate_message(MSG* msg) override {
         if (!window_ || (msg->hwnd != window_ && !IsChild(window_, msg->hwnd))) return false;
+        // Ctrl+A selects everything where the focus is (owner, 2026-12-04: "We can't select all
+        // inside of the search results"): every result row or tile, or all of a text field.
+        if (msg->message == WM_KEYDOWN && msg->wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) &&
+            !(GetKeyState(VK_MENU) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+            const auto results = GetDlgItem(window_, id_results), grid = GetDlgItem(window_, id_grid);
+            if (msg->hwnd == results) {
+                SendMessageW(results, LB_SETSEL, TRUE, -1);
+                SendMessageW(window_, WM_COMMAND, MAKEWPARAM(id_results, LBN_SELCHANGE), reinterpret_cast<LPARAM>(results));
+                return true;
+            }
+            if (msg->hwnd == grid) {
+                ListView_SetItemState(grid, -1, LVIS_SELECTED, LVIS_SELECTED);
+                return true;
+            }
+            if (msg->hwnd == query_edit_ || msg->hwnd == GetDlgItem(window_, id_log) ||
+                msg->hwnd == GetDlgItem(window_, id_index_contents)) {
+                SendMessageW(msg->hwnd, EM_SETSEL, 0, -1);
+                return true;
+            }
+        }
         if (!index_visible_ && msg->message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000)) {
             const auto key = msg->wParam;
             if (key == '0' || key == VK_NUMPAD0) {
