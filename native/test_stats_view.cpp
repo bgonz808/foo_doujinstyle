@@ -96,4 +96,36 @@ int main() {
            known->q3 <= known->high);
     assert(plot.boxes[static_cast<std::size_t>(Prior::nothing)]);  // the 200 s start has a box (at the edge)
     assert(plot.boxes[stats::priors]);                                      // all shown
+
+    // Cancelled and failed starts (owner decision 2026-12-04): never in the bars or the plain
+    // quantiles; counted per prior for their own bins; optionally drawn at their cancel time; and
+    // a Kaplan-Meier median that treats cancellations as right-censored.
+    const std::vector<std::uint64_t> none{};
+    assert(charts::km_quantile(sorted, none, 0.5) == 2);  // no censoring: the empirical step quantile
+    const std::vector<std::uint64_t> events{10, 20, 30, 40}, censored_at{25};
+    assert(charts::km_quantile(events, censored_at, 0.5) == 30);  // S: .8, .6, then .3 at 30
+    assert(!charts::km_quantile(std::vector<std::uint64_t>{10}, std::vector<std::uint64_t>{20, 30, 40}, 0.5));
+    std::vector<Sample> mixed{{1'100'000, Prior::known_start}, {1'100'000, Prior::known_start},
+                              {2'000'000, Prior::known_start, stats::Outcome::cancelled},
+                              {3'000'000, Prior::warm_session, stats::Outcome::cancelled},
+                              {5'000'000, Prior::warm_session, stats::Outcome::failed}};
+    const auto censored = charts::lay_out(mixed, fitted, 0, 800, 0, 100, measure, 4);
+    std::uint64_t in_bars = 0;
+    for (const auto& bar : censored.bars)
+        for (std::size_t p = 0; p < stats::priors; ++p) {
+            in_bars += bar.counts[p];
+            assert(bar.censored[p] == 0);
+        }
+    assert(in_bars == 2);
+    assert(censored.cancelled[static_cast<std::size_t>(Prior::known_start)] == 1 &&
+           censored.cancelled[static_cast<std::size_t>(Prior::warm_session)] == 1 &&
+           censored.failed[static_cast<std::size_t>(Prior::warm_session)] == 1);
+    assert(censored.median_x == static_cast<int>(std::lround(charts::x_at(1'100'000, fitted, 0, 800))));
+    assert(censored.km_median && *censored.km_median >= 1'100'000);
+    const auto at_time = charts::lay_out(mixed, fitted, 0, 800, 0, 100, measure, 4, true);
+    std::uint64_t hollow = 0;
+    for (const auto& bar : at_time.bars)
+        for (const auto count : bar.censored) hollow += count;
+    assert(hollow == 2);  // the two cancellations, at their cancel time; the failure never
+    assert(!plot.km_median);  // nothing cancelled: no corrected median
 }

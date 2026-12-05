@@ -27,6 +27,20 @@ int main() {
     assert(total(log.histograms({.storage = Storage::compressed})) == 1);
     assert(total(log.histograms({.format = Format::flac, .kind = Kind::cue_track})) == 1);
     assert(total(log.histograms({.kind = Kind::seek})) == 1);
+    // Starts that ended before first audio keep their elapsed time and how they ended (owner
+    // decision 2026-12-04: right-censored, never mixed into completed starts).
+    {
+        StartLog censored;
+        censored.record({1'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start});
+        censored.record({7'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                         Outcome::cancelled});
+        censored.record({9'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
+                         Outcome::failed});
+        const auto all = censored.samples({});
+        assert(all.size() == 3 && all[0].outcome == Outcome::completed && all[1].outcome == Outcome::cancelled &&
+               all[2].outcome == Outcome::failed && all[1].us == 7'000);
+        assert(total(censored.histograms({})) == 1);  // the bins hold completed starts only
+    }
     // Raw samples for the zoomable chart: each matching start's exact time and prior, in order.
     const auto mediafire = log.samples({.host = Host::mediafire});
     assert(mediafire.size() == 2 && mediafire[0].us == 2'000 && mediafire[0].prior == Prior::nothing &&
