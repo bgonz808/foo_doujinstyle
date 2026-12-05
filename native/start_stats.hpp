@@ -64,8 +64,8 @@ inline constexpr std::array<const char*, priors> paint_category_names{"Results l
 inline constexpr std::array<const char*, priors> first_byte_category_names{"New connection", "Reused connection",
                                                                            "", "", "", "", "", ""};
 inline constexpr std::array<const char*, priors> throughput_category_names{"New connection (cold)",
-                                                                           "Reused connection (warm)",
-                                                                           "", "", "", "", "", ""};
+                                                                           "Reused connection (warm)", "Streamed",
+                                                                           "", "", "", "", ""};
 // Why a read window has its size.
 inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
                                                                        "Maximum", "Reader's own", "", "", ""};
@@ -81,7 +81,8 @@ inline std::size_t category_count(Kind kind) {
     switch (kind) {
     case Kind::stage: return 8;
     case Kind::window: case Kind::request: return 5;
-    case Kind::first_byte: case Kind::throughput: return 2;
+    case Kind::throughput: return 3;
+    case Kind::first_byte: return 2;
     default: return 4;
     }
 }

@@ -60,6 +60,20 @@ public:
         return {start, end};
     }
 
+    // Where the cached bytes starting at `at` end (`at` itself when it is not cached).
+    std::uint64_t covered_until(std::uint64_t at) const {
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const auto* segment : {&starts_, &spans_})
+                for (const auto& span : *segment)
+                    if (span.first <= at && at - span.first < span.data.size()) {
+                        at = span.first + span.data.size();
+                        grew = true;
+                    }
+        }
+        return at;
+    }
+
     void insert(std::uint64_t first, Bytes data, Retention retention = Retention::normal) {
         if (data.empty()) return;
         if (retention == Retention::start && data.size() <= start_budget_) {
