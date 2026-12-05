@@ -26,4 +26,19 @@ int main() {
     // Bounded against hostile sizes only.
     assert(!cover(jpeg_page, 4));
     assert(cover(jpeg_page, 10));
+
+    // The full cover's own link, as the page gives it (owner, 2026-12-05: "Are you for sure certain you
+    // know exactly what the paths are"): .jpg for most, .png for some (31335), and default_cover.png
+    // when the release has no artwork (2728) - the release then counts as having no site cover.
+    using doujin::page_cover::cover_link;
+    using doujin::page_cover::no_cover;
+    assert(cover_link(jpeg_page) == "covers/31077.jpg");
+    assert(cover_link("<img src='./covers/31335.png'>") == "covers/31335.png");
+    assert(cover_link("<img src=\"./covers/default_cover.png\">") == "covers/default_cover.png");
+    assert(no_cover("<img src=\"./covers/default_cover.png\">"));
+    assert(!no_cover(jpeg_page) && !no_cover("<html></html>"));
+    assert(!cover_link("<a href=\"./covers/../index.php\">"));       // nothing outside covers/
+    assert(!cover_link("<a href=\"https://elsewhere.test/covers/1.jpg\">"));  // the site's own only
+    assert(!cover_link("<a href=\"./covers/1.php\">"));               // pictures only
+    assert(!cover_link("<html>no link</html>"));
 }
