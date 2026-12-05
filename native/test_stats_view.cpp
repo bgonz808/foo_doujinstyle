@@ -111,6 +111,23 @@ int main() {
     assert(stage_plot.boxes[0] && stage_plot.boxes[6] && stage_plot.boxes[stats::priors]);
     assert(std::abs(*stage_plot.median_x - full_x(3'000'000)) <= 2 && std::abs(stage_plot.boxes[stats::priors]->median - full_x(3'000'000)) <= 2);
 
+    // A bytes axis (owner decisions 2026-12-05: cursor windows and jumps): 1 KiB-4 GiB, grid lines on
+    // powers of two labelled in IEC units; zoom, pan and fit work the same.
+    const auto& bytes = charts::bytes_axis;
+    const auto all_bytes = charts::full_view(bytes);
+    assert(all_bytes.low == 1024 && all_bytes.high == 4294967296.0);
+    assert(charts::iec_label(1024) == "1 KiB" && charts::iec_label(65536) == "64 KiB" &&
+           charts::iec_label(1048576) == "1 MiB" && charts::iec_label(4294967296.0) == "4 GiB" && charts::iec_label(512) == "512 B");
+    const std::vector<Timed> windows{{262'144, Prior::nothing}, {1'048'576, Prior::warm_session}};
+    const auto fitted_bytes = charts::fit_view(bin_samples(windows), bytes);
+    assert(fitted_bytes.low >= 1024 && fitted_bytes.low <= 262'144 && fitted_bytes.high > 1'048'576);
+    const auto byte_plot = charts::lay_out(bin_samples(windows), all_bytes, 0, 600, 0, 100, measure, 4, false, bytes);
+    bool has_mib = false;
+    for (const auto& mark : byte_plot.grid) has_mib |= mark.label == "1 MiB";
+    assert(has_mib && byte_plot.boxes[stats::priors]);
+    assert(charts::zoom(all_bytes, 0.5, 10, bytes).low == 1024);  // clamped to the bytes axis
+    assert(charts::full_view().low == 100);                         // time stays the default
+
     // Any of eight categories draws: a sample in the seventh is counted, stacked and boxed.
     const std::vector<Timed> seventh{{1'100'000, static_cast<Prior>(6)}, {1'200'000, Prior::cached}};
     const auto eight = charts::lay_out(bin_samples(seventh), fitted, 0, 800, 0, 100, measure, 4);
