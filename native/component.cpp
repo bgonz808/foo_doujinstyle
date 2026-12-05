@@ -30,6 +30,7 @@
 #include "start_path.hpp"
 #include "start_timeline.hpp"
 #include "art_policy.hpp"
+#include "page_cover.hpp"
 #include "zip_member_cache.hpp"
 #include "decoder_io_budget.hpp"
 #include "content_kind.hpp"
@@ -2387,6 +2388,41 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
     }
 }
 
+// The Artwork folder (the profile's DoujinStyle\\Artwork), as a native path.
+std::filesystem::path artwork_folder() {
+    const auto profile = filesystem::g_get_native_path(core_api::get_profile_path());
+    return std::filesystem::path(http_wide(profile.c_str())) / L"DoujinStyle" / L"Artwork";
+}
+
+// The full cover's link the worker recorded from the release page: "covers/<name>", checked again.
+std::optional<std::string> recorded_cover_link(const std::string& release_id) {
+    const auto path = artwork_folder() / http_wide(release_id + "-cover.link");
+    // Win32 directly: Clang's EnumCastOutOfRange rejects MSVC std::filesystem status flags.
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) ||
+        (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || data.nFileSizeHigh || data.nFileSizeLow > 128)
+        return std::nullopt;
+    std::ifstream in(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return doujin::page_cover::cover_link("\"./" + text + "\"");
+}
+
+// A fetched full cover, kept beside the others (written whole, then renamed into place).
+void keep_site_picture(const std::string& name, const album_art_data_ptr& picture) noexcept {
+    try {
+        const auto target = artwork_folder() / http_wide(name);
+        auto staging = target;
+        staging += L".part";
+        {
+            std::ofstream out(staging, std::ios::binary | std::ios::trunc);
+            out.write(static_cast<const char*>(picture->data()), static_cast<std::streamsize>(picture->size()));
+            if (!out) return;
+        }
+        if (!MoveFileExW(staging.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(staging.c_str());
+    } catch (...) {
+    }
+}
+
 album_art_data_ptr cached_site_picture(const char* name, bool icon, abort_callback& abort) {
     pfc::string8 path;
     path.set_string(core_api::get_profile_path());
@@ -2706,9 +2742,19 @@ public:
             const auto referrer = release_url(id);
             if (auto picture = cached_site_picture((id + "-full.img").c_str(), false, abort); picture.is_valid())
                 return picture;
-            for (const auto* extension : {".jpg", ".png"})
-                if (auto picture = remote_site_picture("/covers/" + id + extension, referrer, false, abort); picture.is_valid())
-                    return picture;
+            // The page's own link when indexing recorded it (none for the site's default cover: the
+            // release has no art); else .jpg, then .png. A fetched full cover is kept on disk.
+            const auto link = recorded_cover_link(id);
+            if (!link || !link->starts_with("covers/default_cover.")) {
+                std::vector<std::string> paths;
+                if (link) paths.push_back("/" + *link);
+                else paths = {"/covers/" + id + ".jpg", "/covers/" + id + ".png"};
+                for (const auto& at : paths)
+                    if (auto picture = remote_site_picture(at, referrer, false, abort); picture.is_valid()) {
+                        keep_site_picture(id + "-full.img", picture);
+                        return picture;
+                    }
+            }
             if (auto picture = cached_site_picture((id + "-page.img").c_str(), false, abort); picture.is_valid())
                 return picture;
             if (auto picture = cached_site_picture(name.c_str(), false, abort); picture.is_valid()) return picture;

@@ -494,12 +494,17 @@ public:
                             {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 if (document.status != 200)
                     throw std::runtime_error("DoujinStyle release returned HTTP " + std::to_string(document.status));
-                if (!artwork.empty())
-                    if (const auto cover = doujin::page_cover::cover(document.body)) {
-                        const auto name = std::to_string(task.id) + "-page.img";
-                        (void)write_reference(fs::path(std::u8string(artwork.begin(), artwork.end())) /
-                                                  fs::path(std::u8string(name.begin(), name.end())), *cover);
-                    }
+                if (!artwork.empty()) {
+                    const auto folder = fs::path(std::u8string(artwork.begin(), artwork.end()));
+                    const auto save = [&](const std::string& name, std::string_view bytes) {
+                        (void)write_reference(folder / fs::path(std::u8string(name.begin(), name.end())), bytes);
+                    };
+                    if (const auto cover = doujin::page_cover::cover(document.body))
+                        save(std::to_string(task.id) + "-page.img", *cover);
+                    // The full cover's own link (.jpg, .png, or the site's default cover: no art).
+                    if (const auto link = doujin::page_cover::cover_link(document.body))
+                        save(std::to_string(task.id) + "-cover.link", *link);
+                }
                 stage = "form-discovery";
                 doujin::discovery::ReleaseOffers release(task.id, document);
                 stage = "offer-resolution";
