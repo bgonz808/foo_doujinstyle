@@ -1,4 +1,6 @@
 #include "catalog_index_plan.hpp"
+#include "catalog_idle_plan.hpp"
+#include <set>
 #include <cassert>
 #include <stdexcept>
 #include <string>
@@ -17,7 +19,7 @@ int main() {
          "CREATE TABLE copies (id INTEGER PRIMARY KEY,share_url TEXT,host TEXT,offer TEXT,"
          "archive_checked INTEGER,archive_error TEXT,archive TEXT);"
          "CREATE TABLE release_copies (release_id INTEGER,copy_id INTEGER,current INTEGER);"
-         "INSERT INTO releases VALUES(1,NULL,NULL),(2,990000,NULL),(3,0,'timeout'),(4,999999,NULL),(5,999999,NULL),(6,999999,NULL);"
+         "INSERT INTO releases VALUES(1,NULL,NULL),(2,990000,NULL),(3,0,'timeout'),(4,999999,NULL),(5,999999,NULL),(6,999999,NULL),(7,999999,NULL);"
          "INSERT INTO copies VALUES"
          "(10,'https://www.mediafire.com/file/abc/Test/file','mediafire.com','{}',NULL,NULL,NULL),"
          "(11,'https://mega.nz/file/PublicID#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8','mega.nz','{}',NULL,NULL,NULL),"
@@ -32,10 +34,14 @@ int main() {
          // Indexed before CUE support: a CUE member without an indexed sheet is re-probed once.
          "(19,'https://www.mediafire.com/file/vwx/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"},{\"path\":\"a/Disc.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\"}]}'),"
          // Track-per-file layout (sheet stem matches no audio member): nothing to split, no re-probe.
+         // An attempted but incomplete header pass waits for the retry TTL (no re-probe on every search);
+         // never-attempted passes and new members still re-probe immediately.
+         "(22,'https://www.mediafire.com/file/efg/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{\"a.flac\":{\"prefix_status\":\"timeout\"}},\"header_probe_pass_complete\":false,\"inventory\":[{\"path\":\"a.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\",\"zip_method\":0}]}'),"
+         "(23,'https://www.mediafire.com/file/hij/Test/file','mediafire.com','{}',900000,NULL,'{\"format\":\"zip\",\"audio_probes\":{\"a.flac\":{\"prefix_status\":\"timeout\"}},\"header_probe_pass_complete\":false,\"inventory\":[{\"path\":\"a.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\",\"zip_method\":0}]}'),"
          "(21,'https://www.mediafire.com/file/bcd/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"00 album.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"},{\"path\":\"Disc A/01.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\"}]}'),"
          "(20,'https://www.mediafire.com/file/yza/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"}],\"cue_sheets\":{\"a/disc.cue\":{\"status\":\"malformed\"}}}');"
          "INSERT INTO release_copies VALUES(1,10,1),(1,11,1),(1,12,1),(1,13,1),"
-         "(2,14,1),(2,15,1),(3,10,0),(4,10,0),(5,16,1),(5,17,1),(5,18,1),(6,19,1),(6,20,1),(6,21,1);");
+         "(2,14,1),(2,15,1),(3,10,0),(4,10,0),(5,16,1),(5,17,1),(5,18,1),(6,19,1),(6,20,1),(6,21,1),(7,22,1),(7,23,1);");
     using doujin::index_plan::select;
     auto plan = select(db.get(), nlohmann::json::array({1,2,3,4}), 1000000, true);
     assert((plan["offers"] == nlohmann::json::array({1,3}))); // 2/4 still fresh
@@ -49,6 +55,14 @@ int main() {
     assert(rar.size() == 1 && rar[0]["id"] == 16);
     const auto cue = select(db.get(), nlohmann::json::array({6}), 1000000, true)["archives"];
     assert(cue.size() == 1 && cue[0]["id"] == 19);
+    const auto retry = select(db.get(), nlohmann::json::array({7}), 1000000, true)["archives"];
+    assert(retry.size() == 1 && retry[0]["id"] == 23);
+    // The background idle header layer honours the same retry TTL (it would otherwise re-probe a
+    // failing copy on every idle tick); never-attempted passes and CUE re-plans are unchanged.
+    std::set<std::int64_t> idle;
+    const auto idle_jobs = doujin::idle_plan::select(db.get(), doujin::idle_plan::tags, 1000000);
+    for (const auto& job : idle_jobs.at("archives")) idle.insert(job.at("id").get<std::int64_t>());
+    assert((idle == std::set<std::int64_t>{16, 19, 23}));
     for (const auto& bad : {nlohmann::json::array(), nlohmann::json::array({1,1}),
                             nlohmann::json::array({-1}), nlohmann::json::array({"1"})}) {
         try { (void)select(db.get(), bad, 1000000, true); assert(false); }

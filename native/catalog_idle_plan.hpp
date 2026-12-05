@@ -2,6 +2,7 @@
 
 #include "catalog_index_plan.hpp"
 #include "catalog_ingest.hpp"
+#include <chrono>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -11,7 +12,7 @@ using Json = nlohmann::json;
 inline constexpr int browse = 1, details = 2, links = 4, zip = 8, tags = 16, covers = 32;
 inline constexpr int max_jobs = 6;
 
-inline Json select(sqlite3* db, int layers) {
+inline Json select(sqlite3* db, int layers, std::int64_t now) {
     if (layers < 1 || layers > 63) throw std::runtime_error("Invalid idle indexing layer mask");
     Json result{{"details", Json::array()}, {"links", Json::array()}, {"archives", Json::array()}};
     if (layers & details) {
@@ -37,7 +38,9 @@ inline Json select(sqlite3* db, int layers) {
         SELECT c.id,c.share_url,c.host,c.offer,c.archive,c.archive_checked,
           CASE WHEN json_valid(c.archive) THEN
             (json_extract(c.archive,'$.format') IN )SQL" + content::publishable_catalog_formats_sql() + R"SQL( AND (
-                 json_extract(c.archive,'$.header_probe_pass_complete') IS NOT 1
+                 json_extract(c.archive,'$.header_probe_pass_complete') IS NULL
+                 -- An attempted but incomplete pass waits for the retry TTL (?1), not every idle tick.
+                 OR (json_extract(c.archive,'$.header_probe_pass_complete') IS NOT 1 AND c.archive_checked < ?1)
                  OR json_type(c.archive,'$.audio_probes') IS NULL
                  OR EXISTS (SELECT 1 FROM json_each(c.archive,'$.inventory') member
                      WHERE json_extract(member.value,'$.kind')='audio_candidate'
@@ -63,6 +66,7 @@ inline Json select(sqlite3* db, int layers) {
         ORDER BY c.id
     )SQL");
     auto rows = doujin::prepare(db, rows_sql.c_str());
+    doujin::check(db, sqlite3_bind_int64(rows.get(), 1, now - index_plan::retry_ttl));
     while (doujin::next(rows.get()) && result["archives"].size() < max_jobs) {
         const auto id = sqlite3_column_int64(rows.get(), 0);
         const auto url = doujin::string_column(rows.get(), 1);
@@ -93,5 +97,11 @@ inline Json select(sqlite3* db, int layers) {
             {"ids", std::move(ids)}, {"headers", headers}, {"cover", cover}});
     }
     return result;
+}
+
+inline Json select(sqlite3* db, int layers) {
+    const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return select(db, layers, static_cast<std::int64_t>(now));
 }
 } // namespace doujin::idle_plan
