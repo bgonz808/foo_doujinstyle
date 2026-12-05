@@ -86,6 +86,19 @@ int main() {
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
     assert(log.size() == 5 && total(log, {.storage = Storage::stored}) == 1);  // first start gone
+    // Every change shows in generation(), even once the log is full (owner 2026-12-04: "Only do work
+    // when something changes"; comparing size() would freeze the chart at the cap).
+    const auto before = log.generation();
+    assert(before == 6);  // six starts recorded so far, one already dropped at the cap
+    log.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
+    assert(log.size() == 5 && log.generation() == before + 1);
+    {
+        StartLog emptied(2, 4);
+        emptied.record({100, Prior::nothing, Host::mega, Storage::rar, Format::other, Kind::file_start});
+        const auto recorded = emptied.generation();
+        emptied.clear();
+        assert(emptied.size() == 0 && emptied.generation() > recorded);
+    }
 
     // Audio format from a reference's CODEC.
     assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
