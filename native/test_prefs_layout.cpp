@@ -43,17 +43,31 @@ int main() {
     assert(b[bangumi].left > b[index_status].right && b[bangumi].top >= b[index_status].top &&
            b[bangumi].bottom <= b[index_status].bottom);
 
-    // The statistics section takes the rest of the page.
-    assert(b[statistics].top > b[index_status].bottom && b[statistics].bottom == 208 - 7);
-    assert(b[statistics].left == 7 && b[statistics].right == 300 - 7);
+    // The statistics section takes the rest of the page (owner request 2026-12-04: time-to-first-
+    // audio histograms): a title line, a tight break, one row of filters (what to chart, then host,
+    // storage, format, session/recent), the chart, and a one-line summary that is also its text.
+    assert(b[stats_title].top - b[index_status].bottom == 7 && b[stats_title].left == 7);
+    assert(b[stats_title].bottom - b[stats_title].top == 8);
+    assert(b[stats_kind].top - b[stats_title].bottom == 2);
+    const std::array filters{stats_kind, stats_host, stats_storage, stats_format, stats_window};
+    for (std::size_t i = 0; i < filters.size(); ++i) {
+        assert(b[filters[i]].top == b[stats_kind].top && b[filters[i]].bottom - b[filters[i]].top == 14);
+        if (i) assert(b[filters[i - 1]].right + 4 == b[filters[i]].left);
+    }
+    assert(b[stats_kind].left == 7 && b[stats_window].right == 300 - 7);
+    assert(b[stats_plot].top - b[stats_kind].bottom == 4 && b[stats_plot].left == 7 && b[stats_plot].right == 300 - 7);
+    assert(b[stats_summary].top - b[stats_plot].bottom == 2 && b[stats_summary].bottom == 208 - 7);
+    assert(b[stats_plot].bottom - b[stats_plot].top >= 40);  // a chart worth reading at the default size
 
-    // Wider pages widen the paths and move the buttons; nothing else changes.
+    // Wider pages widen the paths, the chart and its first filter, and move the buttons.
     const auto wide = place(400, 208);
     assert(wide[catalog_path].right - b[catalog_path].right == 100);
     assert(wide[catalog_open].left - b[catalog_open].left == 100);
     assert(wide[index_status].left == b[index_status].left && wide[index_status].right == b[index_status].right);
-    // Too narrow: paths keep a usable minimum; a short page gives statistics no room.
+    assert(wide[stats_kind].right - b[stats_kind].right == 100 && wide[stats_plot].right - b[stats_plot].right == 100);
+    assert(wide[stats_host].right - wide[stats_host].left == b[stats_host].right - b[stats_host].left);
+    // Too narrow: paths keep a usable minimum; a short page gives the chart no room, never less.
     const auto narrow = place(100, 60);
     assert(narrow[catalog_path].right - narrow[catalog_path].left == min_path_width);
-    assert(narrow[statistics].bottom >= narrow[statistics].top);
+    assert(narrow[stats_plot].bottom >= narrow[stats_plot].top);
 }
