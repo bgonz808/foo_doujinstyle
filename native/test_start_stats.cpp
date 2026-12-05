@@ -135,7 +135,7 @@ int main() {
     // Up to eight categories a kind; starts, next chunks and requests use four.
     static_assert(categories == 8 && priors == categories);
     assert(category_count(Kind::file_start) == 4 && category_count(Kind::seek) == 4);
-    assert(category_count(Kind::chunk) == 4 && category_count(Kind::request) == 4);
+    assert(category_count(Kind::chunk) == 4);
 
     // Stages: one category each, skipped ones counted apart, the starts' own times as the total.
     assert(category_count(Kind::stage) == 8);

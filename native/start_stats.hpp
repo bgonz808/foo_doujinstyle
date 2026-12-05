@@ -47,7 +47,8 @@ inline constexpr std::array<const char*, priors> prior_names{"Nothing known", "W
 inline constexpr std::array<const char*, priors> chunk_category_names{"Joined a read in flight", "New request",
                                                                       "New connection", "Retried", "", "", "", ""};
 inline constexpr std::array<const char*, priors> request_category_names{"Reused connection", "New connection",
-                                                                        "Link resolution", "Retried", "", "", "", ""};
+                                                                        "Link resolution", "Retried", "Streamed",
+                                                                        "", "", ""};
 // A start's stages, in order; "Other" is the time between them.
 inline constexpr std::array<const char*, priors> stage_names{"Link resolution", "Archive directory", "Member open",
                                                              "Decoder open", "Decoder initialization",
@@ -79,7 +80,7 @@ inline bool from_playback(Kind kind) { return kind != Kind::paint; }
 inline std::size_t category_count(Kind kind) {
     switch (kind) {
     case Kind::stage: return 8;
-    case Kind::window: return 5;
+    case Kind::window: case Kind::request: return 5;
     case Kind::first_byte: case Kind::throughput: return 2;
     default: return 4;
     }
