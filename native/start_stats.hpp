@@ -105,6 +105,7 @@ struct Start {
     // Each stage's own time in microseconds (nested stages excluded; 0 = skipped), file and CUE
     // starts only, in stage_names order.
     std::array<std::uint32_t, priors> stages{};
+    std::uint32_t timeline = 0;  // its timeline in timeline::book() (0: none kept)
 };
 
 // A start's time and prior alone (what the zoomable chart draws).
@@ -180,6 +181,7 @@ struct Detail {
     std::uint64_t bytes;
     std::string path;  // the reference (UTF-8); empty when the start named none
     std::array<std::uint32_t, priors> stages{};
+    std::uint32_t timeline = 0;
 };
 
 struct Slice {
@@ -314,7 +316,7 @@ public:
                 return;
             found.push_back({start.us, start.prior, start.host, start.storage, start.format, start.kind, start.outcome,
                              start.requests, start.bytes, start.track < paths_.size() ? paths_[start.track] : std::string{},
-                             start.stages});
+                             start.stages, start.timeline});
         });
         return found;
     }
