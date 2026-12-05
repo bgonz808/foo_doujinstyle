@@ -1004,17 +1004,15 @@ private:
 
     // A search page fetched as someone browsing would: with its referrer, under the referring
     // page's policy (owner decisions 2026-12-05). Returns the body and this page's own policy.
-    std::pair<std::string, std::string> site_page(const Json& request, const std::string& url,
+    doujin::discovery::PageFetch site_page(const Json& request, const std::string& url,
                                                   [[maybe_unused]] const std::string& referrer,
                                                   [[maybe_unused]] const std::string& policy) {
-        if (request.contains("fixture_pages") || request.contains("html")) return {site_body(request, url), {}};
+        if (request.contains("fixture_pages") || request.contains("html"))
+            return {site_body(request, url), {}, Json::object()};
 #ifdef _WIN32
         if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
-        auto document = site_http_->catalog_document(url, doujin::catalog_html_limit, doujin::discovery::site_url,
-                                                     referrer, policy);
-        if (document.status != 200)
-            throw std::runtime_error("DoujinStyle catalog returned HTTP " + std::to_string(document.status));
-        return {std::move(document.body), std::move(document.policy)};
+        return site_http_->catalog_page_fetch(url, doujin::catalog_html_limit, doujin::discovery::site_url,
+                                              referrer, policy);
 #else
         throw std::runtime_error("Native DoujinStyle HTTPS is available on Windows");
 #endif

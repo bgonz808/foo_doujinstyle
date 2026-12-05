@@ -107,6 +107,7 @@ int main() {
         assert(page_keep_seconds == 30 * 24 * 3600);
 
         // A cap stops early.
+        asked.clear();
         const auto capped = search_job(db.get(), 300,
             Json{{"query", "touhou"}, {"pages", 1}, {"refresh", true}}, fetch);
         assert(capped.at("pages").size() == 1 && asked.size() == 1);

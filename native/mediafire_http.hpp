@@ -170,9 +170,21 @@ class MediaFireHttp {
         DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof autologon))
             fail("credential policy");
+        // Compressed on the wire (owner decisions 2026-12-05): only for requests that ask for HTML or
+        // JSON - pages and API replies - WinHTTP asks for gzip/deflate and decodes; the byte caps apply
+        // to the decoded body. Archive bytes (ranged reads, full downloads) stay identity-encoded, as
+        // does everything when the option is unavailable.
+        auto sent = headers;
+        constexpr std::wstring_view identity = L"Accept-Encoding: identity\r\n";
+        const bool text = sent.find(L"Accept: text/html") != sent.npos || sent.find(L"Accept: application/json") != sent.npos;
+        if (const auto at = sent.find(identity); at != sent.npos && text && sent.find(L"Range:") == sent.npos) {
+            DWORD decoding = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+            if (WinHttpSetOption(request.value, WINHTTP_OPTION_DECOMPRESSION, &decoding, sizeof decoding))
+                sent.erase(at, identity.size());
+        }
         const auto length = static_cast<DWORD>(body.size());
         if (catalog_http_trace && !catalog_http_trace->empty()) catalog_http_trace->back()["stage"] = "send-receive";
-        if (!WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
+        if (!WinHttpSendRequest(request.value, sent.c_str(), static_cast<DWORD>(sent.size()),
             body.empty() ? WINHTTP_NO_REQUEST_DATA : body.data(), length, length, 0) ||
             !WinHttpReceiveResponse(request.value, nullptr))
             fail("response");
@@ -429,6 +441,59 @@ public:
                 return discovery::ReleaseDocument{status, status == 200 ? read(request, cap) : std::string{},
                                                    effective, response_policy(request)};
             });
+    }
+
+    // What the transport measured for one response, read after its body (owner decisions
+    // 2026-12-05: provenance with each cached page): status, HTTP version, body bytes on the wire
+    // and decoded. Keys WinHTTP cannot report are left out.
+    static discovery::Json transfer_provenance(HINTERNET request, DWORD status) {
+        discovery::Json measured{{"status", status}};
+#ifdef WINHTTP_OPTION_HTTP_PROTOCOL_USED
+        DWORD protocol = 0, protocol_size = sizeof protocol;
+        if (WinHttpQueryOption(request, WINHTTP_OPTION_HTTP_PROTOCOL_USED, &protocol, &protocol_size)) {
+            measured["protocol"] = "HTTP/1.1";
+#ifdef WINHTTP_PROTOCOL_FLAG_HTTP2
+            if (protocol & WINHTTP_PROTOCOL_FLAG_HTTP2) measured["protocol"] = "HTTP/2";
+#endif
+#ifdef WINHTTP_PROTOCOL_FLAG_HTTP3
+            if (protocol & WINHTTP_PROTOCOL_FLAG_HTTP3) measured["protocol"] = "HTTP/3";
+#endif
+        }
+#endif
+#ifdef WINHTTP_OPTION_REQUEST_STATS
+        WINHTTP_REQUEST_STATS stats{};
+        stats.cStats = WinHttpRequestStatLast;
+        DWORD stats_size = sizeof stats;
+        if (WinHttpQueryOption(request, WINHTTP_OPTION_REQUEST_STATS, &stats, &stats_size) &&
+            stats.cStats > WinHttpResponseBodyCompressedSize) {
+            const auto decoded = stats.rgullStats[WinHttpResponseBodySize];
+            const auto wire = stats.rgullStats[WinHttpResponseBodyCompressedSize];
+            measured["wire_bytes"] = wire ? wire : decoded;  // not compressed: the same bytes
+        }
+#endif
+        return measured;
+    }
+
+    // A catalog page with its referrer, under the referring page's policy, and what fetching it
+    // cost: the page's own policy and the transport's measurements (elapsed: request to body end).
+    template<typename Allowed>
+    discovery::PageFetch catalog_page_fetch(const std::string& url, std::size_t cap, Allowed allowed,
+                                            const std::string& referrer, const std::string& policy) {
+        const auto started = std::chrono::steady_clock::now();
+        discovery::PageFetch page;
+        const auto status = get(url, referrer, policy,
+            L"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.1\r\nAccept-Encoding: identity\r\n",
+            allowed, [&](HINTERNET request, DWORD code, const std::string&) {
+                if (code == 200) page.body = read(request, cap);
+                page.policy = response_policy(request);
+                page.provenance = transfer_provenance(request, code);
+                return code;
+            });
+        page.provenance["elapsed_us"] = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        if (status != 200)
+            throw std::runtime_error("DoujinStyle catalog returned HTTP " + std::to_string(status));
+        return page;
     }
 
     discovery::OfferResponse catalog_post(const std::string& action, const std::string& document,
