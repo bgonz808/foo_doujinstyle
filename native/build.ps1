@@ -29,6 +29,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tools\build_profile.ps1')
 . (Join-Path $PSScriptRoot '..\tools\size_metrics.ps1')
+. (Join-Path $PSScriptRoot '..\tools\ship_guard.ps1')
 $profile = Resolve-DoujinBuildProfile -LockPath (Join-Path $PSScriptRoot '..\tools\windows-toolchain-lock.json') `
     -MsvcToolsVersion $MsvcToolsVersion -WindowsSdkVersion $WindowsSdkVersion `
     -PinnedMsvcOnly:$PinnedMsvcOnly -UnqualifiedDevelopment:$UnqualifiedDevelopment `
@@ -245,6 +246,8 @@ try {
     if (Test-Path $component) { Remove-Item $component }
     & py -3 (Join-Path $PSScriptRoot '..\tools\package_component.py') $component @entries
     if ($LASTEXITCODE) { throw 'Deterministic component packaging failed.' }
+    # Ship guard (tools/ship_guard.ps1): only the DLLs and licenses ship, and nothing shipped references Python.
+    Assert-DoujinShippedPackage -Package $component
     # Size report (tools/size_metrics.ps1): every build prints what it ships.
     foreach ($arch in $Platform) {
         $binaries = @('foo_doujinstyle.dll', 'publish_references.exe') |
