@@ -117,6 +117,8 @@ timed heal_settle_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I nat
 timed heal_settle_run build-linux/test_heal_settle
 timed log_histogram_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_log_histogram.cpp -o build-linux/test_log_histogram
 timed log_histogram_run build-linux/test_log_histogram
+timed start_stats_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_start_stats.cpp -o build-linux/test_start_stats
+timed start_stats_run build-linux/test_start_stats
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
