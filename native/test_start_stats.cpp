@@ -171,7 +171,10 @@ int main() {
     // Paint times (owner decisions 2026-12-05: decide the renderer with data): each repaint of the
     // search results (list or album art) and of the statistics chart, timed.
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::paint)]) == "Paint");
-    assert(category_count(Kind::paint) == 3);
+    // Paint also measures the window's own updates between paints (owner, 2026-12-05: scrolling and
+    // dropdowns stutter while every measured paint is under 3 ms).
+    assert(category_count(Kind::paint) == 4);
+    assert(std::string_view(category_names(Kind::paint)[3]) == "Search updates");
     assert(std::string_view(category_names(Kind::paint)[0]) == "Results list");
     assert(std::string_view(category_names(Kind::paint)[1]) == "Album art");
     assert(std::string_view(category_names(Kind::paint)[2]) == "Statistics chart");
