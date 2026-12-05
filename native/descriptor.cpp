@@ -264,7 +264,8 @@ std::vector<std::string> find_zip_artwork(std::uint64_t size, std::string_view t
     const auto filename = std::string_view(track_path).substr(folder.size());
     const auto stem = filename.substr(0, filename.find_last_of('.'));
     const auto album_name = matching_name(album);
-    std::vector<std::tuple<std::size_t, std::size_t, std::string>> candidates;
+    // Closest folder first; within a folder the largest picture (USER DECISION 2026-12-05), then the name.
+    std::vector<std::tuple<std::size_t, std::uint32_t, std::size_t, std::string>> candidates;
     walk_zip_directory(size, read, [&](auto row, auto name_at, auto name_size, auto) {
         if (!supported_zip_entry(row) || name_size < 5 || le(row, 24, 4) > limit || le(row, 20, 4) > limit)
             return true;
@@ -297,12 +298,13 @@ std::vector<std::string> find_zip_artwork(std::uint64_t size, std::string_view t
         case ArtworkType::artist: priority = rank(std::array{"artist"}); pattern_count = 1; break;
         }
         if (!image.empty() && priority < pattern_count)
-            candidates.emplace_back(folder.size() - directory.size(), priority, std::move(name));
+            candidates.emplace_back(folder.size() - directory.size(),
+                                    UINT32_MAX - static_cast<std::uint32_t>(le(row, 24, 4)), priority, std::move(name));
         return true;
     });
     std::sort(candidates.begin(), candidates.end());
     std::vector<std::string> result;
-    for (auto& candidate : candidates) result.push_back(std::move(std::get<2>(candidate)));
+    for (auto& candidate : candidates) result.push_back(std::move(std::get<3>(candidate)));
     return result;
 }
 
