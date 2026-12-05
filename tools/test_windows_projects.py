@@ -1,5 +1,6 @@
 """Ensure Visual Studio project references and custom targets remain well-formed."""
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
 import unittest
 
@@ -114,7 +115,9 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         shipped = [p for p in ROOT.iterdir() if p.suffix in {".cpp", ".hpp", ".h", ".inc"} and
                    not p.name.startswith("test_")]
         self.assertTrue(shipped)
-        self.assertEqual([p.name for p in shipped if "<regex>" in p.read_text(encoding="utf-8", errors="replace")], [])
+        including = [p.name for p in shipped
+                     if re.search(r"^\s*#\s*include\s*<regex>", p.read_text(encoding="utf-8", errors="replace"), re.M)]
+        self.assertEqual(including, [])
 
 if __name__ == "__main__":
     unittest.main()
