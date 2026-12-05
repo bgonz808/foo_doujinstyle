@@ -21,24 +21,27 @@ int main() {
     using stats::Prior;
     using stats::Timed;
     using stats::bin_samples;
-    // Views: full, fitted to the data's decades, zoomed and panned, always inside 100 us-100 s.
+    // Views: full, fitted to the data's decades, zoomed and panned, always inside 100 us-1000 s (owner,
+    // 2026-12-05: MEGA's 103 s starts "draws off the right side" of a 100 s axis).
     const auto full = charts::full_view();
-    assert(full.low == 100 && full.high == 1e8);
-    assert(charts::fit_view(stats::Binned{}).low == 100 && charts::fit_view(stats::Binned{}).high == 1e8);
+    assert(full.low == 100 && full.high == 1e9);
+    assert(charts::fit_view(stats::Binned{}).low == 100 && charts::fit_view(stats::Binned{}).high == 1e9);
+    const std::vector<Timed> slow{{103'000'000, Prior::known_start}, {112'000'000, Prior::known_start}};
+    assert(charts::fit_view(bin_samples(slow)).low == 1e8 && charts::fit_view(bin_samples(slow)).high == 1e9);
     const std::vector<Timed> seconds{{1'200'000, Prior::known_start}, {3'000'000, Prior::known_start}};
     const auto fitted = charts::fit_view(bin_samples(seconds));
     assert(fitted.low == 1e6 && fitted.high == 1e7);
     const std::vector<Timed> exact{{1'000'000, Prior::cached}};  // on a decade: still inside the view
     assert(charts::fit_view(bin_samples(exact)).low == 1e6 && charts::fit_view(bin_samples(exact)).high == 1e7);
     const auto in = charts::zoom(full, 0.5, 0.5);  // half the decades, around the middle
-    assert(near(std::log10(in.low), 3.5) && near(std::log10(in.high), 6.5));
+    assert(near(std::log10(in.low), 3.75) && near(std::log10(in.high), 7.25));
     const auto edge = charts::zoom(full, 0.0, 0.5);  // around the left edge: the left stays put
-    assert(near(edge.low, 100) && near(decades(edge), 3));
-    assert(charts::zoom(in, 0.5, 10).low == 100 && charts::zoom(in, 0.5, 10).high == 1e8);  // clamped out
+    assert(near(edge.low, 100) && near(decades(edge), 3.5));
+    assert(charts::zoom(in, 0.5, 10).low == 100 && charts::zoom(in, 0.5, 10).high == 1e9);  // clamped out
     assert(near(decades(charts::zoom(fitted, 0.5, 0.01)), charts::min_decades));               // clamped in
     const auto panned = charts::pan(in, 0.25);  // a quarter of the span to the right
-    assert(near(std::log10(panned.low), 4.25) && near(std::log10(panned.high), 7.25));
-    assert(charts::pan(in, 10).high == 1e8 && near(decades(charts::pan(in, 10)), 3));
+    assert(near(std::log10(panned.low), 4.625) && near(std::log10(panned.high), 8.125));
+    assert(charts::pan(in, 10).high == 1e9 && near(decades(charts::pan(in, 10)), 3.5));
 
     // Resolution: the finest of 10/20/40/80 per decade keeping bars >= 6 px.
     assert(charts::per_decade(full, 600) == 10);   // 60 bars of 10 px (20/decade would be 5 px)
