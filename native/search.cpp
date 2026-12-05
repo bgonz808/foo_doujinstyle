@@ -1065,6 +1065,7 @@ private:
     // The picked starts in the popup list (owner decision 2026-12-04).
     void open_selected(HWND window) {
         using namespace doujin::stats;
+        if (!from_playback(kind())) return;  // Paint: the window's own drawing, nothing to list
         Pick wanted;
         wanted.prior = selected_prior_ ? std::optional<Prior>(static_cast<Prior>(*selected_prior_)) : std::nullopt;
         std::wstring title;

@@ -67,6 +67,10 @@ inline constexpr std::array<const char*, priors> paint_category_names{"Results l
 // Cursor samples are bytes (the window asked for); every other kind is microseconds.
 inline bool measures_bytes(Kind kind) { return kind == Kind::cursor; }
 
+// Samples from playback carry a release and track, so a picked bin can list them; Paint is the
+// window's own drawing, with nothing to list (owner, 2026-12-05).
+inline bool from_playback(Kind kind) { return kind != Kind::paint; }
+
 // How many of the categories a kind uses (the legend shows these).
 inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : kind == Kind::paint ? 3 : 4; }
 

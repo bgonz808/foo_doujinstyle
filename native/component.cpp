@@ -442,6 +442,18 @@ thread_local bool g_range_transient = false;
 thread_local int g_read_effort = 0;
 thread_local int g_decode_effort = 0;  // the most any read of the current decode call had to do
 thread_local unsigned g_fetch_attempt = 1;
+// The track a decoder thread is reading for (its read samples list it); none on background threads.
+thread_local const std::string* g_reading_path = nullptr;
+struct ReadingTrack {
+    const std::string* prior = g_reading_path;
+    explicit ReadingTrack(const std::string& path) { g_reading_path = path.empty() ? prior : &path; }
+    ~ReadingTrack() { g_reading_path = prior; }
+    ReadingTrack(const ReadingTrack&) = delete;
+    ReadingTrack& operator=(const ReadingTrack&) = delete;
+};
+std::uint32_t reading_track() {
+    return g_reading_path ? doujin::read_log.track(*g_reading_path) : doujin::stats::no_track;
+}
 
 // One sample in the read log: a next chunk or a request, on this archive's host, storage and format.
 void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clock::duration took,
@@ -452,7 +464,7 @@ void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clo
         doujin::read_log.record({static_cast<std::uint64_t>(std::max<std::int64_t>(us, 0)),
                                  static_cast<doujin::stats::Prior>(category), host, storage, format, kind,
                                  failed ? doujin::stats::Outcome::failed : doujin::stats::Outcome::completed,
-                                 doujin::stats::no_track, 1, bytes});
+                                 reading_track(), 1, bytes});
     } catch (...) {
     }
 }
@@ -984,7 +996,7 @@ public:
                                      static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
                                      static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)),
                                      doujin::stats::Kind::cursor, doujin::stats::Outcome::completed,
-                                     doujin::stats::no_track, 1, distance});
+                                     reading_track(), 1, distance});
         } catch (...) {
         }
     }
@@ -2906,6 +2918,7 @@ public:
     }
 
     void decode_initialize(unsigned flags, abort_callback& abort) {
+        const ReadingTrack reading(descriptor_path_);
         finish_unfinished_seek();
         finish_unfinished(doujin::stats::Outcome::cancelled);
         start_failed_ = false;
@@ -3111,6 +3124,7 @@ public:
     }
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
+        const ReadingTrack reading(descriptor_path_);
         const StageScope tracing(start_pending_ ? &stage_trace_ : nullptr);
         // Steady playback: a decode that waited on the network is a buffer headroom sample.
         const bool steady = playback_ && !start_pending_;
@@ -3237,6 +3251,7 @@ public:
         return result;
     }
     void decode_seek(double seconds, abort_callback& abort) {
+        const ReadingTrack reading(descriptor_path_);
         decoded_seconds_ = seconds;
         if (budgeted_source_.is_valid() && budgeted_source_->can_seek()) budgeted_source_->permit_playback_reads();
         finish_unfinished_seek();
