@@ -37,6 +37,28 @@ std::string zip_with_artwork(std::initializer_list<std::string_view> names) {
     return files + directory + tail;
 }
 
+// The same, with each entry's size (owner decision 2026-12-05: the largest picture in a folder wins).
+std::string zip_with_sized_artwork(std::initializer_list<std::pair<std::string_view, std::uint32_t>> names) {
+    std::string files, directory;
+    const auto set = [](std::string& target, std::size_t at, std::uint32_t value, unsigned bytes) {
+        for (unsigned i = 0; i < bytes; ++i) target[at+i] = static_cast<char>(value >> (8*i));
+    };
+    for (auto [name, bytes] : names) {
+        const auto entry = doujin::make_single_member_zip({0, bytes, bytes, 0, 0}, name);
+        const auto at = directory.size();
+        directory += entry.trailer.substr(0, entry.trailer.size() - 22);
+        set(directory, at + 42, static_cast<std::uint32_t>(files.size()), 4);
+        files += entry.header + std::string(bytes, 'x');
+    }
+    auto tail = doujin::make_single_member_zip({0, 0, 0, 0, 0}, "x").trailer;
+    tail.erase(0, tail.size() - 22);
+    set(tail, 8, static_cast<std::uint32_t>(names.size()), 2);
+    set(tail, 10, static_cast<std::uint32_t>(names.size()), 2);
+    set(tail, 12, static_cast<std::uint32_t>(directory.size()), 4);
+    set(tail, 16, static_cast<std::uint32_t>(files.size()), 4);
+    return files + directory + tail;
+}
+
 void verify_published_reference(const char* reference, const char* archive) {
     const auto read_file = [](const char* path) {
         std::ifstream stream(path, std::ios::binary);
@@ -279,4 +301,14 @@ int main(int argc, char** argv) {
              ArtworkType::back, 1024, art_read) == std::vector<std::string>{"Vol.8/back.png"}));
     assert(doujin::find_zip_artwork(discography.size(), "Vol.8/Disc 1/Evolution Schema.flac", "",
              ArtworkType::front, 2, art_read).empty());
+
+    // Within one folder the largest picture wins; a closer folder still beats a larger picture above it,
+    // and another album's folder in a discography is never used.
+    const auto sized = zip_with_sized_artwork({{"Album/folder.jpg", 900}, {"Album/Disc 1/front.jpg", 10},
+                                               {"Album/Disc 1/cover.png", 50}, {"Other/cover.jpg", 999}});
+    const auto sized_read = [&](std::uint64_t offset, std::span<unsigned char> result) {
+        std::memcpy(result.data(), sized.data() + offset, result.size());
+    };
+    assert((doujin::find_zip_artwork(sized.size(), "Album/Disc 1/01.flac", "", ArtworkType::front, 4096, sized_read) ==
+            std::vector<std::string>{"Album/Disc 1/cover.png", "Album/Disc 1/front.jpg", "Album/folder.jpg"}));
 }
