@@ -19,7 +19,7 @@ enum Slot : int {
     back, forward, search_view, month, all_time, index,
     query_label, query, pages_label, pages, go,
     sort_label, sort, tag_filter, tag_clear, format_filter, format_clear, refresh,
-    results_label, ready_filter, release, list_view, art_view, results,
+    results_label, ready_filter, play_now, add_to_playlist, release, list_view, art_view, results,
     idle_label, idle, layer_0, layer_1, layer_2, layer_3, layer_4, layer_5, coverage_label, index_contents,
     activity_label, stop, log,
     slot_count
@@ -90,7 +90,9 @@ inline Boxes place(int width, int height, const Options& options) {
     b[art_view] = Box{right - 52, y, right, y + row};
     b[list_view] = before(b[art_view], y, 36, related);
     b[release] = before(b[list_view], y, 58, group);
-    b[ready_filter] = before(b[release], y, 66, group);
+    b[add_to_playlist] = before(b[release], y, 30, related);  // owner decision 2026-12-04
+    b[play_now] = before(b[add_to_playlist], y, 30, related);
+    b[ready_filter] = before(b[play_now], y, 66, group);
     b[results_label] = Box{margin, y + label_inset, std::max(margin, b[ready_filter].left - related), y + label_inset + label_height};
     b[coverage_label] = Box{margin, y + label_inset, right, y + label_inset + label_height};
 

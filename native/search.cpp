@@ -62,6 +62,7 @@ constexpr int id_pref_catalog_title = 147, id_pref_tracks_title = 148, id_pref_t
 constexpr int id_pref_order_title = 150, id_pref_order = 151;
 constexpr int id_stats_title = 152, id_stats_summary = 153, id_stats_kind = 154, id_stats_host = 155;
 constexpr int id_stats_storage = 156, id_stats_format = 157, id_stats_window = 158, id_stats_chart = 159;
+constexpr int id_play_now = 160, id_add_playlist = 161;
 constexpr std::array layer_labels{L"Browse pages", L"Release details", L"Download links",
                                   L"ZIP directories", L"Track metadata", L"Covers"};
 // These indices are persisted as a bitmask. The worker deepens the catalog before browsing.
@@ -2466,6 +2467,8 @@ private:
                 id_log, 12, 278, 432, 50, WS_EX_CLIENTEDGE, grow_width | bottom);
         SendDlgItemMessageW(window_, id_log, EM_SETLIMITTEXT, 524288, 0);
         control(L"BUTTON", L"Refresh cached pages", WS_TABSTOP | BS_AUTOCHECKBOX, id_refresh, 12, 340, 130, 16, 0, bottom);
+        control(L"BUTTON", L"Pla&y", WS_TABSTOP, id_play_now, 206, 340, 30, 14);
+        control(L"BUTTON", L"A&dd", WS_TABSTOP, id_add_playlist, 240, 340, 30, 14);
         control(L"BUTTON", L"&Open release", WS_TABSTOP, id_release, 274, 340, 62, 14, 0, right | bottom);
         control(L"BUTTON", L"Stop", WS_TABSTOP, id_stop, 340, 340, 50, 14, 0, right | bottom);
         ui_config_ = ui_config_manager::tryGet();
@@ -2476,7 +2479,8 @@ private:
         dark_hooks_.AddDialog(window_);
         for (int id : {id_query, id_pages, id_list_view, id_art_view, id_back, id_forward, id_month, id_all_time,
                        IDOK, id_log, id_search_view, id_index, id_index_contents, id_refresh, id_idle, id_release, id_stop,
-                       id_sort, id_tag_filter, id_format_filter, id_tag_clear, id_format_clear, id_ready_filter, id_activity})
+                       id_sort, id_tag_filter, id_format_filter, id_tag_clear, id_format_clear, id_ready_filter, id_activity,
+                       id_play_now, id_add_playlist})
             dark_hooks_.AddCtrlAuto(GetDlgItem(window_, id));
         for (std::size_t layer = 0; layer < layer_labels.size(); ++layer)
             dark_hooks_.AddCtrlAuto(GetDlgItem(window_, first_layer + static_cast<int>(layer)));
@@ -2489,7 +2493,7 @@ private:
         layout();
         show_index(false);
         set_busy(false);
-        EnableWindow(GetDlgItem(window_, id_release), FALSE);
+        enable_result_actions(FALSE);
         apply_site_icon();
         for (auto child : {query_edit_, GetDlgItem(window_, id_query), GetDlgItem(window_, id_pages),
                            GetDlgItem(window_, id_log), GetDlgItem(window_, id_index_contents)})
@@ -2541,7 +2545,8 @@ private:
             {place::sort, id_sort, 91}, {place::tag_filter, id_tag_filter, 121}, {place::tag_clear, id_tag_clear, 0},
             {place::format_filter, id_format_filter, 96}, {place::format_clear, id_format_clear, 0},
             {place::refresh, id_refresh, 0}, {place::results_label, id_results_label, 0},
-            {place::ready_filter, id_ready_filter, 0}, {place::release, id_release, 0},
+            {place::ready_filter, id_ready_filter, 0}, {place::play_now, id_play_now, 0},
+            {place::add_to_playlist, id_add_playlist, 0}, {place::release, id_release, 0},
             {place::list_view, id_list_view, 0}, {place::art_view, id_art_view, 0}, {place::results, id_results, 0},
             {place::results, id_grid, 0}, {place::idle_label, id_idle_layers, 0}, {place::idle, id_idle, 0},
             {place::coverage_label, id_coverage_label, 0}, {place::index_contents, id_index_contents, 0},
@@ -3120,7 +3125,7 @@ private:
             if (active) SendMessageW(active, WM_SETREDRAW, TRUE, 0);
             InvalidateRect(list, nullptr, TRUE);
             InvalidateRect(grid, nullptr, TRUE);
-            EnableWindow(GetDlgItem(window_, id_release), !index_visible_ && !selected.empty());
+            enable_result_actions(!index_visible_ && !selected.empty());
         } else {
             for (std::size_t index = 0; index < visible_.size(); ++index) {
                 if (!std::exchange(visible_row(index).changed, false) && !pending_changed) continue;
@@ -3187,10 +3192,15 @@ private:
             append(L"Could not open the release in your browser.");
     }
 
-    void drag_tracks(HWND list) {
-        doujin::host_trace::emit("component.ui.search.drag.request");
+    // Open release, Play now and Add to current playlist act on the selection: enabled together.
+    void enable_result_actions(BOOL enabled) {
+        for (const int id : {id_release, id_play_now, id_add_playlist}) EnableWindow(GetDlgItem(window_, id), enabled);
+    }
+
+    // The published tracks of the given result rows, as foobar2000 handles.
+    metadb_handle_list tracks_of(const std::vector<int>& rows) {
         metadb_handle_list handles;
-        for (int index : drag_rows_) {
+        for (int index : rows) {
             if (index < 0 || static_cast<std::size_t>(index) >= visible_.size()) continue;
             for (const auto& track : visible_row(index).tracks) {
                 pfc::string8 path;
@@ -3198,6 +3208,34 @@ private:
                 handles.add_item(metadb::get()->handle_create(path.c_str(), 0));
             }
         }
+        return handles;
+    }
+
+    // Play now / Add to current playlist (owner decisions 2026-12-04): the releases' published tracks
+    // go to the end of the active playlist; Play now then runs foobar2000's default action on the
+    // first of them, so the user's own playback settings apply.
+    void to_playlist(const std::vector<int>& rows, bool play) {
+        const auto handles = tracks_of(rows);
+        if (handles.get_count() == 0) {
+            append(L"Selected releases have no published tracks yet: index them first.");
+            return;
+        }
+        const auto manager = playlist_manager::get();
+        auto playlist = manager->get_active_playlist();
+        if (playlist == pfc_infinite) {
+            playlist = manager->get_playlist_count() ? 0 : manager->create_playlist("Default", pfc_infinite, pfc_infinite);
+            manager->set_active_playlist(playlist);
+        }
+        const auto first = manager->playlist_get_item_count(playlist);
+        manager->playlist_clear_selection(playlist);
+        manager->playlist_add_items(playlist, handles, pfc::bit_array_true());
+        if (play) manager->playlist_execute_default_action(playlist, first);
+        else manager->playlist_ensure_visible(playlist, first);
+    }
+
+    void drag_tracks(HWND list) {
+        doujin::host_trace::emit("component.ui.search.drag.request");
+        const auto handles = tracks_of(drag_rows_);
         if (handles.get_count() == 0) {
             doujin::host_trace::emit("component.ui.search.drag.no_tracks");
             append(L"Selected releases have no published tracks yet.");
@@ -3325,15 +3363,27 @@ private:
         }
         if (item < 0 || static_cast<std::size_t>(item) >= visible_.size()) return;
         const auto id = visible_row(item).id;
+        // The menu acts on the selection when the clicked row is in it, else on that row.
+        auto rows = selection();
+        if (std::find(rows.begin(), rows.end(), item) == rows.end()) rows = {static_cast<int>(item)};
+        bool published = false;
+        for (const int row : rows)
+            if (row >= 0 && static_cast<std::size_t>(row) < visible_.size() && !visible_row(row).tracks.empty()) published = true;
         const auto menu = CreatePopupMenu();
         if (!menu) return;
+        // The allow list (owner decisions 2026-12-04): Play now and Add to current playlist, not
+        // foobar2000's whole track menu; greyed until the release has published tracks.
+        AppendMenuW(menu, published ? MF_STRING : MF_GRAYED, 4, L"&Play now\tEnter");
+        AppendMenuW(menu, published ? MF_STRING : MF_GRAYED, 5, L"&Add to current playlist");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 1, L"&Download archive to Downloads");
-        AppendMenuW(menu, MF_STRING, 2, L"&Open release");
+        AppendMenuW(menu, MF_STRING, 2, L"&Open release\tCtrl+Enter");
         AppendMenuW(menu, (!process_.value || idle_running_) ? MF_STRING : MF_GRAYED, 3, L"&Repair track metadata");
         const auto selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
                                              point.x, point.y, 0, window_, nullptr);
         DestroyMenu(menu);
         if (!window_) return;
+        if (selected == 4 || selected == 5) to_playlist(rows, selected == 4);
         if (selected == 2) open_release_url(id);
         if (selected == 3 && (!process_.value || idle_running_)) {
             if (idle_running_) finish();
@@ -3368,7 +3418,7 @@ private:
 
     void show_index(bool visible) {
         index_visible_ = visible;
-        for (const int id : {id_list_view, id_art_view, id_results_label, id_release, id_refresh,
+        for (const int id : {id_list_view, id_art_view, id_results_label, id_release, id_play_now, id_add_playlist, id_refresh,
                              id_sort, id_sort_label, id_tag_filter, id_format_filter, id_tag_clear, id_format_clear, id_ready_filter})
             ShowWindow(GetDlgItem(window_, id), visible ? SW_HIDE : SW_SHOW);
         for (const int id : {id_index_contents, id_coverage_label, id_idle_layers, id_idle})
@@ -3387,7 +3437,7 @@ private:
         ShowWindow(GetDlgItem(window_, id_grid), !index_visible_ && view_ == album_art_view ? SW_SHOW : SW_HIDE);
         CheckDlgButton(window_, id_list_view, view_ == list_view ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(window_, id_art_view, view_ == album_art_view ? BST_CHECKED : BST_UNCHECKED);
-        EnableWindow(GetDlgItem(window_, id_release), !index_visible_ && !selection().empty());
+        enable_result_actions(!index_visible_ && !selection().empty());
     }
 
     void load_recent() {
@@ -3506,7 +3556,7 @@ private:
         next_chart_ids_.clear();
         update_filter_options();
         SetDlgItemTextW(window_, id_log, L"");
-        EnableWindow(GetDlgItem(window_, id_release), FALSE);
+        enable_result_actions(FALSE);
     }
 
     void apply_selection(const std::vector<int>& selected, int focused, int top = -1) {
@@ -3980,7 +4030,7 @@ private:
         }
         if ((msg->hwnd == GetDlgItem(window_, id_results) || msg->hwnd == GetDlgItem(window_, id_grid)) &&
             msg->message == WM_KEYDOWN && msg->wParam == VK_RETURN) {
-            SendMessageW(window_, WM_COMMAND, id_release, 0);
+            SendMessageW(window_, WM_COMMAND, GetKeyState(VK_CONTROL) < 0 ? id_release : id_play_now, 0);
             return true;
         }
         return IsDialogMessageW(window_, msg) != FALSE;
@@ -4025,12 +4075,12 @@ private:
                 const auto* change = reinterpret_cast<const NMLISTVIEW*>(lp);
                 if ((change->uChanged & LVIF_STATE) && ((change->uOldState ^ change->uNewState) & LVIS_SELECTED))
                     doujin::host_trace::emit("component.ui.search.selection.changed");
-                EnableWindow(GetDlgItem(window_, id_release), ListView_GetSelectedCount(grid) > 0);
+                enable_result_actions(ListView_GetSelectedCount(grid) > 0);
             } else if (notice->code == LVN_BEGINDRAG) {
                 drag_rows_ = selection();
                 drag_tracks(grid);
             } else if (notice->code == NM_DBLCLK) {
-                open_release();
+                to_playlist(selection(), true);
             } else if (notice->code == LVN_GETINFOTIPW) {
                 const auto* note = reinterpret_cast<NMLVGETINFOTIPW*>(lp);
                 if (note->iItem >= 0 && static_cast<std::size_t>(note->iItem) < visible_.size() && note->cchTextMax > 0) {
@@ -4096,14 +4146,19 @@ private:
                 fill_suggestions(true);
                 return TRUE;
             }
-            if (LOWORD(wp) == id_release || (LOWORD(wp) == id_results && HIWORD(wp) == LBN_DBLCLK)) {
+            if (LOWORD(wp) == id_release) {
                 open_release();
+                return TRUE;
+            }
+            if (LOWORD(wp) == id_play_now || LOWORD(wp) == id_add_playlist ||
+                (LOWORD(wp) == id_results && HIWORD(wp) == LBN_DBLCLK)) {
+                to_playlist(selection(), LOWORD(wp) != id_add_playlist);
                 return TRUE;
             }
             if (LOWORD(wp) == id_results && HIWORD(wp) == LBN_SELCHANGE) {
                 doujin::host_trace::emit("component.ui.search.selection.changed");
                 const auto list = GetDlgItem(window_, id_results);
-                EnableWindow(GetDlgItem(window_, id_release), SendMessageW(list, LB_GETSELCOUNT, 0, 0) > 0);
+                enable_result_actions(SendMessageW(list, LB_GETSELCOUNT, 0, 0) > 0);
                 InvalidateRect(list, nullptr, FALSE);
                 return TRUE;
             }
