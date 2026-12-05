@@ -219,6 +219,7 @@ inline std::pair<std::string, std::string> release_date(const Json& release, con
     }
     auto added = format_release_date(trim(text(get(release, "listed_at"))));
     if (matches(added)) return {std::move(added), "DoujinStyle date added"};
+    if (!year.empty()) return {std::string(year), "Embedded"};
     return {};
 }
 

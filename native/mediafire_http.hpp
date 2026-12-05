@@ -6,6 +6,7 @@
 #include "mega_public.hpp"
 #include "mediafire_download_policy.hpp"
 #include "site_offers.hpp"
+#include "request_pacer.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -138,6 +139,7 @@ class MediaFireHttp {
     template<typename Reply>
     auto exchange(const std::string& url, const wchar_t* method, const std::string& referring_url,
                   std::string_view policy, const std::wstring& headers, std::string body, Reply reply) {
+        if (discovery::site_url(url)) (site_image(url) ? image_pacer() : site_pacer()).wait();
         if (catalog_http_trace && catalog_http_trace->size() < 128)
             catalog_http_trace->push_back({{"method", method[0] == L'P' ? "POST" : "GET"}, {"http_status", nullptr}, {"stage", "request-construction"}});
         const auto address = wide(url);
@@ -166,9 +168,18 @@ class MediaFireHttp {
         DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof autologon))
             fail("credential policy");
+        // gzip/deflate for HTML and JSON only; the byte caps apply to the decoded body.
+        auto sent = headers;
+        constexpr std::wstring_view identity = L"Accept-Encoding: identity\r\n";
+        const bool text = sent.find(L"Accept: text/html") != sent.npos || sent.find(L"Accept: application/json") != sent.npos;
+        if (const auto at = sent.find(identity); at != sent.npos && text && sent.find(L"Range:") == sent.npos) {
+            DWORD decoding = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+            if (WinHttpSetOption(request.value, WINHTTP_OPTION_DECOMPRESSION, &decoding, sizeof decoding))
+                sent.erase(at, identity.size());
+        }
         const auto length = static_cast<DWORD>(body.size());
         if (catalog_http_trace && !catalog_http_trace->empty()) catalog_http_trace->back()["stage"] = "send-receive";
-        if (!WinHttpSendRequest(request.value, headers.c_str(), static_cast<DWORD>(headers.size()),
+        if (!WinHttpSendRequest(request.value, sent.c_str(), static_cast<DWORD>(sent.size()),
             body.empty() ? WINHTTP_NO_REQUEST_DATA : body.data(), length, length, 0) ||
             !WinHttpReceiveResponse(request.value, nullptr))
             fail("response");
@@ -425,6 +436,55 @@ public:
                 return discovery::ReleaseDocument{status, status == 200 ? read(request, cap) : std::string{},
                                                    effective, response_policy(request)};
             });
+    }
+
+    // Read after the body; keys WinHTTP cannot report are left out.
+    static discovery::Json transfer_provenance(HINTERNET request, DWORD status) {
+        discovery::Json measured{{"status", status}};
+#ifdef WINHTTP_OPTION_HTTP_PROTOCOL_USED
+        DWORD protocol = 0, protocol_size = sizeof protocol;
+        if (WinHttpQueryOption(request, WINHTTP_OPTION_HTTP_PROTOCOL_USED, &protocol, &protocol_size)) {
+            measured["protocol"] = "HTTP/1.1";
+#ifdef WINHTTP_PROTOCOL_FLAG_HTTP2
+            if (protocol & WINHTTP_PROTOCOL_FLAG_HTTP2) measured["protocol"] = "HTTP/2";
+#endif
+#ifdef WINHTTP_PROTOCOL_FLAG_HTTP3
+            if (protocol & WINHTTP_PROTOCOL_FLAG_HTTP3) measured["protocol"] = "HTTP/3";
+#endif
+        }
+#endif
+#ifdef WINHTTP_OPTION_REQUEST_STATS
+        WINHTTP_REQUEST_STATS stats{};
+        stats.cStats = WinHttpRequestStatLast;
+        DWORD stats_size = sizeof stats;
+        if (WinHttpQueryOption(request, WINHTTP_OPTION_REQUEST_STATS, &stats, &stats_size) &&
+            stats.cStats > WinHttpResponseBodyCompressedSize) {
+            const auto decoded = stats.rgullStats[WinHttpResponseBodySize];
+            const auto wire = stats.rgullStats[WinHttpResponseBodyCompressedSize];
+            measured["wire_bytes"] = wire ? wire : decoded;  // not compressed: the same bytes
+        }
+#endif
+        return measured;
+    }
+
+    template<typename Allowed>
+    discovery::PageFetch catalog_page_fetch(const std::string& url, std::size_t cap, Allowed allowed,
+                                            const std::string& referrer, const std::string& policy) {
+        const auto started = std::chrono::steady_clock::now();
+        discovery::PageFetch page;
+        const auto status = get(url, referrer, policy,
+            L"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.1\r\nAccept-Encoding: identity\r\n",
+            allowed, [&](HINTERNET request, DWORD code, const std::string&) {
+                if (code == 200) page.body = read(request, cap);
+                page.policy = response_policy(request);
+                page.provenance = transfer_provenance(request, code);
+                return code;
+            });
+        page.provenance["elapsed_us"] = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        if (status != 200)
+            throw std::runtime_error("DoujinStyle catalog returned HTTP " + std::to_string(status));
+        return page;
     }
 
     discovery::OfferResponse catalog_post(const std::string& action, const std::string& document,

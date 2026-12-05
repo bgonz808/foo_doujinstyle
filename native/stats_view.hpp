@@ -1,11 +1,6 @@
 #pragma once
 
-// Zoomable time histogram (owner decisions 2026-12-04), as numbers only. Drawn from a slice's bins
-// (80 per decade, sparse_histogram.hpp), so a view can be any log range of 100 us-100 s: bars of 10,
-// 20, 40 or 80 per decade (the finest that keeps bars at least 6 px wide; the full view looks as
-// before, zooming in reveals up to 80), each an exact sum of bins; the initial view fits the data to
-// whole decades; quantiles within a bin; starts outside the view are counted at its edges (which also
-// marks the faster/slower overflow). A bin straddling a view edge counts inside the view.
+// Zoomable log histogram, as numbers only; each bar is an exact sum of bins.
 #include "log_histogram.hpp"
 #include "sparse_histogram.hpp"
 #include "start_stats.hpp"
@@ -14,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -24,15 +20,37 @@
 namespace doujin::charts {
 
 struct View {
-    double low, high;  // microseconds
+    double low, high;  // microseconds, or bytes on a bytes axis
 };
+
+// bytes: grid on powers of two in IEC units; otherwise 1-2-5 decades of time.
+struct Axis {
+    double low, high, low_log, high_log;
+    bool bytes;
+};
+inline constexpr Axis time_axis{100, 1e9, 2, 9, false};  // 100 us - 1000 s
+inline constexpr Axis bytes_axis{1024, 4294967296.0, 3.0102999566398120, 9.6329598612473980, true};  // 1 KiB - 4 GiB
+
+// A byte count in IEC units: 512 B, 1 KiB, 64 KiB, 1 MiB, 4 GiB (whole at powers of two).
+inline std::string iec_label(double bytes) {
+    static constexpr const char* units[]{"B", "KiB", "MiB", "GiB", "TiB"};
+    std::size_t unit = 0;
+    while (bytes >= 1024 && unit + 1 < std::size(units)) {
+        bytes /= 1024;
+        ++unit;
+    }
+    const auto whole = std::llround(bytes);
+    if (std::fabs(bytes - static_cast<double>(whole)) < 1e-9 || unit == 0) return std::to_string(whole) + " " + units[unit];
+    char text[32];
+    std::snprintf(text, sizeof text, "%.1f %s", bytes, units[unit]);
+    return text;
+}
 
 inline constexpr double min_decades = 0.25;
 inline constexpr std::array<int, 4> resolutions{10, 20, 40, 80};
 inline constexpr int min_bar_px = 6;
 
 namespace detail {
-inline constexpr double axis_low_log = 2, axis_high_log = 8;
 // 10^x, exact at whole decades (views and bin edges land on them).
 inline double p10(double x) {
     if (x == std::floor(x) && x >= 0 && x <= 15) {
@@ -43,15 +61,16 @@ inline double p10(double x) {
     return std::pow(10.0, x);
 }
 inline double lg(double us) { return std::log10(std::max(us, 1.0)); }
-// A log range of the given span placed inside the axis.
-inline View place(double low, double span) {
-    span = std::clamp(span, min_decades, axis_high_log - axis_low_log);
-    low = std::clamp(low, axis_low_log, axis_high_log - span);
-    return {p10(low), p10(low + span)};
+// A log range of the given span placed inside the axis (its ends exactly at the axis' ends).
+inline View place(double low, double span, const Axis& axis) {
+    span = std::clamp(span, min_decades, axis.high_log - axis.low_log);
+    low = std::clamp(low, axis.low_log, axis.high_log - span);
+    const auto high = low + span;
+    return {low <= axis.low_log + 1e-12 ? axis.low : p10(low), high >= axis.high_log - 1e-12 ? axis.high : p10(high)};
 }
 }  // namespace detail
 
-inline View full_view() { return {detail::p10(detail::axis_low_log), detail::p10(detail::axis_high_log)}; }
+inline View full_view(const Axis& axis = time_axis) { return {axis.low, axis.high}; }
 
 // Every prior's histograms of one outcome merged ("all shown").
 inline stats::Bins all_priors(const std::array<stats::Bins, stats::priors>& by_prior) {
@@ -61,7 +80,7 @@ inline stats::Bins all_priors(const std::array<stats::Bins, stats::priors>& by_p
 }
 
 // The data's whole decades (a start on a decade stays inside); the full axis when there is none.
-inline View fit_view(const stats::Binned& binned) {
+inline View fit_view(const stats::Binned& binned, const Axis& axis = time_axis) {
     std::optional<double> lowest, highest;  // lower edges of the lowest and highest bins with starts
     const auto scan = [&](const stats::Bins& bins) {
         if (bins.below()) lowest = 0;
@@ -82,24 +101,24 @@ inline View fit_view(const stats::Binned& binned) {
         scan(binned.cancelled[prior]);
         scan(binned.failed[prior]);
     }
-    if (!lowest || !highest) return full_view();
-    const auto first = std::clamp(std::floor(detail::lg(*lowest)), detail::axis_low_log, detail::axis_high_log - 1);
-    const auto last = std::clamp(std::floor(detail::lg(*highest)) + 1, first + 1, detail::axis_high_log);
-    return detail::place(first, last - first);
+    if (!lowest || !highest) return full_view(axis);
+    const auto first = std::clamp(std::floor(detail::lg(*lowest)), axis.low_log, axis.high_log - 1);
+    const auto last = std::clamp(std::floor(detail::lg(*highest)) + 1, first + 1, axis.high_log);
+    return detail::place(first, last - first, axis);
 }
 
 // Zoom by `factor` (under 1 zooms in) around `at`, a fraction across the plot that stays put.
-inline View zoom(const View& view, double at, double factor) {
+inline View zoom(const View& view, double at, double factor, const Axis& axis = time_axis) {
     const auto low = detail::lg(view.low), span = detail::lg(view.high) - low;
     const auto anchor = low + at * span;
-    const auto next = std::clamp(span * factor, min_decades, detail::axis_high_log - detail::axis_low_log);
-    return detail::place(anchor - at * next, next);
+    const auto next = std::clamp(span * factor, min_decades, axis.high_log - axis.low_log);
+    return detail::place(anchor - at * next, next, axis);
 }
 
 // Move by `by` of the span (positive: towards slower times).
-inline View pan(const View& view, double by) {
+inline View pan(const View& view, double by, const Axis& axis = time_axis) {
     const auto low = detail::lg(view.low), span = detail::lg(view.high) - low;
-    return detail::place(low + by * span, span);
+    return detail::place(low + by * span, span, axis);
 }
 
 // The finest resolution whose bars stay at least min_bar_px wide (never coarser than 10 per decade).
@@ -137,7 +156,7 @@ struct ViewPlot {
 
 inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left, int right, int top, int bottom,
                         const std::function<int(std::string_view)>& measure, int label_gap,
-                        bool cancelled_at_time = false) {
+                        bool cancelled_at_time = false, const Axis& axis = time_axis) {
     ViewPlot plot;
     plot.per_decade = per_decade(view, right - left);
     const auto r = static_cast<double>(plot.per_decade);
@@ -164,8 +183,7 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
         const auto k = std::clamp(static_cast<long long>(stats::detail::floor_div(bin, fine)), first, last - 1);
         return static_cast<std::size_t>(k - first);
     };
-    // Completed starts fill the bars and the plain quantiles; cancelled and failed starts are counted
-    // for their own bins (cancellations can also be drawn at their cancel time).
+    // Completed starts fill the bars; cancelled and failed starts are counted apart.
     for (std::size_t prior = 0; prior < stats::priors; ++prior) {
         const auto& done = binned.completed[prior];
         plot.before += done.below();
@@ -206,10 +224,22 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
         for (std::size_t prior = 0; prior < stats::priors; ++prior) bar.heights[prior] = parts[prior];
         bar.censored_height = parts[stats::priors];
     }
-    // Grid: 1-2-5 of every decade in view, or every digit when the view spans under ~1.2 decades.
-    const bool every_digit = high_log - low_log < 1.2;
     std::vector<Label> labels;
-    for (auto decade = static_cast<int>(std::floor(low_log)); decade <= static_cast<int>(std::ceil(high_log)); ++decade)
+    // Bytes: powers of two (of four when the view spans two decades or more), in IEC units.
+    if (axis.bytes) {
+        const int step = high_log - low_log >= 2 ? 2 : 1;
+        for (auto exponent = static_cast<int>(std::ceil(std::log2(view.low) - 1e-9)); exponent <= 62; ++exponent) {
+            if (exponent % step) continue;
+            const auto value = std::ldexp(1.0, exponent);
+            if (value > view.high * (1 + 1e-9)) break;
+            const auto x = pixel(value);
+            plot.grid.push_back({x, iec_label(value), std::nullopt});
+            labels.push_back({x, measure(plot.grid.back().label)});
+        }
+    }
+    // Time: 1-2-5 of every decade in view, or every digit when the view spans under ~1.2 decades.
+    const bool every_digit = high_log - low_log < 1.2;
+    for (auto decade = static_cast<int>(std::floor(low_log)); !axis.bytes && decade <= static_cast<int>(std::ceil(high_log)); ++decade)
         for (int step = 1; step <= 9; ++step) {
             if (!every_digit && step != 1 && step != 2 && step != 5) continue;
             const auto us = detail::p10(decade) * step;
@@ -231,7 +261,8 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
             plot.boxes[prior] = box_of(binned.completed[prior]);
             ++categories;
         }
-    const auto all = all_priors(binned.completed);
+    // All shown: the categories pooled, or for stages the starts' own times.
+    const auto all = binned.overall ? *binned.overall : all_priors(binned.completed);
     if (all.total()) {
         if (categories > 1) plot.boxes[stats::priors] = box_of(all);  // one category: its row says it all
         plot.median_x = pixel(*all.quantile(0.5));

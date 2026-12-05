@@ -26,21 +26,59 @@ namespace doujin::stats {
 // What was known before the start, most informed last (stack order). The recorder picks the most
 // informed that applies.
 enum class Prior : std::uint8_t { nothing, warm_session, known_start, cached };
-inline constexpr std::size_t priors = 4;
+// `priors` is the same bound; starts use the first four.
+inline constexpr std::size_t categories = 8;
+inline constexpr std::size_t priors = categories;
 enum class Host : std::uint8_t { mediafire, mega, direct };
 enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
-enum class Kind : std::uint8_t { file_start, cue_track, seek };
+// Headroom underruns are recorded as failed.
+enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
 
 // Display names (labels are PROPOSAL; the chart, its tooltips and copied rows share them).
-inline constexpr std::array<const char*, priors> prior_names{"Nothing known", "Warm session", "Start known", "Cached"};
+inline constexpr std::array<const char*, priors> prior_names{"Nothing known", "Warm session", "Start known", "Cached",
+                                                             "", "", "", ""};
+// Each kind's four categories, in the slots starts use for what was known.
+inline constexpr std::array<const char*, priors> chunk_category_names{"Joined a read in flight", "New request",
+                                                                      "New connection", "Retried", "", "", "", ""};
+inline constexpr std::array<const char*, priors> request_category_names{"Reused connection", "New connection",
+                                                                        "Link resolution", "Retried", "", "", "", ""};
+// A start's stages, in order; "Other" is the time between them.
+inline constexpr std::array<const char*, priors> stage_names{"Link resolution", "Archive directory", "Member open",
+                                                             "Decoder open", "Decoder initialization",
+                                                             "CUE track start", "First decode", "Other"};
+
+inline constexpr std::array<const char*, priors> cursor_category_names{"Sequential", "Forward jump", "Backward jump",
+                                                                       "New cursor", "", "", "", ""};
+
+// Search updates: the window taking in the worker's output between paints.
+inline constexpr std::array<const char*, priors> paint_category_names{"Results list", "Album art", "Statistics chart",
+                                                                      "Search updates", "", "", "", ""};
+
+// Cursor samples are bytes (the window asked for); every other kind is microseconds.
+inline bool measures_bytes(Kind kind) { return kind == Kind::cursor; }
+
+inline bool from_playback(Kind kind) { return kind != Kind::paint; }
+
+// How many of the categories a kind uses (the legend shows these).
+inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : 4; }
+
+inline const std::array<const char*, priors>& category_names(Kind kind) {
+    if (kind == Kind::chunk || kind == Kind::headroom) return chunk_category_names;
+    if (kind == Kind::request) return request_category_names;
+    if (kind == Kind::stage) return stage_names;
+    if (kind == Kind::cursor) return cursor_category_names;
+    if (kind == Kind::paint) return paint_category_names;
+    return prior_names;
+}
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 3> kind_names{"Whole file", "CUE track", "Seek"};
+inline constexpr std::array<const char*, 9> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+                                                       "Stage", "Headroom", "Cursor", "Paint"};
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
@@ -56,6 +94,9 @@ struct Start {
     std::uint32_t track = no_track;  // StartLog::track
     std::uint32_t requests = 0;  // archive range requests it took
     std::uint64_t bytes = 0;     // archive response bytes it took
+    // Microseconds, nested stages excluded, 0 = skipped; in stage_names order.
+    std::array<std::uint32_t, priors> stages{};
+    std::uint32_t timeline = 0;  // its timeline in timeline::book() (0: none kept)
 };
 
 // A start's time and prior alone (what the zoomable chart draws).
@@ -65,14 +106,24 @@ struct Timed {
     Outcome outcome = Outcome::completed;
 };
 
-// One histogram type for every timing chart (owner decisions 2026-12-04): u16 counters with an
-// exact overflow table, 80 bins per decade over 1 us-10^10 us (about 2.8 hours), exact bins
-// below and above.
+// 80 bins per decade over 1 us to 10^10 us.
 using Bins = LogHistogram<>;
 
 // A slice's starts in bins, per prior: completed, cancelled and failed, each at its elapsed time.
 struct Binned {
     std::array<Bins, priors> completed{}, cancelled{}, failed{};
+    // For stages: how often each was skipped, and the starts' own times (the All shown row).
+    std::array<std::uint64_t, priors> skipped{};
+    std::optional<Bins> overall;
+
+    void add_stages(const std::array<std::uint32_t, priors>& stages, std::uint64_t us) {
+        for (std::size_t stage = 0; stage < priors; ++stage) {
+            if (stages[stage]) completed[stage].add(static_cast<double>(stages[stage]));
+            else ++skipped[stage];
+        }
+        if (!overall) overall.emplace();
+        overall->add(static_cast<double>(us));
+    }
 
     void add(const Timed& sample) {
         auto& by_prior = sample.outcome == Outcome::completed ? completed
@@ -85,6 +136,11 @@ struct Binned {
             completed[prior].merge(other.completed[prior]);
             cancelled[prior].merge(other.cancelled[prior]);
             failed[prior].merge(other.failed[prior]);
+            skipped[prior] += other.skipped[prior];
+        }
+        if (other.overall) {
+            if (!overall) overall.emplace();
+            overall->merge(*other.overall);
         }
     }
     std::uint64_t total() const {
@@ -113,6 +169,8 @@ struct Detail {
     std::uint32_t requests;
     std::uint64_t bytes;
     std::string path;  // the reference (UTF-8); empty when the start named none
+    std::array<std::uint32_t, priors> stages{};
+    std::uint32_t timeline = 0;
 };
 
 struct Slice {
@@ -150,7 +208,7 @@ inline Format format_of(std::string_view codec) {
 inline std::string row_text(const Detail& detail, std::string_view title, std::string_view album) {
     const auto name = [](const auto& names, auto value) { return std::string(names[static_cast<std::size_t>(value)]); };
     std::string what = album.empty() ? std::string(title) : std::string(album) + " \xe2\x80\xba " + std::string(title);
-    return trace_duration(static_cast<double>(detail.us) / 1e6) + '\t' + name(prior_names, detail.prior) + '\t' +
+    return trace_duration(static_cast<double>(detail.us) / 1e6) + '\t' + name(category_names(detail.kind), detail.prior) + '\t' +
            name(host_names, detail.host) + '\t' + name(storage_names, detail.storage) + '\t' +
            name(format_names, detail.format) + '\t' + name(kind_names, detail.kind) + '\t' + what + '\t' +
            std::to_string(detail.requests) + '\t' + std::to_string(detail.bytes) + '\t' + detail.path;
@@ -160,8 +218,7 @@ class StartLog {
 public:
     explicit StartLog(std::size_t recent = 512, std::size_t cap = 65536) : recent_(recent), cap_(cap) {}
 
-    // The shared id of a reference path (the same path gives the same id while any start names it).
-    // Only the path is kept: title, album and release are looked up when a bin is listed.
+    // One id per path while any start names it; only the path is kept.
     std::uint32_t track(std::string_view path) {
         std::lock_guard lock(mutex_);
         if (const auto found = track_ids_.find(path); found != track_ids_.end()) return found->second;
@@ -198,13 +255,20 @@ public:
             starts_.pop_front();
         }
         groups_[group_of(start.host, start.storage, start.format, start.kind)].add({start.us, start.prior, start.outcome});
+        if (staged(start))
+            groups_[group_of(start.host, start.storage, start.format, Kind::stage)].add_stages(start.stages, start.us);
         ++generation_;
     }
 
-    // The slice's starts in bins: the whole session (exact past the raw log's cap), or with
-    // recent_only the raw log's last starts.
+    // Session bins stay exact past the raw log's cap; recent_only bins the raw log's last starts.
     Binned binned(const Slice& slice) const {
         Binned found;
+        if (slice.recent_only && slice.kind == Kind::stage) {
+            auto starts = slice;
+            starts.kind.reset();
+            each(starts, [&](const Start& start) { if (staged(start)) found.add_stages(start.stages, start.us); });
+            return found;
+        }
         if (slice.recent_only) {
             each(slice, [&](const Start& start) { found.add({start.us, start.prior, start.outcome}); });
             return found;
@@ -238,7 +302,8 @@ public:
                 (pick.prior && *pick.prior != start.prior))
                 return;
             found.push_back({start.us, start.prior, start.host, start.storage, start.format, start.kind, start.outcome,
-                             start.requests, start.bytes, start.track < paths_.size() ? paths_[start.track] : std::string{}});
+                             start.requests, start.bytes, start.track < paths_.size() ? paths_[start.track] : std::string{},
+                             start.stages, start.timeline});
         });
         return found;
     }
@@ -259,8 +324,7 @@ public:
         ++generation_;
     }
 
-    // Counts every change (each record, each clear), so readers redo work only when it moved -
-    // size() stops changing once the log holds its cap.
+    // Counts every change; size() stops changing once the log holds its cap.
     std::uint64_t generation() const {
         std::lock_guard lock(mutex_);
         return generation_;
@@ -283,6 +347,11 @@ private:
 
     std::size_t recent_, cap_;
     mutable std::mutex mutex_;
+    // Completed file and CUE starts carry stages.
+    static bool staged(const Start& start) {
+        return start.outcome == Outcome::completed && (start.kind == Kind::file_start || start.kind == Kind::cue_track);
+    }
+
     static std::uint32_t group_of(Host host, Storage storage, Format format, Kind kind) {
         return static_cast<std::uint32_t>(host) << 24 | static_cast<std::uint32_t>(storage) << 16 |
                static_cast<std::uint32_t>(format) << 8 | static_cast<std::uint32_t>(kind);

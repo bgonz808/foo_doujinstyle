@@ -1,7 +1,4 @@
-// Paths shown and stored by the preferences page (owner decisions 2026-12-04): shown with the
-// most specific of %LOCALAPPDATA% / %APPDATA% / %USERPROFILE% in place of the folder it names (hides
-// the user name, reads shorter); %VARS% typed by the user are expanded; the default location is
-// stored as empty, so it follows the profile wherever foobar2000 runs.
+// Preferences page paths: %VARS% shorthand, expansion, and the stored form.
 #include "user_paths.hpp"
 #include <cassert>
 #include <optional>

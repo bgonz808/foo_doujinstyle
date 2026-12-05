@@ -12,6 +12,11 @@ int main() {
     assert(deflate_input_window(3 * archive_range_window, false, false) == archive_range_window);
     assert(deflate_input_window(3 * archive_range_window, true, false) == coalesced_range_window);
     assert(deflate_input_window(96 * kib, true, false) == 96 * kib);
+    // A lane's compressed input is read in order: windows grow with what the lane has fetched.
+    assert(deflate_input_window(1, false, false, 64 * kib) == 64 * kib);
+    assert(deflate_input_window(1, false, false, 256 * kib) == 256 * kib);
+    assert(deflate_input_window(1, false, false, 64 * archive_range_window) == archive_range_window);
+    assert(deflate_input_window(1, true, true, 64 * archive_range_window) == coalesced_range_window);
 
     // Stored members (RAR/ZIP STORE): exact demand at startup and right after a seek (latency
     // first); once reads stay sequential, request about as much as was read so far (256 KiB

@@ -4,6 +4,7 @@
 // already belong to Publisher; this code replaces Python's *post-commit*
 // event adaptation / reference publication / progress framing without adding
 // network requests inside a SQLite writer callback.
+#include "search_pages.hpp"
 #include "third_party/json.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -179,8 +180,10 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
              std::to_string(totals.references_written) + " written).");
     auto offered = Json::array();
     std::set<std::int64_t> offers_seen;
-    const auto dispatch = request({{"operation", "catalog_index_dispatch"},
-          {"ids", ids}, {"workers", options.workers}, {"stream_events", true}},
+    Json dispatch_request{{"operation", "catalog_index_dispatch"},
+          {"ids", ids}, {"workers", options.workers}, {"stream_events", true}};
+    if (!options.artwork.empty()) dispatch_request["artwork"] = options.artwork;
+    const auto dispatch = request(dispatch_request,
         [&](const Json& event) {
             if (!event.is_object() || !event.contains("id") ||
                 !event.at("id").is_number_integer() ||
@@ -193,6 +196,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
                 throw std::runtime_error("Malformed native committed offer event");
             offered.push_back(event);
             emit("  " + event.at("id").dump() + "   Offer response committed");
+            if (!options.artwork.empty()) emit("\x1d" + event.at("id").dump());
         });
     if (!dispatch.is_object() || dispatch.value("cancelled", true) ||
         !dispatch.contains("events") || dispatch.at("events") != offered ||
@@ -300,7 +304,7 @@ template<class Submit, class Emit, class ReadListing, class Artwork, class Write
 Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_listing,
            Artwork schedule_artwork, WriteArtwork write_archive_art) {
     if (options.db.empty() || options.output.empty() || options.query.empty() ||
-        options.query.size() > 512 || options.pages < 1 || options.pages > 3 ||
+        options.query.size() > 512 || !discovery::valid_page_count(options.pages) ||
         options.workers < 1 || options.workers > 3)
         throw std::runtime_error("Invalid native foreground search configuration");
     std::map<std::int64_t, Json> found;
@@ -340,6 +344,12 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
             header += std::string("  •  ") + (batch.at("cache_hit") == true ? "cached" : "saved") +
                 " by native catalog";
             emit(header);
+            // Progress: page, tab, pages expected (0 when the site gave no match count).
+            std::size_t expected = 0;
+            if (!total.is_null())
+                expected = std::min<std::size_t>(static_cast<std::size_t>(options.pages),
+                                                 (total.template get<std::size_t>() + 19) / 20);
+            emit("\x16" + std::to_string(streamed.size() + 1) + "\t" + std::to_string(expected));
             if (streamed.empty() && !options.artwork.empty())
                 schedule_artwork(0, text(batch, "site_icon"));
             for (const auto& observed : batch.at("releases")) {

@@ -2,6 +2,8 @@
 
 #include "start_stats.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -68,4 +70,18 @@ private:
 inline ArchivePlaybackStats archive_playback_stats;
 // Every start and seek this session, for the preferences page's time-to-first-audio charts.
 inline stats::StartLog start_log;
+// Separate from start_log so steady playback never pushes starts out.
+inline stats::StartLog read_log;
+// Separate so drawing the chart never feeds itself.
+inline stats::StartLog paint_log;
+inline std::atomic<std::uint64_t> paths_checked{0}, paths_mismatched{0};
+
+inline void record_paint(int what, std::chrono::steady_clock::duration took) noexcept {
+    try {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(took).count();
+        paint_log.record({static_cast<std::uint64_t>(us > 0 ? us : 1), static_cast<stats::Prior>(what),
+                          stats::Host::direct, stats::Storage::plain, stats::Format::other, stats::Kind::paint});
+    } catch (...) {
+    }
+}
 }

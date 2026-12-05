@@ -30,7 +30,7 @@ class NativeResourceAndIdleIPC(unittest.TestCase):
                     cap=4096, fixture_body='ee' * 4097)
         with self.assertRaises(OSError):
             request(None, 'site_resource', kind='art', url='https://doujinstyle.com/thumbs/123.jpg',
-                    cap=1000000, fixture_body='ff')
+                    cap=32 * 1024 * 1024 + 1, fixture_body='ff')  # above the 32 MiB ceiling (owner, 2026-12-05)
 
     def test_robots_transport_is_bounded(self):
         result = self.publisher.request(None, 'site_resource', kind='robots',

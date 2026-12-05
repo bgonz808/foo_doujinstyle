@@ -1,11 +1,6 @@
 #pragma once
 
-// Paths as the preferences page shows and stores them (owner decisions 2026-12-04): the most
-// specific of a few well-known folders (%LOCALAPPDATA%, %APPDATA%, %USERPROFILE%) is shown by name
-// in place of the folder - shorter, and the user name stays off the screen; %VARS% the user types
-// are expanded; the default location is stored as empty, so it follows the profile wherever
-// foobar2000 runs. Windows path rules (letter case and separator style do not matter), written
-// portably: the page supplies the known folders and the variable lookup.
+// Windows path rules (letter case and separator style ignored), written portably.
 #include <algorithm>
 #include <cstddef>
 #include <functional>
@@ -51,8 +46,7 @@ inline bool same_path(std::wstring_view a, std::wstring_view b) {
     return true;
 }
 
-// For display: `path` with the most specific known folder that contains it written as %NAME%; the
-// path unchanged when none does.
+// `path` with the most specific known folder that contains it written as %NAME%.
 inline std::wstring shorthand(std::wstring_view path, std::span<const Known> known) {
     const Known* best = nullptr;
     std::size_t length = 0;
@@ -92,7 +86,7 @@ inline std::wstring expand(std::wstring_view text,
     return out;
 }
 
-// What the setting stores: empty for the default location (it then follows the profile), else the path.
+// Empty for the default location, so it follows the profile.
 inline std::wstring stored(std::wstring_view path, std::wstring_view default_path) {
     return same_path(path, default_path) ? std::wstring{} : std::wstring(path);
 }

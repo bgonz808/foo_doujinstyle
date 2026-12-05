@@ -1,5 +1,7 @@
 #include "worker_build_identity.hpp"
 #include "thread_name.hpp"
+#include "art_queue.hpp"
+#include "page_cover.hpp"
 #include "catalog_ingest.hpp"
 #include "audio_prefix.hpp"
 #include "bangumi.hpp"
@@ -334,7 +336,7 @@ public:
             const auto url = request.at("url").get<std::string>();
             const auto kind = request.at("kind").get<std::string>();
             const auto cap = request.value("cap", std::size_t{64 * 1024});
-            if (!doujin::discovery::site_url(url) || cap == 0 || cap > 96 * 1024 ||
+            if (!doujin::discovery::site_url(url) || cap == 0 || cap > doujin::art_queue::art_ceiling ||
                 (kind != "art" && kind != "robots"))
                 throw std::runtime_error("Invalid bounded native site resource request");
             if (kind == "robots" && url != "https://doujinstyle.com/robots.txt")
@@ -450,7 +452,10 @@ public:
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const bool all_forms = request.value("all_forms", false);
-            const auto fetch = [all_forms, db_path](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
+            const auto artwork = request.value("artwork", std::string{});
+            if (!artwork.empty() && !fs::path(std::u8string(artwork.begin(), artwork.end())).is_absolute())
+                throw std::runtime_error("Invalid native artwork folder");
+            const auto fetch = [all_forms, db_path, artwork](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
                 Json trace = Json::array();
                 doujin::CatalogHttpTraceScope trace_scope(trace);
                 std::string stage = "post-ledger";
@@ -487,6 +492,16 @@ public:
                             {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 if (document.status != 200)
                     throw std::runtime_error("DoujinStyle release returned HTTP " + std::to_string(document.status));
+                if (!artwork.empty()) {
+                    const auto folder = fs::path(std::u8string(artwork.begin(), artwork.end()));
+                    const auto save = [&](const std::string& name, std::string_view bytes) {
+                        (void)write_reference(folder / fs::path(std::u8string(name.begin(), name.end())), bytes);
+                    };
+                    if (const auto cover = doujin::page_cover::cover(document.body))
+                        save(std::to_string(task.id) + "-page.img", *cover);
+                    if (const auto link = doujin::page_cover::cover_link(document.body))
+                        save(std::to_string(task.id) + "-cover.link", *link);
+                }
                 stage = "form-discovery";
                 doujin::discovery::ReleaseOffers release(task.id, document);
                 stage = "offer-resolution";
@@ -936,10 +951,13 @@ public:
             if (operation == "site_search")
                 return doujin::discovery::search_page(db.get(), request.at("url").get<std::string>(), now,
                                                        request.value("refresh", false), fetch);
+            const auto browse = [&](const std::string& url, const std::string& referrer, const std::string& policy) {
+                return site_page(request, url, referrer, policy);
+            };
             if (operation == "site_search_job_page")
-                return doujin::discovery::search_job_page(db.get(), now, request, fetch);
+                return doujin::discovery::search_job_page(db.get(), now, request, browse);
             if (operation == "site_search_job")
-                return doujin::discovery::search_job(db.get(), now, request, fetch,
+                return doujin::discovery::search_job(db.get(), now, request, browse,
                     request.value("stream_events", false) ? on_event : std::function<void(const Json&)>{});
             return doujin::discovery::chart_page(db.get(), now, request.value("persist", true), fetch);
         }
@@ -997,6 +1015,21 @@ private:
                 if (entry.at(1) == true) references.push_back(Json::array({id, entry.at(0)}));
         }
         return {{"messages", std::move(log)}, {"references", std::move(references)}, {"requests", std::move(calls)}};
+    }
+
+    // Fetched with its referrer, under the referring page's policy; returns this page's own policy.
+    doujin::discovery::PageFetch site_page(const Json& request, const std::string& url,
+                                                  [[maybe_unused]] const std::string& referrer,
+                                                  [[maybe_unused]] const std::string& policy) {
+        if (request.contains("fixture_pages") || request.contains("html"))
+            return {site_body(request, url), {}, Json::object()};
+#ifdef _WIN32
+        if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
+        return site_http_->catalog_page_fetch(url, doujin::catalog_html_limit, doujin::discovery::site_url,
+                                              referrer, policy);
+#else
+        throw std::runtime_error("Native DoujinStyle HTTPS is available on Windows");
+#endif
     }
 
     std::string site_body(const Json& request, [[maybe_unused]] const std::string& url) {
@@ -1399,7 +1432,8 @@ public:
         root_(fs::path(std::u8string(artwork.begin(), artwork.end()))), emit_(std::move(emit)) {
         fs::create_directories(root_);
         try {
-            for (int n = 0; n < 3; ++n)
+            // Six covers in flight, like a browser.
+            for (int n = 0; n < 6; ++n)
                 workers_.emplace_back([this] { consume(); });
         } catch (...) {
             finish();
@@ -1412,10 +1446,7 @@ public:
         if (id < 0) throw std::runtime_error("Invalid native artwork identity");
         {
             std::lock_guard lock(lock_);
-            if (closing_ || tasks_.size() >= 64) return;
-            // Optional artwork is best-effort. A busy cover queue must never
-            // abort committed search/chart results or reference publication.
-            tasks_.push_back({id, std::move(url)});
+            if (closing_ || !queue_.push(id, std::move(url))) return;
         }
         ready_.notify_one();
     }
@@ -1431,13 +1462,13 @@ public:
     }
 
 private:
-    struct Task { std::int64_t id; std::string url; };
+    using Task = doujin::art_queue::Task;
     fs::path root_;
     Emit emit_;
     std::mutex lock_;
     std::mutex file_lock_;
     std::condition_variable ready_;
-    std::deque<Task> tasks_;
+    doujin::art_queue::Queue queue_;
     std::vector<std::thread> workers_;
     bool closing_ = false;
 
@@ -1448,11 +1479,12 @@ private:
             Task item{};
             {
                 std::unique_lock lock(lock_);
-                ready_.wait(lock, [&] { return closing_ || !tasks_.empty(); });
-                if (tasks_.empty()) return;
-                item = std::move(tasks_.front());
-                tasks_.pop_front();
+                ready_.wait(lock, [&] { return closing_ || queue_.size() > 0; });
+                auto next = queue_.pop();
+                if (!next) return;
+                item = std::move(*next);
             }
+            bool fetched = false;
             try {
                 const auto name = item.id
                     ? std::to_string(item.id) + ".jpg" : std::string("site-icon.img");
@@ -1482,11 +1514,11 @@ private:
                         ? "https://doujinstyle.com/thumbs/" + std::to_string(item.id) + ".jpg"
                         : (item.url.empty() ? "https://doujinstyle.com/favicon.ico" : item.url);
                     const auto response = fetcher.run({{"operation", "site_resource"},
-                        {"kind", "art"}, {"url", url}, {"cap", 96 * 1024}});
+                        {"kind", "art"}, {"url", url}, {"cap", doujin::art_queue::art_ceiling}});
                     if (response.value("status", 0) == 200 && response.contains("body") &&
                         response.at("body").is_string()) {
                         const auto bytes = doujin::decode_hex(response.at("body").get_ref<const std::string&>(),
-                                                              96 * 1024);
+                                                              doujin::art_queue::art_ceiling);
                         const bool jpeg = bytes.size() >= 3 &&
                             static_cast<unsigned char>(bytes[0]) == 0xff &&
                             static_cast<unsigned char>(bytes[1]) == 0xd8 &&
@@ -1502,12 +1534,18 @@ private:
                         }
                     }
                 }
-                if (ready || fs::is_regular_file(target))
-                    emit_(item.id ? "\x1d" + std::to_string(item.id) : "\x17");
+                fetched = ready || fs::is_regular_file(target);
+                if (fetched) emit_(item.id ? "\x1d" + std::to_string(item.id) : "\x17");
             } catch (const std::exception&) {
                 // Artwork is optional; native search, SQLite publication and
                 // track references must not fail due to a temporary JPG fetch.
             }
+            {
+                // A failure is tried once more, after the rest.
+                std::lock_guard lock(lock_);
+                queue_.finished(item.id, fetched);
+            }
+            ready_.notify_one();
         }
     }
 };
@@ -1557,8 +1595,13 @@ int native_foreground(const std::vector<std::string>& args) {
             else if (name == "--art-cache") options.artwork = value;
             else if (name == "--host-zlib") options.host_zlib = value;
             else if (name == "--pages") {
+                if (value == "all") {
+                    options.pages = static_cast<int>(doujin::discovery::search_page_limit);
+                    continue;
+                }
                 const auto parse = std::from_chars(value.data(), value.data() + value.size(), options.pages);
-                if (parse.ec != std::errc{} || parse.ptr != value.data() + value.size())
+                if (parse.ec != std::errc{} || parse.ptr != value.data() + value.size() ||
+                    !doujin::discovery::valid_page_count(options.pages))
                     throw std::runtime_error("Invalid native page count");
             } else throw std::runtime_error("Unsupported native search argument");
         }
@@ -1649,6 +1692,7 @@ int native_foreground(const std::vector<std::string>& args) {
         };
         const auto write_archive_art = [&](std::int64_t id, const std::string& hex) {
             write_archive_cover(options.artwork, id, hex);
+            serialized_emit("\x1d" + std::to_string(id));
         };
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,

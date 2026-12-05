@@ -17,13 +17,16 @@
 
 namespace doujin {
 
-enum class ReadClass : std::uint8_t { interactive = 0, streaming = 1, metadata = 2, background = 3 };
-enum class ReaderRole : std::uint8_t { playback, metadata, background };
+// Queued in this order (lower first). Bulk is never paced by nor cancelled with playback.
+enum class ReadClass : std::uint8_t { interactive = 0, streaming = 1, metadata = 2, bulk = 3, background = 4 };
+enum class ReaderRole : std::uint8_t { playback, metadata, background, bulk };
 
 // After a playback start/seek request, background requests wait until the session has been
 // quiet this long: a start is a chain of small requests, and a background request slipped into
 // each gap would delay every link of it.
 inline constexpr std::chrono::milliseconds startup_quiet{1000};
+
+inline constexpr unsigned archive_lanes = 3;  // requests in flight per archive
 
 // One read at a playback start or seek, instead of several exact decoder-sized ones.
 inline constexpr std::uint64_t start_window = 256 * 1024;
@@ -35,6 +38,7 @@ inline ReadClass read_class(ReaderRole role, std::uint64_t sequential_bytes) {
     switch (role) {
     case ReaderRole::playback: return stored_read_ahead(sequential_bytes) ? ReadClass::streaming : ReadClass::interactive;
     case ReaderRole::metadata: return ReadClass::metadata;
+    case ReaderRole::bulk: return ReadClass::bulk;
     default: return ReadClass::background;
     }
 }
@@ -44,6 +48,7 @@ inline const char* read_class_name(ReadClass klass) {
     case ReadClass::interactive: return "playback start/seek";
     case ReadClass::streaming: return "playback";
     case ReadClass::metadata: return "metadata";
+    case ReadClass::bulk: return "bulk decode";
     default: return "background";
     }
 }
@@ -53,6 +58,7 @@ inline std::uint64_t class_read_ahead(ReadClass klass, std::uint64_t sequential_
     case ReadClass::streaming: return stored_read_ahead(sequential_bytes);
     case ReadClass::background: return std::min(stored_read_ahead(sequential_bytes), background_window);
     case ReadClass::interactive: return start_window;
+    case ReadClass::bulk: return std::max(stored_read_ahead(sequential_bytes), start_window);
     default: return 0;  // metadata requests exactly what it needs
     }
 }
@@ -71,8 +77,9 @@ public:
     using Ticket = std::uint64_t;
     using Clock = std::chrono::steady_clock;
 
-    FetchGate() : FetchGate([] { return Clock::now(); }) {}
-    explicit FetchGate(std::function<Clock::time_point()> clock) : clock_(std::move(clock)) {}
+    explicit FetchGate(unsigned lanes = 1) : FetchGate([] { return Clock::now(); }, lanes) {}
+    explicit FetchGate(std::function<Clock::time_point()> clock, unsigned lanes = 1)
+        : clock_(std::move(clock)), lanes_(lanes ? lanes : 1) {}
 
     Ticket enqueue(ReadClass klass) {
         std::lock_guard lock(mutex_);
@@ -81,26 +88,26 @@ public:
         return ticket;
     }
 
-    // Becomes the holder when nothing is in flight and this is the best waiting ticket. A
-    // background ticket also waits out the quiet window after the last start/seek request.
+    // The best waiting ticket begins when a lane is free; only a start or seek takes the last one.
     bool try_begin(Ticket ticket) {
         std::lock_guard lock(mutex_);
-        if (holder_ || waiting_.empty() || waiting_.begin()->second != ticket) return false;
+        if (waiting_.empty() || waiting_.begin()->second != ticket || holders_.size() >= lanes_) return false;
         const auto klass = static_cast<ReadClass>(waiting_.begin()->first.first);
-        if (klass == ReadClass::background && last_start_ && clock_() - *last_start_ < startup_quiet)
+        if (klass != ReadClass::interactive && lanes_ > 1 && holders_.size() + 1 >= lanes_) return false;
+        if ((klass == ReadClass::background || klass == ReadClass::bulk) && last_start_ &&
+            clock_() - *last_start_ < startup_quiet)
             return false;
         waiting_.erase(waiting_.begin());
-        holder_ = ticket;
-        holder_class_ = klass;
+        holders_.emplace(ticket, klass);
         return true;
     }
 
     void end(Ticket ticket) {
         {
             std::lock_guard lock(mutex_);
-            if (holder_ == ticket) {
-                holder_.reset();
-                if (holder_class_ == ReadClass::interactive) last_start_ = clock_();
+            if (const auto found = holders_.find(ticket); found != holders_.end()) {
+                if (found->second == ReadClass::interactive) last_start_ = clock_();
+                holders_.erase(found);
             }
         }
         changed_.notify_all();
@@ -134,10 +141,10 @@ private:
     std::mutex mutex_;
     std::condition_variable changed_;
     std::map<std::pair<std::uint8_t, Ticket>, Ticket> waiting_;  // ordered by class, then arrival
-    std::optional<Ticket> holder_;
-    ReadClass holder_class_ = ReadClass::metadata;
+    std::map<Ticket, ReadClass> holders_;
     std::optional<Clock::time_point> last_start_;  // end of the last start/seek request
     std::function<Clock::time_point()> clock_;
+    unsigned lanes_ = 1;
     Ticket next_ = 1;
 };
 

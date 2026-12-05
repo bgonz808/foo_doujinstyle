@@ -1,5 +1,4 @@
-// The statistics chart's shared geometry helpers (chart_geometry.hpp, owner request 2026-12-04):
-// axis labels never collide, and a stacked bar keeps a pixel for every non-empty series.
+// Chart geometry: axis labels never collide; a stacked bar keeps a pixel for every non-empty series.
 #include "stats_chart.hpp"
 #include <cassert>
 #include <vector>

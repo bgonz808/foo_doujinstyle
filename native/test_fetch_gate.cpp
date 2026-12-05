@@ -198,4 +198,58 @@ int main() {
         assert(f.decide(200 * mib, 201 * mib, independent) == Decision::unfollowed);
         assert(f.decide(5 * mib, 6 * mib, independent) == Decision::allow);
     }
+
+    // Bulk: windowed from the first read, after playback and metadata, clear of a start's quiet window.
+    {
+        using doujin::ReaderRole;
+        constexpr std::uint64_t far = 64 * 1024 * 1024;
+        assert(doujin::read_class(ReaderRole::bulk, 0) == ReadClass::bulk);
+        assert(doujin::read_class(ReaderRole::bulk, far) == ReadClass::bulk);
+        assert(doujin::class_read_ahead(ReadClass::bulk, 0) == doujin::start_window);
+        assert(doujin::class_read_ahead(ReadClass::bulk, far) == doujin::stored_read_ahead(far));
+        assert(doujin::class_read_ahead(ReadClass::bulk, far) > doujin::background_window);
+        Clock::time_point t{};
+        FetchGate bulk_gate([&] { return t; });
+        const auto start = bulk_gate.enqueue(ReadClass::interactive);
+        assert(bulk_gate.try_begin(start));
+        const auto converting = bulk_gate.enqueue(ReadClass::bulk);
+        const auto playing = bulk_gate.enqueue(ReadClass::streaming);
+        const auto tags = bulk_gate.enqueue(ReadClass::metadata);
+        bulk_gate.end(start);
+        assert(!bulk_gate.try_begin(converting) && bulk_gate.try_begin(playing));
+        bulk_gate.end(playing);
+        assert(!bulk_gate.try_begin(converting) && bulk_gate.try_begin(tags));
+        bulk_gate.end(tags);
+        assert(!bulk_gate.try_begin(converting));  // the start's quiet window
+        t += doujin::startup_quiet;
+        assert(bulk_gate.try_begin(converting));
+        bulk_gate.end(converting);
+    }
+
+    // Parallel lanes: several requests per archive at once, one lane always kept for a start or seek.
+    {
+        Clock::time_point t{};
+        FetchGate lanes([&] { return t; }, 3);
+        const auto playing = lanes.enqueue(ReadClass::streaming);
+        const auto converting = lanes.enqueue(ReadClass::bulk);
+        const auto tags = lanes.enqueue(ReadClass::metadata);
+        assert(lanes.try_begin(playing));
+        assert(lanes.try_begin(tags));             // alongside, in class order
+        assert(!lanes.try_begin(converting));      // the last lane stays free for a start or seek
+        const auto seek = lanes.enqueue(ReadClass::interactive);
+        assert(lanes.try_begin(seek));             // at once, in the kept lane
+        const auto more = lanes.enqueue(ReadClass::interactive);
+        assert(!lanes.try_begin(more));            // every lane busy
+        lanes.end(playing);
+        assert(lanes.try_begin(more));             // a freed lane goes to the start first
+        lanes.end(tags);
+        assert(!lanes.try_begin(converting));      // two in flight: the last lane stays kept
+        lanes.end(seek);
+        assert(!lanes.try_begin(converting));      // a start just ended: bulk waits out the quiet
+        t += doujin::startup_quiet;
+        assert(lanes.try_begin(converting));
+        lanes.end(more);
+        lanes.end(converting);
+        static_assert(doujin::archive_lanes == 3);
+    }
 }

@@ -8,6 +8,12 @@ struct ReleaseDocument {
     std::string body, url, policy;
 };
 
+// provenance: status, wire_bytes, elapsed_us, protocol when measured; absent keys are unknown.
+struct PageFetch {
+    std::string body, policy;
+    Json provenance = Json::object();
+};
+
 struct OfferResponse {
     unsigned status;
     std::string location;
