@@ -733,7 +733,13 @@ public:
         return both;
     }
 
-    // A filter changed: the next paint fits the new data.
+    // A filter changed: the next paint re-reads the data and fits it.
+    void filters_changed() {
+        data_generation_.reset();
+        reset_view();
+    }
+
+    // The view goes back to fitting the data.
     void reset_view() {
         view_.reset();
         full_ = false;
@@ -741,18 +747,12 @@ public:
     }
 
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
-    void describe() const {
+    void describe() {
         if (!summary) return;
-        const auto samples = query();
-        const auto sorted = by_series(samples);
-        const auto& all = sorted[doujin::stats::priors];
-        std::vector<std::uint64_t> cancelled;
-        std::size_t failed = 0;
-        for (const auto& sample : samples) {
-            if (sample.outcome == doujin::stats::Outcome::cancelled) cancelled.push_back(sample.us);
-            if (sample.outcome == doujin::stats::Outcome::failed) ++failed;
-        }
-        std::sort(cancelled.begin(), cancelled.end());
+        refresh_data();
+        const auto& all = sorted_[doujin::stats::priors];
+        const auto& cancelled = cancelled_;
+        const auto failed = failed_;
         const std::wstring noun = what == What::seeks ? L" seeks" : L" starts";
         std::wstring text;
         if (all.empty() && cancelled.empty() && !failed) {
@@ -803,9 +803,28 @@ private:
         return sorted;
     }
 
-    doujin::charts::View current(const std::vector<doujin::stats::Timed>& samples) const {
+    // The slice's samples, sorted series, cancelled times, failures and fitted view: re-read only
+    // when the log or a filter changed (owner 2026-12-04: "Only do work when something changes").
+    void refresh_data() {
+        const auto generation = doujin::start_log.generation();
+        if (data_generation_ == generation) return;
+        data_generation_ = generation;
+        samples_ = query();
+        sorted_ = by_series(samples_);
+        cancelled_.clear();
+        failed_ = 0;
+        for (const auto& sample : samples_) {
+            if (sample.outcome == doujin::stats::Outcome::cancelled) cancelled_.push_back(sample.us);
+            if (sample.outcome == doujin::stats::Outcome::failed) ++failed_;
+        }
+        std::sort(cancelled_.begin(), cancelled_.end());
+        fitted_ = doujin::charts::fit_view(samples_);
+        layout_key_.reset();
+    }
+
+    doujin::charts::View current(const std::vector<doujin::stats::Timed>&) const {
         if (view_) return *view_;
-        return full_ ? doujin::charts::full_view() : doujin::charts::fit_view(samples);
+        return full_ ? doujin::charts::full_view() : fitted_;
     }
 
     // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
@@ -1141,8 +1160,7 @@ private:
         };
         fill(client, palette.surface);
         SetBkMode(canvas, TRANSPARENT);
-        samples_ = query();
-        sorted_ = by_series(samples_);
+        refresh_data();
         const int text_height = extent(L"0").cy;
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1};
         // Legend: every series named with its count and exact median; entries wrap, never cut off.
@@ -1163,11 +1181,7 @@ private:
             x += width + 12;
         }
         // Cancelled and failed starts get their own outlined bins at the right edge, when present.
-        std::size_t unfinished[2]{};
-        for (const auto& sample : samples_) {
-            if (sample.outcome == doujin::stats::Outcome::cancelled) ++unfinished[0];
-            if (sample.outcome == doujin::stats::Outcome::failed) ++unfinished[1];
-        }
+        const std::size_t unfinished[2]{cancelled_.size(), failed_};
         const int ends = (unfinished[0] ? 1 : 0) + (unfinished[1] ? 1 : 0);
         left_ = 0;
         right_ = client.right - ends * (end_width + 4) - (ends ? 4 : 0);
@@ -1178,16 +1192,21 @@ private:
         const int band_top = legend_top + text_height + 4;
         const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
         rows_.clear();
-        plot_ = {};
         if (bottom - top < 8 || right_ - left_ < 60) {
+            plot_ = {};
+            layout_key_.reset();
             finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
             return;
         }
         plot_bottom_ = bottom;
         const auto view = current(samples_);
-        plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
-                                        [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
-                                        cancelled_at_time_);
+        const LayoutKey key{view.low, view.high, left_, right_, top, bottom, text_height, cancelled_at_time_};
+        if (layout_key_ != key) {  // hover and focus repaints reuse the last layout
+            plot_ = doujin::charts::lay_out(samples_, view, left_, right_, top, bottom,
+                                            [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
+                                            cancelled_at_time_);
+            layout_key_ = key;
+        }
         // Box and whiskers on the same axis: one row per category with data, then all shown.
         int band = band_top;
         for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
@@ -1354,6 +1373,17 @@ private:
     doujin::charts::View drag_view_{100, 1e8};
     std::vector<doujin::stats::Timed> samples_;
     Sorted sorted_;
+    std::vector<std::uint64_t> cancelled_;     // sorted
+    std::size_t failed_ = 0;
+    doujin::charts::View fitted_ = doujin::charts::full_view();
+    std::optional<std::uint64_t> data_generation_;  // the log generation the cache was read at
+    struct LayoutKey {
+        double low = 0, high = 0;
+        int left = 0, right = 0, top = 0, bottom = 0, text_height = 0;
+        bool cancelled_at_time = false;
+        bool operator==(const LayoutKey&) const = default;
+    };
+    std::optional<LayoutKey> layout_key_;
     doujin::charts::ViewPlot plot_;
     int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
     std::vector<Row> rows_;
@@ -1558,7 +1588,7 @@ private:
         hooks_.AddDialogWithControls(window_);
         chart_.dark = static_cast<bool>(hooks_);
         chart_.describe();
-        seen_starts_ = doujin::start_log.size();
+        seen_generation_ = doujin::start_log.generation();
         SetTimer(window_, stats_timer, 1000, nullptr);
         ready_ = true;
         layout();
@@ -1574,17 +1604,17 @@ private:
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
         chart_.slice.format = format > 0 ? std::optional<Format>(static_cast<Format>(format - 1)) : std::nullopt;
         chart_.slice.recent_only = pick(id_stats_window) == 1;
-        chart_.reset_view();  // a new slice: fit its data
+        chart_.filters_changed();  // a new slice: re-read and fit its data
         InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
         chart_.describe();
     }
 
     // Once a second: redraw only when a start was recorded (or the theme changed).
     void refresh() {
-        const auto starts = doujin::start_log.size();
+        const auto generation = doujin::start_log.generation();
         const bool dark = static_cast<bool>(hooks_);
-        if (starts == seen_starts_ && dark == chart_.dark) return;
-        seen_starts_ = starts;
+        if (generation == seen_generation_ && dark == chart_.dark) return;
+        seen_generation_ = generation;
         chart_.dark = dark;
         InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
         chart_.describe();
@@ -1656,7 +1686,7 @@ private:
     static constexpr short nominal_width = 300, nominal_height = 208;
     static constexpr UINT_PTR stats_timer = 1;
     StatsChart chart_;
-    std::size_t seen_starts_ = 0;
+    std::uint64_t seen_generation_ = 0;
     HWND window_ = nullptr;
     HWND tips_ = nullptr;
     HICON folder_icon_ = nullptr;

@@ -143,6 +143,7 @@ public:
         std::lock_guard lock(mutex_);
         starts_.push_back(start);
         while (starts_.size() > cap_) starts_.pop_front();
+        ++generation_;
     }
 
     // Each matching start's exact time, prior and outcome, in recording order (the zoomable chart).
@@ -174,6 +175,14 @@ public:
     void clear() {
         std::lock_guard lock(mutex_);
         starts_.clear();
+        ++generation_;
+    }
+
+    // Counts every change (each record, each clear), so readers redo work only when it moved -
+    // size() stops changing once the log holds its cap.
+    std::uint64_t generation() const {
+        std::lock_guard lock(mutex_);
+        return generation_;
     }
 
 private:
@@ -194,6 +203,7 @@ private:
     std::size_t recent_, cap_;
     mutable std::mutex mutex_;
     std::deque<Start> starts_;
+    std::uint64_t generation_ = 0;
     std::vector<TrackRef> tracks_;
     std::unordered_map<std::string, std::uint32_t> track_ids_;
 };
