@@ -905,7 +905,10 @@ private:
 // contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
-    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint };
+    enum class What {
+        first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint,
+        first_byte, throughput, window
+    };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
     bool dark = false;
@@ -929,11 +932,13 @@ public:
 
     // Next chunks and requests live in the read log; starts and seeks in the start log.
     bool reads() const {
-        return what == What::next_chunk || what == What::requests || what == What::headroom || what == What::cursor;
+        return what == What::next_chunk || what == What::requests || what == What::headroom || what == What::cursor ||
+               what == What::first_byte || what == What::throughput || what == What::window;
     }
     // Cursors are bytes; everything else is time.
     const doujin::charts::Axis& axis() const {
-        return doujin::stats::measures_bytes(kind()) ? doujin::charts::bytes_axis : doujin::charts::time_axis;
+        return doujin::stats::measures_rate(kind()) ? doujin::charts::rate_axis
+             : doujin::stats::measures_bytes(kind()) ? doujin::charts::bytes_axis : doujin::charts::time_axis;
     }
     doujin::stats::StartLog& log() const {
         return what == What::paint ? doujin::paint_log : reads() ? doujin::read_log : doujin::start_log;
@@ -943,12 +948,15 @@ public:
         return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
              : what == What::requests ? Kind::request : what == What::headroom ? Kind::headroom
              : what == What::cursor ? Kind::cursor : what == What::paint ? Kind::paint
+             : what == What::first_byte ? Kind::first_byte : what == What::throughput ? Kind::throughput
+             : what == What::window ? Kind::window
              : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
         return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
              : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes"
-             : what == What::cursor ? L" fetches" : what == What::paint ? L" repaints" : L" starts";
+             : what == What::cursor || what == What::window ? L" fetches" : what == What::paint ? L" repaints"
+             : what == What::first_byte || what == What::throughput ? L" requests" : L" starts";
     }
     // Paints count only while they are shown (the chart's own repaints are then not recorded).
     std::uint64_t generation() const {
@@ -1041,6 +1049,7 @@ private:
     static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
     // A sample value as the kind measures it: a time, or bytes in IEC units.
     std::wstring value(double sample) const {
+        if (doujin::stats::measures_rate(kind())) return wide(doujin::charts::iec_label(sample) + "/s");
         return doujin::stats::measures_bytes(kind()) ? wide(doujin::charts::iec_label(sample)) : time(sample);
     }
 
@@ -1868,7 +1877,8 @@ private:
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
                                          L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
-                                         L"Buffer headroom", L"Cursor", L"Paint"});
+                                         L"Buffer headroom", L"Cursor", L"Paint", L"First byte", L"Throughput",
+                                         L"Window"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -1887,7 +1897,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 9));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 12));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;

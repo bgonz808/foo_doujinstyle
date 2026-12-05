@@ -1049,9 +1049,13 @@ public:
         const auto estimate = doujin::link::registry().estimate(key);
         const bool fresh = !doujin::connection_reuse::registry().reuse(key);
         const auto sized = doujin::link::window(estimate, fresh, policy);
-        if (!sized) return base;
+        if (!sized || *sized >= base) {
+            window_reason_ = 4;  // the reader's own
+            return base;
+        }
         const auto chosen = static_cast<std::size_t>(std::clamp<std::uint64_t>(std::min<std::uint64_t>(base, *sized),
                                                                               policy.minimum, policy.maximum));
+        window_reason_ = chosen <= policy.minimum ? 2 : chosen >= policy.maximum ? 3 : 0;
         if (chosen != base && chosen != last_sized_.exchange(chosen)) {
             char text[160];
             std::snprintf(text, sizeof text, " window %zu KiB (asked %zu KiB; %.0f KB/s, first byte %.0f ms)",
@@ -1166,6 +1170,7 @@ private:
             g_range_transient = false;
             try {
                 g_fetch_attempt = attempt;
+                record_value(doujin::stats::Kind::window, window_reason_.load(std::memory_order_relaxed), end - start + 1, 0);
                 auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
                 g_fetch_attempt = 1;
                 if (range.first != start || range.last != end)
@@ -1221,8 +1226,15 @@ private:
                         : std::chrono::duration<double>(response->headers_at - asked).count();
                     if (response->headers_at != PlaybackClock::time_point{} &&
                         std::uncaught_exceptions() == exceptions)
+                    {
                         doujin::link::registry().record(key, {fresh, first_byte, std::max(0.0, seconds - first_byte), bytes},
                                                         static_cast<double>(link_weight_percent.get()) / 100.0);
+                        owner.record_value(doujin::stats::Kind::first_byte, fresh ? 0 : 1,
+                                           static_cast<std::uint64_t>(first_byte * 1e6), bytes);
+                        if (bytes >= doujin::link::Estimate::throughput_floor && seconds > first_byte)
+                            owner.record_value(doujin::stats::Kind::throughput, fresh ? 0 : 1,
+                                               static_cast<std::uint64_t>(static_cast<double>(bytes) / (seconds - first_byte)), bytes);
+                    }
                     if (doujin::connection_reuse::registry().record(key, fresh, first_byte)) {
                         const auto health = doujin::connection_reuse::registry().health(key);
                         char text[160];
@@ -1381,6 +1393,18 @@ private:
     }
 
     using Clock = std::chrono::steady_clock;
+    // A sample whose value is not a duration (a rate, a size).
+    void record_value(doujin::stats::Kind kind, int category, std::uint64_t value, std::uint64_t bytes) noexcept {
+        try {
+            doujin::read_log.record({std::max<std::uint64_t>(value, 1), static_cast<doujin::stats::Prior>(category),
+                                     stats_host_,
+                                     static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
+                                     static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)), kind,
+                                     doujin::stats::Outcome::completed, reading_track(), 1, bytes});
+        } catch (...) {
+        }
+    }
+
     void record(doujin::stats::Kind kind, int category, Clock::time_point asked, bool failed, std::uint64_t bytes) noexcept {
         record_read(kind, category, Clock::now() - asked, stats_host_,
                     static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
@@ -1401,6 +1425,7 @@ private:
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
     std::atomic<std::size_t> last_sized_{0};
+    std::atomic<int> window_reason_{4};  // Window statistics category: link-limited, demand, minimum, maximum, own
     doujin::FetchGate gate_{doujin::archive_lanes};
     doujin::PlaybackFollow follow_;
     std::timed_mutex member_mutex_;
