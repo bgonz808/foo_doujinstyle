@@ -228,7 +228,9 @@ int main() {
     // One long streamed request's speed, apart from windowed requests.
     assert(category_count(Kind::throughput) == 3 && std::string_view(category_names(Kind::throughput)[2]) == "Streamed");
     assert(std::string_view(category_names(Kind::throughput)[0]) == "New connection (cold)");
-    assert(category_count(Kind::window) == 5);
+    // A start or seek read that reached past what was asked (it beats another round trip).
+    assert(category_count(Kind::window) == 6 &&
+           std::string_view(category_names(Kind::window)[5]) == "Start or seek reach");
     // A streamed read: one long request serving a sequential reader.
     assert(category_count(Kind::request) == 5 && std::string_view(category_names(Kind::request)[4]) == "Streamed");
     assert(std::string_view(category_names(Kind::window)[0]) == "Link-limited");

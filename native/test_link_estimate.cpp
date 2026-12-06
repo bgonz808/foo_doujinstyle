@@ -58,4 +58,20 @@ int main() {
     assert(hosts.estimate("MediaFire").throughput(true) && !hosts.estimate("MEGA").throughput(true));
     // Without a warm figure yet, a reused request is sized from the cold one.
     assert(window(hosts.estimate("MediaFire"), false, Policy{}));
+
+    {
+        // A start or seek read reaches past what was asked by what arrives faster than another round
+        // trip would take, and ends on a cache block boundary.
+        constexpr std::uint64_t block = 256 * 1024, maximum = 2 * mib;
+        const Estimate unknown;
+        assert(reach(unknown, true, 1000, 38575, block, maximum) == block - 1000);  // to the block's end
+        Estimate mediafire;
+        mediafire.record({true, 0.15, 1.0, 1782579});  // 150 ms to the first byte, 1.7 MiB/s
+        assert(reach(mediafire, true, 1000, 38575, block, maximum) == 2 * block - 1000);
+        Estimate mega;
+        mega.record({false, 1.0, 1.0, 10 * mib});  // a second to the first byte, 10 MiB/s
+        assert(reach(mega, false, 1000, 38575, block, maximum) == maximum - 1000);  // capped, on a block edge
+        assert(reach(mega, false, 1000, 3 * mib, block, maximum) == 3 * mib);       // never less than asked
+        assert(reach(mediafire, true, 1000, 38575, block, maximum, 0.0) == block - 1000);  // share 0: block only
+    }
 }
