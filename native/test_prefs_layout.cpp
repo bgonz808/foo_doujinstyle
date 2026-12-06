@@ -42,6 +42,11 @@ int main() {
     assert(b[index_status].bottom <= 124);
     assert(b[bangumi].left > b[index_status].right && b[bangumi].top >= b[index_status].top &&
            b[bangumi].bottom <= b[index_status].bottom);
+    // HTTP versions… (owner 2026-12-07): beside Index status…, the same size; the Bangumi option follows.
+    assert(b[http_versions].top == b[index_status].top && b[http_versions].bottom == b[index_status].bottom);
+    assert(b[http_versions].left == b[index_status].right + 4);
+    assert(b[http_versions].right - b[http_versions].left == b[index_status].right - b[index_status].left);
+    assert(b[bangumi].left == b[http_versions].right + 7);
 
     // The statistics section takes the rest of the page (owner request 2026-12-04: time-to-first-
     // audio histograms): a title line whose right side is a one-line summary (also the chart's
