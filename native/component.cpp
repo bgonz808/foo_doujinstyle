@@ -1519,6 +1519,7 @@ private:
                 constexpr std::uint64_t sample_bytes = 4 * 1024 * 1024;  // one Throughput sample per 4 MiB read
                 std::uint64_t sample_received = 0;
                 SteadyClock::duration sample_time{};
+                std::uint64_t buffered = 0;  // after a pause, bytes the system kept receiving come at once
                 for (;;) {
                     // Paced by the slowest reader; with none, it waits for one to take over.
                     bool stop = false;
@@ -1541,6 +1542,9 @@ private:
                                                    : doujin::stream::wait_zone(received, end, window));
                         }
                         if (stop || !pause) break;
+                        buffered = settings.max_lead;
+                        sample_received = 0;
+                        sample_time = {};
                         stream.abort.check();
                         std::this_thread::sleep_for(std::chrono::milliseconds(25));
                     }
@@ -1562,9 +1566,9 @@ private:
                             chunks.back().data.insert(chunks.back().data.end(), piece.begin(), piece.begin() + count);
                         else
                             chunks.push_back({received, Bytes(piece.begin(), piece.begin() + count)});
-                        const auto piece = seen_before(received, count);
-                        seen.recent += piece.recent;
-                        seen.older += piece.older;
+                        const auto again = seen_before(received, count);
+                        seen.recent += again.recent;
+                        seen.older += again.older;
                         received += count;
                         stream.received = received;
                         release(stream, settings);
@@ -1572,6 +1576,10 @@ private:
                     }
                     in_flight_done_.notify_all();
                     body_bytes_.fetch_add(count, std::memory_order_relaxed);
+                    if (buffered) {
+                        buffered -= std::min<std::uint64_t>(buffered, count);
+                        continue;
+                    }
                     sample_received += count;
                     sample_time += SteadyClock::now() - asked;
                     if (sample_received >= sample_bytes) {
