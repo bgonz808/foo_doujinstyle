@@ -86,6 +86,23 @@ int main() {
     assert(!doujin::stream::cut_before(60 * mib, 100 * mib, 50 * mib).has_value());
     assert(!doujin::stream::cut_before(10 * mib, 100 * mib, 100 * mib).has_value());
 
+    // The lead is earned: seconds of the reader's own consumption, from start_lead_seconds right after
+    // a start or seek, growing a second per second of listening to steady_lead_seconds; never below the
+    // floor (twice the reader's largest read), never above max_lead.
+    {
+        constexpr double playback = 128 * 1024;  // bytes per second
+        const std::uint64_t floor = 256 * 1024;
+        assert(doujin::stream::lead_bytes(settings, playback, 0, floor) ==
+               static_cast<std::uint64_t>(playback * settings.start_lead_seconds));
+        assert(doujin::stream::lead_bytes(settings, playback, 5, floor) ==
+               static_cast<std::uint64_t>(playback * (settings.start_lead_seconds + 5)));
+        assert(doujin::stream::lead_bytes(settings, playback, 1000, floor) ==
+               static_cast<std::uint64_t>(playback * settings.steady_lead_seconds));
+        assert(doujin::stream::lead_bytes(settings, 50.0 * mib, 1000, floor) == settings.max_lead);  // a conversion
+        assert(doujin::stream::lead_bytes(settings, 0, 0, floor) == floor);  // rate not known yet
+        assert(doujin::stream::lead_bytes(settings, playback, 0, 4 * mib) == 4 * mib);
+    }
+
     // A stream whose readers all left waits grace_seconds for a reader to take it over.
     assert(!doujin::stream::grace_over(settings, settings.grace_seconds - 0.1));
     assert(doujin::stream::grace_over(settings, settings.grace_seconds + 0.1));
