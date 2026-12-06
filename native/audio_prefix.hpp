@@ -11,9 +11,8 @@
 
 namespace doujin {
 namespace audio_probe {
-using Json = nlohmann::json;
 
-inline Json comment_tags(std::string_view data) {
+inline nlohmann::json comment_tags(std::string_view data) {
     const auto word = [&] {
         if (data.size() < 4) throw std::runtime_error("Truncated FLAC comment length");
         const auto value = wave_le(data.substr(0, 4));
@@ -30,7 +29,7 @@ inline Json comment_tags(std::string_view data) {
     next(); // Vendor string.
     const auto count = word();
     if (count > data.size() / 4) throw std::runtime_error("Invalid FLAC comment count");
-    auto tags = Json::object();
+    auto tags = nlohmann::json::object();
     for (std::uint32_t i = 0; i < count; ++i) {
         const auto field = next();
         const auto split = field.find('=');
@@ -42,7 +41,7 @@ inline Json comment_tags(std::string_view data) {
     return tags;
 }
 
-inline void add_comments(Json& result, std::string_view data) {
+inline void add_comments(nlohmann::json& result, std::string_view data) {
     try {
         auto tags = comment_tags(data);
         if (tags.erase("METADATA_BLOCK_PICTURE"))
@@ -53,16 +52,16 @@ inline void add_comments(Json& result, std::string_view data) {
     }
 }
 
-inline Json flac(std::string_view data) {
+inline nlohmann::json flac(std::string_view data) {
     if (data.size() < 42 || (data[4] & 127) || data.substr(5, 3) != std::string_view("\0\0\x22", 3))
         return nullptr;
     const auto packed = (std::uint64_t(mpeg_be32(data.substr(18, 4))) << 32) | mpeg_be32(data.substr(22, 4));
     const auto rate = packed >> 44;
     const auto samples = packed & ((std::uint64_t{1} << 36) - 1);
     if (!rate) return nullptr;
-    Json result{{"metadata", {{"codec", "FLAC"}, {"encoding", "lossless"}, {"sample_rate_hz", rate},
+    nlohmann::json result{{"metadata", {{"codec", "FLAC"}, {"encoding", "lossless"}, {"sample_rate_hz", rate},
         {"channels", ((packed >> 41) & 7) + 1}, {"bits_per_sample", ((packed >> 36) & 31) + 1},
-        {"duration_seconds", samples ? Json(std::nearbyint(double(samples) / double(rate) * 1000.0) / 1000.0) : Json()}}}};
+        {"duration_seconds", samples ? nlohmann::json(std::nearbyint(double(samples) / double(rate) * 1000.0) / 1000.0) : nlohmann::json()}}}};
     bool last = (data[4] & 128) != 0;
     data.remove_prefix(42);
     while (!last && data.size() >= 4) {
@@ -72,7 +71,7 @@ inline Json flac(std::string_view data) {
         data.remove_prefix(4);
         const auto payload = data.substr(0, size);
         if (block == 6) {
-            Json picture{{"source", "FLAC PICTURE"}, {"block_bytes", size}};
+            nlohmann::json picture{{"source", "FLAC PICTURE"}, {"block_bytes", size}};
             if (payload.size() >= 8) {
                 const auto length = mpeg_be32(payload.substr(4, 4));
                 if (length <= payload.size() - 8) {
@@ -99,10 +98,10 @@ inline Json flac(std::string_view data) {
     return result;
 }
 
-inline Json ogg_identification(std::string_view packet) {
+inline nlohmann::json ogg_identification(std::string_view packet) {
     const auto vorbis = std::string_view("\x01vorbis", 7);
     if (packet.size() >= 19 && packet.starts_with("OpusHead") && packet[9]) {
-        Json result{{"codec", "Opus"}, {"encoding", "lossy"},
+        nlohmann::json result{{"codec", "Opus"}, {"encoding", "lossy"},
                     {"channels", static_cast<unsigned char>(packet[9])}, {"sample_rate_hz", 48000}};
         if (const auto rate = wave_le(packet.substr(12, 4))) result["input_sample_rate_hz"] = rate;
         return result;
@@ -110,7 +109,7 @@ inline Json ogg_identification(std::string_view packet) {
     if (packet.size() >= 30 && packet.starts_with(vorbis) && packet[11]) {
         const auto rate = wave_le(packet.substr(12, 4));
         if (!rate) return nullptr;
-        Json result{{"codec", "Vorbis"}, {"encoding", "lossy"},
+        nlohmann::json result{{"codec", "Vorbis"}, {"encoding", "lossy"},
                     {"channels", static_cast<unsigned char>(packet[11])}, {"sample_rate_hz", rate}};
         const auto nominal = wave_le(packet.substr(20, 4));
         if (nominal && nominal <= INT32_MAX) result["nominal_bitrate_bps"] = nominal;
@@ -119,11 +118,11 @@ inline Json ogg_identification(std::string_view packet) {
     return nullptr;
 }
 
-inline Json ogg(std::string_view data) {
+inline nlohmann::json ogg(std::string_view data) {
     if (data.size() < 27) return nullptr;
     const auto serial = data.substr(14, 4);
     const auto page_marker = std::string_view("OggS\0", 5);
-    Json result;
+    nlohmann::json result;
     std::string packet;
     while (data.size() >= 27 && data.starts_with(page_marker)) {
         const auto count = static_cast<unsigned char>(data[26]);
@@ -183,9 +182,9 @@ inline std::string id3_text(std::string_view bytes, unsigned encoding) {
         for (unsigned char byte : bytes) append_codepoint(result, byte);
     } else if (encoding == 3) {
         try {
-            static_cast<void>(Json(bytes).dump());
+            static_cast<void>(nlohmann::json(bytes).dump());
             result = bytes;
-        } catch (const Json::type_error&) {}
+        } catch (const nlohmann::json::type_error&) {}
     } else {
         if (bytes.size() % 2) return {};
         auto little = encoding == 1;
@@ -217,8 +216,8 @@ inline std::string id3_text(std::string_view bytes, unsigned encoding) {
     return result.substr(first, result.find_last_not_of('\0') - first + 1);
 }
 
-inline Json mp3(std::string_view data, std::uint64_t file_size) {
-    Json result = Json::object();
+inline nlohmann::json mp3(std::string_view data, std::uint64_t file_size) {
+    nlohmann::json result = nlohmann::json::object();
     std::uint64_t end = 0;
     if (data.size() >= 10 && data.starts_with("ID3")) {
         if (const auto bytes = synchsafe(data.substr(6, 4))) {
@@ -249,7 +248,7 @@ inline Json mp3(std::string_view data, std::uint64_t file_size) {
                     if (tag != std::end(mapped)) {
                         auto text = id3_text(frames.substr(1, *length - 1), encoding);
                         if (!text.empty()) {
-                            auto values = Json::array();
+                            auto values = nlohmann::json::array();
                             std::string_view parts(text);
                             for (;;) {
                                 const auto zero = parts.find('\0');
@@ -261,8 +260,8 @@ inline Json mp3(std::string_view data, std::uint64_t file_size) {
                                              : tag->second == "DISCNUMBER" ? "TOTALDISCS" : "";
                             const auto first = values.at(0).get<std::string>();
                             if (const auto slash = first.find('/'); *total && slash != first.npos) {
-                                if (slash + 1 < first.size()) result["tags"][total] = Json::array({first.substr(slash + 1)});
-                                values = Json::array({first.substr(0, slash)});
+                                if (slash + 1 < first.size()) result["tags"][total] = nlohmann::json::array({first.substr(slash + 1)});
+                                values = nlohmann::json::array({first.substr(0, slash)});
                             }
                             result["tags"][tag->second] = std::move(values);
                         }
@@ -278,16 +277,15 @@ inline Json mp3(std::string_view data, std::uint64_t file_size) {
     auto observation = mp3_prefix_technical(data, end, file_size);
     if (observation["state"] == "ok") result["metadata"] = std::move(observation["metadata"]);
     else if (!result.empty() && observation["state"] == "no_frame") result["prefix_status"] = "audio frame unavailable in probe";
-    return result.empty() ? Json() : result;
+    return result.empty() ? nlohmann::json() : result;
 }
 }
 
 inline nlohmann::json catalog_audio_prefix(std::string_view data, std::string_view suffix, std::uint64_t file_size) {
-    using audio_probe::Json;
     using content::Kind;
     // Content decides; the suffix only breaks ties when the probe bytes are inconclusive.
     const auto sniffed = content::sniff(data, suffix);
-    Json result;
+    nlohmann::json result;
     if (sniffed.kind == Kind::flac) result = audio_probe::flac(data);
     else if (sniffed.kind == Kind::wave && data.starts_with("RIFF")) result = wave_prefix(data, file_size);
     else if (sniffed.kind == Kind::ogg) result = audio_probe::ogg(data);

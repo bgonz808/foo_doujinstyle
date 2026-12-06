@@ -2,6 +2,7 @@
 #include "mega_public.hpp"
 #include <cassert>
 #include <string>
+#include "units.hpp"
 
 int main() {
     doujin::MegaLink link{};
@@ -9,7 +10,7 @@ int main() {
     // A stand-in block transform: what matters is that every byte meets its own counter block.
     const auto transform = [](std::string& blocks) {
         for (std::size_t i = 0; i < blocks.size(); ++i)
-            blocks[i] = static_cast<char>(static_cast<unsigned char>(blocks[i]) * 31u + i % 16u + 7u);
+            blocks[i] = static_cast<char>(static_cast<unsigned char>(blocks[i]) * 31u + i % 16u + 7u);  // NOLINT(bugprone-implicit-widening-of-multiplication-result): truncated to a byte
     };
     const std::size_t size = 5 * 1024 * 1024 + 123;
     std::string clear(size, '\0');
@@ -22,7 +23,7 @@ int main() {
     // Any slice of it decrypts on its own at its offset.
     for (const std::size_t first : {std::size_t{0}, std::size_t{1}, std::size_t{2097151}, std::size_t{2097152},
                                     std::size_t{3145733}}) {
-        auto slice = encrypted.substr(first, 1024 * 1024);
+        auto slice = encrypted.substr(first, units::mebi{1});
         doujin::mega::decrypt_range(link, 7 + first, slice, transform);
         assert(slice == clear.substr(first, slice.size()));
     }

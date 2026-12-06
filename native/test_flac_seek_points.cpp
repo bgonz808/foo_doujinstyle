@@ -8,6 +8,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "units.hpp"
 
 namespace {
 std::uint8_t crc8(const std::vector<std::uint8_t>& bytes) {
@@ -59,10 +60,17 @@ Image make_image(std::uint32_t frames, std::uint32_t padding) {
 }  // namespace
 
 int main() {
+    {
+        // Sparse grid points use at most half the seek table; a member of 2 GiB or more must not wrap.
+        using doujin::flac::grid_spacing;
+        assert(grid_spacing(3'000'000'000u, 100) == 60'000'000u);
+        assert(grid_spacing(10'000'000u, 100) == units::mebi{1});
+        assert(grid_spacing(10'000'000u, 0) == units::mebi{1});
+    }
     using namespace doujin::flac;
     const auto image = make_image(700, 8192);
     const auto metadata = parse_metadata(image.bytes);
-    assert(metadata && metadata->sample_rate == 44100 && metadata->total_samples == 700u * 4096);
+    assert(metadata && metadata->sample_rate == 44100 && metadata->total_samples == std::uint64_t{700} * 4096);
     assert(metadata->shape.min_block_size == 4096 && metadata->shape.max_block_size == 4096);
     assert(!metadata->has_seektable && metadata->audio_offset == image.frame_offsets.front());
     assert(metadata->padding && metadata->padding->header_offset == 42 && metadata->padding->length == 8192 && metadata->padding->last);
@@ -85,7 +93,7 @@ int main() {
         if (points.empty() || points.back().sample < point->sample) points.push_back(*point);
     }
     assert(worst <= 12);
-    assert(!locate(700u * 4096, *metadata, image.bytes.size(), read, 16384, 24));  // past the end
+    assert(!locate(std::uint64_t{700} * 4096, *metadata, image.bytes.size(), read, 16384, 24));  // past the end
 
     // Overlay: same length as the PADDING block it replaces; audio offsets stay put.
     std::sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.sample < b.sample; });
@@ -122,7 +130,7 @@ int main() {
     assert(reads == 0);
 
     // Merging learned points: sorted, de-duplicated, capped to what the PADDING block can hold.
-    const std::vector<SeekPoint> learned{SeekPoint{123 * 4096, image.frame_offsets[123] - metadata->audio_offset, 4096},
+    const std::vector<SeekPoint> learned{SeekPoint{std::uint64_t{123} * 4096, image.frame_offsets[123] - metadata->audio_offset, 4096},
                                          points[2]};
     const auto merged = merge_points(points, learned, 1000);
     assert(merged.size() == points.size() + 1 && std::is_sorted(merged.begin(), merged.end(),
@@ -139,7 +147,7 @@ int main() {
     assert(!decode_seek_map(saved, other));  // a different stream
     auto corrupt = saved;
     corrupt.back() ^= 0x40;
-    assert(!decode_seek_map(corrupt, *metadata) || *decode_seek_map(corrupt, *metadata) != merged);
+    assert(!decode_seek_map(corrupt, *metadata) || *decode_seek_map(corrupt, *metadata) != merged);  // NOLINT(bugprone-unchecked-optional-access): the same call is checked on the left
     assert(!decode_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1), *metadata));
     assert(!decode_seek_map({}, *metadata));
     // Read without the image head (the catalog has none): the map carries its own stream binding.
@@ -148,7 +156,7 @@ int main() {
            bound->meta.total_samples == metadata->total_samples && bound->meta.audio_offset == metadata->audio_offset &&
            bound->meta.padding && bound->meta.padding->header_offset == metadata->padding->header_offset &&
            bound->meta.padding->length == metadata->padding->length);
-    assert(!read_seek_map(corrupt) || read_seek_map(corrupt)->points != merged);
+    assert(!read_seek_map(corrupt) || read_seek_map(corrupt)->points != merged);  // NOLINT(bugprone-unchecked-optional-access): the same call is checked on the left
     assert(!read_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1)) && !read_seek_map({}));
 
     // Overlay patch over arbitrary read windows (only the intersecting bytes change).
@@ -171,7 +179,7 @@ int main() {
         std::copy(forged.begin(), forged.end(),
                   noisy.bytes.begin() + static_cast<std::ptrdiff_t>(noisy.frame_offsets[10] + 200));
         const std::uint64_t target = 300ull * 4096 + 17;  // inside frame 300
-        constexpr std::uint64_t spacing = 64 * 1024;
+        constexpr std::uint64_t spacing = units::kibi{64};
         PassiveLearner learner(*metadata, spacing, {target});
         std::uint64_t at = noisy.frame_offsets[5];  // a CUE track start
         const std::uint64_t stop = noisy.frame_offsets[320];
@@ -184,14 +192,14 @@ int main() {
         const auto observed = learner.points();
         assert(!observed.empty());
         for (const auto& p : observed) {
-            assert(p.sample % 4096 == 0 && p.frame_samples == 4096 && p.sample != 500u * 4096);
+            assert(p.sample % 4096 == 0 && p.frame_samples == 4096 && p.sample != std::uint64_t{500} * 4096);
             assert(noisy.frame_offsets[p.sample / 4096] == metadata->audio_offset + p.offset);
         }
         assert(std::is_sorted(observed.begin(), observed.end(),
                               [](const auto& a, const auto& b) { return a.sample < b.sample; }));
         reads = 0;
         const auto next = locate(target, *metadata, noisy.bytes.size(), read, 16384, 24, observed);
-        assert(next && next->sample == 300u * 4096 && reads == 0);
+        assert(next && next->sample == std::uint64_t{300} * 4096 && reads == 0);
         const auto covered = stop - noisy.frame_offsets[5];
         assert(observed.size() + 1 >= covered / spacing && observed.size() <= covered / spacing + 2);
 

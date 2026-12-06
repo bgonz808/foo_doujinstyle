@@ -37,7 +37,6 @@ inline std::optional<MpegLayer3Frame> mpeg_layer3_frame(std::string_view data) {
 }
 
 inline nlohmann::json mp3_prefix_technical(std::string_view data, std::uint64_t tag_end, std::uint64_t file_size) {
-    using Json = nlohmann::json;
     if (tag_end > data.size()) return {{"state", "no_frame"}};
     data.remove_prefix(static_cast<std::size_t>(tag_end));
     const auto frame = mpeg_layer3_frame(data);
@@ -46,7 +45,7 @@ inline nlohmann::json mp3_prefix_technical(std::string_view data, std::uint64_t 
     if (!second || second->version != frame->version || second->rate != frame->rate)
         return {{"state", "no_second_frame"}};
 
-    Json metadata{{"codec", "MP3"}, {"encoding", "lossy"}, {"sample_rate_hz", frame->rate},
+    nlohmann::json metadata{{"codec", "MP3"}, {"encoding", "lossy"}, {"sample_rate_hz", frame->rate},
                   {"channels", frame->channels}, {"first_frame_bitrate_bps", frame->bitrate}};
     const auto side_info = frame->version == 3 ? (frame->channels == 1 ? 17u : 32u)
                                                : (frame->channels == 1 ? 9u : 17u);

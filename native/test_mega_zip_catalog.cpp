@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include <stdexcept>
+#include "units.hpp"
 
 int main() {
     const auto link = doujin::parse_mega_link("https://mega.nz/file/PublicID#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
@@ -23,7 +24,7 @@ int main() {
         EVP_CIPHER_CTX_free(context);
         blocks.assign(output.data(), blocks.size());
     };
-    std::string clear(250 * 1024, '\0');
+    std::string clear(units::kibi{250}, '\0');
     for (std::size_t i=0;i<clear.size();++i) clear[i] = static_cast<char>((i*59 + i/7) & 255);
     auto* src = reinterpret_cast<unsigned char*>(clear.data());
     z_stream encoder{};
@@ -59,21 +60,21 @@ int main() {
         ++requests;
         return doujin::CatalogRangeReply{{first, first+amount-1, file.size}, std::move(raw), "", "", ""};
     };
-    doujin::CatalogZipRange reader(fetch, api, 2 * 1024 * 1024, 24);
+    doujin::CatalogZipRange reader(fetch, api, units::mebi{2}, 24);
     assert(reader.open(8192));
     assert(reader.rows.size() == 1 && reader.rows[0].name == "01-Album.flac");
     assert(requests <= 4);
-    reader.begin_probe(512 * 1024, 24);
+    reader.begin_probe(units::kibi{512}, 24);
     assert(reader.member(0, 4096) == clear.substr(0, 4096));
-    reader.begin_probe(512 * 1024, 24);
+    reader.begin_probe(units::kibi{512}, 24);
     assert(reader.member(0, clear.size()) == clear);
     assert(requests <= 70);
 
     // A single corrupted ciphertext byte must not be accepted as a valid complete member.
     ciphertext[wrapper.header.size() + 28] ^= 1;
-    doujin::CatalogZipRange corrupt(fetch, api, 2 * 1024 * 1024, 24);
+    doujin::CatalogZipRange corrupt(fetch, api, units::mebi{2}, 24);
     assert(corrupt.open(8192));
-    corrupt.begin_probe(512 * 1024, 100);
+    corrupt.begin_probe(units::kibi{512}, 100);
     bool rejected = false;
     try { (void)corrupt.member(0, clear.size()); }
     catch (const std::runtime_error&) { rejected = true; }

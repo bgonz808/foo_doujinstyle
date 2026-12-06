@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstdio>
+#include <iterator>
 #include <charconv>
 #include <cmath>
 #include <string>
@@ -22,6 +24,21 @@ inline std::string trace_duration(double seconds) {
     if (error != std::errc{}) return "n/a";
     auto text = std::string(buffer.data(), end);
     text += units.at(unit);
+    return text;
+}
+
+// Bytes in IEC units: "64 KiB", "1.5 MiB".
+inline std::string iec_label(double bytes) {
+    static constexpr const char* units[]{"B", "KiB", "MiB", "GiB", "TiB"};
+    std::size_t unit = 0;
+    while (bytes >= 1024 && unit + 1 < std::size(units)) {
+        bytes /= 1024;
+        ++unit;
+    }
+    const auto whole = std::llround(bytes);
+    if (std::fabs(bytes - static_cast<double>(whole)) < 1e-9 || unit == 0) return std::to_string(whole) + " " + units[unit];
+    char text[32];
+    std::snprintf(text, sizeof text, "%.1f %s", bytes, units[unit]);
     return text;
 }
 } // namespace doujin

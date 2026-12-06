@@ -20,11 +20,11 @@ int main() {
         "    INDEX 00 03:10:00\r\n    INDEX 01 03:12:30\r\n"
         "  TRACK 03 AUDIO\r\n    TITLE Three\r\n    INDEX 01 07:00:74\r\n");
     assert(sheet);
-    assert(sheet->title == "Summer Tracks" && sheet->performer == "ROMZ RECORD");
-    assert(sheet->genre == "Electronic" && sheet->date == "2017" && sheet->disc_number == 2);
-    assert(sheet->catalog == "4580000000000");
-    assert(sheet->files.size() == 1 && sheet->files[0].name == "Summer Tracks Disc-1.wav");
-    const auto& tracks = sheet->files[0].tracks;
+    assert(sheet->title == "Summer Tracks" && sheet->performer == "ROMZ RECORD");  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(sheet->genre == "Electronic" && sheet->date == "2017" && sheet->disc_number == 2);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(sheet->catalog == "4580000000000");  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(sheet->files.size() == 1 && sheet->files[0].name == "Summer Tracks Disc-1.wav");  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    const auto& tracks = sheet->files[0].tracks;  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(tracks.size() == 3);
     assert(tracks[0].number == 1 && tracks[0].start == 0 && tracks[0].title == "One" && tracks[0].performer == "A");
     assert(tracks[1].start == (3 * 60 + 12) * 75 + 30 && tracks[1].title == "Two \"quoted\"");
@@ -36,8 +36,8 @@ int main() {
                              "INDEX 00 01:00:00\nFILE \"b.flac\" WAVE\nINDEX 01 00:00:00\n"
                              "TRACK 3 AUDIO\nINDEX 01 02:00:00\n");
     assert(multi && multi->files.size() == 2);
-    assert(multi->files[0].tracks.size() == 1 && multi->files[1].tracks.size() == 2);
-    assert(multi->files[1].tracks[0].number == 2 && multi->files[1].tracks[0].start == 0);
+    assert(multi->files[0].tracks.size() == 1 && multi->files[1].tracks.size() == 2);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(multi->files[1].tracks[0].number == 2 && multi->files[1].tracks[0].start == 0);  // NOLINT(bugprone-unchecked-optional-access): asserted above
 
     // Malformed sheets are rejected, never guessed.
     for (const char* bad : {"TRACK 01 AUDIO\nINDEX 01 00:00:00\n",                  // no FILE

@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::flac {
 
@@ -173,6 +174,12 @@ inline std::size_t seektable_capacity(const Padding& padding) {
     return padding.length < 4 + 18 ? 0 : (padding.length - 4) / 18;
 }
 
+// Sparse grid points use at most half the seek table, at least 1 MiB apart.
+inline std::uint64_t grid_spacing(std::uint64_t member_size, std::size_t capacity) {
+    if (!capacity) return units::mebi{1};
+    return std::max<std::uint64_t>(units::mebi{1}, member_size * 2 / capacity);
+}
+
 // Union of known and newly learned points: sorted by sample, one per sample, offsets strictly
 // increasing (inconsistent entries dropped), evenly thinned to `capacity`.
 inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, std::span<const SeekPoint> added,
@@ -226,7 +233,7 @@ inline std::optional<std::uint32_t> track_bitrate_kbps(std::span<const SeekPoint
 // learned. Memory is bounded: at most `max_frame` undecided bytes are carried; a jump clears them.
 class PassiveLearner {
 public:
-    static constexpr std::size_t max_frame = 128 * 1024;
+    static constexpr std::size_t max_frame = units::kibi{128};
 
     PassiveLearner(const Metadata& m, std::uint64_t spacing, std::vector<std::uint64_t> targets) :
         meta_(m), spacing_(std::max<std::uint64_t>(spacing, 1)), targets_(std::move(targets)),
@@ -400,8 +407,8 @@ inline std::optional<std::vector<SeekPoint>> decode_seek_map(std::span<const std
     auto saved = read_seek_map(data);
     if (!saved || !m.padding || saved->meta.sample_rate != m.sample_rate ||
         saved->meta.total_samples != m.total_samples || saved->meta.audio_offset != m.audio_offset ||
-        saved->meta.padding->header_offset != m.padding->header_offset ||
-        saved->meta.padding->length != m.padding->length)
+        saved->meta.padding->header_offset != m.padding->header_offset ||  // NOLINT(bugprone-unchecked-optional-access): read_seek_map sets padding
+        saved->meta.padding->length != m.padding->length)  // NOLINT(bugprone-unchecked-optional-access): read_seek_map sets padding
         return std::nullopt;
     return std::move(saved->points);
 }

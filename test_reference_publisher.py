@@ -688,7 +688,7 @@ class NativePublisherTests(unittest.TestCase):
                         run_search(http, cache, f"TAG: {query}", 2, self.root, messages.append, emit_result=show)
                         self.assertEqual(visible, [25, 26])
                         http.get.assert_not_called()
-                        mode_label = "cached by native catalog" if publisher else "cached"
+                        mode_label = "cached by catalog" if publisher else "cached"
                         self.assertEqual(len(messages), 2)
                         self.assertTrue(all(line.endswith(mode_label) for line in messages))
         self.assertEqual(snapshots[0], snapshots[1])
@@ -1066,7 +1066,7 @@ class NativePublisherTests(unittest.TestCase):
             data = data.replace(b"caf\x82.mp3", b"bad\x82.mp3", 1)
             broken = inspect_zip(FixtureRanges(), url, 2 * 1024 * 1024, directory_only=True,
                                  header_probes=True, zip_worker=publisher)
-            self.assertIn("failed native validation", broken["audio_probes"]["café.mp3"]["prefix_status"])
+            self.assertIn("failed validation", broken["audio_probes"]["café.mp3"]["prefix_status"])
 
     def test_cp932_and_crc_checked_unicode_path_preserve_published_name(self):
         japanese = "同人/表紙.mp3"
@@ -1242,7 +1242,7 @@ class NativePublisherTests(unittest.TestCase):
             if operation == "mediafire_zip_probes":
                 return {"requests": len(commands), "fetched": 10000,
                         "observations": [{"metadata": {"codec": "PCM"}} if offset != 250 else
-                                         {"prefix_status": "ZIP local header failed native validation"}
+                                         {"prefix_status": "ZIP local header failed validation"}
                                          for offset, _, _ in fields["members"]]}
             self.fail(operation)
 
@@ -1256,7 +1256,7 @@ class NativePublisherTests(unittest.TestCase):
         self.assertEqual(result["archive_http"]["member_reader"], "native-batch")
         self.assertEqual(result["archive_http"]["body_bytes"], 10000)
         self.assertEqual(result["audio_probes"]["Volume/32.wav"]["metadata"]["codec"], "PCM")
-        self.assertIn("failed native validation", result["audio_probes"]["Volume/01.wav"]["prefix_status"])
+        self.assertIn("failed validation", result["audio_probes"]["Volume/01.wav"]["prefix_status"])
 
     def test_mediafire_native_transport_preserves_range_evidence(self):
         buffer = BytesIO()
@@ -1336,7 +1336,7 @@ class NativePublisherTests(unittest.TestCase):
                 ], text=True, encoding="utf-8", timeout=12)
                 self.assertIn(title, output)
                 self.assertIn("Indexing unavailable", output)
-                self.assertIn("native read-only mode", output)
+                self.assertIn("read-only mode", output)
         self.assertEqual(len(list((self.root / "tracks").rglob("*.djt"))), 0)
 
     @unittest.skipUnless(os.name != "nt" and which("true"), "Requires an executable that returns immediately")

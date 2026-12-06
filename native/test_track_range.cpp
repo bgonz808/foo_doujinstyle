@@ -13,7 +13,7 @@ int main() {
     assert(window.seek_target(10.0) == 14430.0 / 75.0 + 10.0);
     std::uint64_t kept = 0;
     while (!window.ended()) kept += window.keep(4096, 44100);
-    assert(kept == (31574u - 14430u) * 588u);
+    assert(kept == std::uint64_t{31574u - 14430u} * 588u);
     assert(window.keep(4096, 44100) == 0 && window.ended());
     // Seeking reopens the window from the new offset and ends at the same absolute sample.
     window.on_seek(200.0);

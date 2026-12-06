@@ -1,9 +1,11 @@
 #pragma once
 
 #include "descriptor.hpp"
+#include "start_timeline.hpp"
 #define Z_SOLO  // Only the stream ABI, independent of the build host's gzip-file declarations.
 #include "zlib/zlib.h"
 #undef Z_SOLO
+#include <chrono>
 #include <stdexcept>
 #include <vector>
 
@@ -56,6 +58,7 @@ public:
             checksum_ = start->prefix_crc;
             last_input_byte_ = static_cast<unsigned char>(start->bit_value << (8 - start->bit_count));
         }
+        timeline::note_restart();
     }
     ~DeflateStream() { api_.end(&state_); }
     DeflateStream(const DeflateStream&) = delete;
@@ -66,6 +69,8 @@ public:
         state_.avail_in = static_cast<uInt>(input.size());
         state_.next_out = output.data();
         state_.avail_out = static_cast<uInt>(output.size());
+        // Timed only while a start is pending on this thread (start_timeline.hpp).
+        const auto began = timeline::counting() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         const auto status = api_.inflate_chunk(&state_, learn ? Z_BLOCK : Z_NO_FLUSH);
         const Chunk chunk{input.size() - state_.avail_in, output.size() - state_.avail_out};
         if (chunk.consumed) last_input_byte_ = input[chunk.consumed - 1];
@@ -75,6 +80,9 @@ public:
             throw std::runtime_error("ZIP DEFLATE member exceeded its declared size");
         if (chunk.produced)
             checksum_ = api_.checksum(checksum_, output.data(), static_cast<uInt>(chunk.produced));
+        if (timeline::counting())
+            timeline::note_inflate(chunk.produced, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                       std::chrono::steady_clock::now() - began).count()));
         if (status == Z_STREAM_END) {
             if (input_bytes_ != entry_.packed_size || output_bytes_ != entry_.size || checksum_ != entry_.crc)
                 throw std::runtime_error("ZIP DEFLATE member failed length or CRC validation");

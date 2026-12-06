@@ -5,12 +5,11 @@
 #include <string>
 #include <vector>
 
-using doujin::search_frontend::Json;
 
 int main() {
     using namespace doujin::search_frontend;
-    const auto escaped = record(Json{{"id", 52}, {"album", "Japanese\talbum\nname"},
-        {"artist", "artist"}, {"tags", Json::array({"C100", "M3-2026"})},
+    const auto escaped = record(nlohmann::ordered_json{{"id", 52}, {"album", "Japanese\talbum\nname"},
+        {"artist", "artist"}, {"tags", nlohmann::ordered_json::array({"C100", "M3-2026"})},
         {"technical", {{"advertised_format", "WAV"}}}}, "2026/11/23");
     assert(escaped.front() == '\x1e');
     assert(escaped.find("Japanese album name") != std::string::npos);
@@ -25,18 +24,18 @@ int main() {
     options.root = "fixture-key";
     options.query = "tag:m3";
     options.result_rows = true;
-    const Json row{{"id", 52}, {"album", "Fixture album"},
-                   {"artist", "Artist"}, {"tags", Json::array({"C100"})}};
-    Json batch{{"releases", Json::array({row})}, {"rows_on_page", 1},
+    const nlohmann::ordered_json row{{"id", 52}, {"album", "Fixture album"},
+                   {"artist", "Artist"}, {"tags", nlohmann::ordered_json::array({"C100"})}};
+    nlohmann::ordered_json batch{{"releases", nlohmann::ordered_json::array({row})}, {"rows_on_page", 1},
                {"total_results", 1}, {"cache_hit", false},
                {"more", false}, {"site_icon", nullptr}};
-    Json page{{"kind", "search_page"}, {"page", 1}, {"batch", batch},
+    nlohmann::ordered_json page{{"kind", "search_page"}, {"page", 1}, {"batch", batch},
               {"ui_dates", {{"52", "2026/11/23"}}}};
-    const Json ref = Json::array({52, "52-012345678901234567890123.djt", true});
+    const nlohmann::ordered_json ref = nlohmann::ordered_json::array({52, "52-012345678901234567890123.djt", true});
     std::vector<std::string> output;
     std::set<std::string> calls;
     int publishes = 0;
-    auto submit = [&](Json cmd, const std::function<void(const Json&)>& event) -> Json {
+    auto submit = [&](nlohmann::ordered_json cmd, const std::function<void(const nlohmann::ordered_json&)>& event) -> nlohmann::ordered_json {
         assert(cmd.at("db") == "fixture.sqlite");
         const auto op = cmd.at("operation").get<std::string>();
         calls.insert(op);
@@ -44,20 +43,20 @@ int main() {
             assert(cmd.at("stream_events") == true);
             assert(cmd.at("query") == "tag:m3");
             event(page);
-            return {{"pages", Json::array({batch})}, {"late_error", ""}};
+            return {{"pages", nlohmann::ordered_json::array({batch})}, {"late_error", ""}};
         }
         if (op == "publish_many") {
-            assert(cmd.at("ids") == Json::array({52}));
+            assert(cmd.at("ids") == nlohmann::ordered_json::array({52}));
             ++publishes;
             return {{"references", 1}, {"written", publishes == 1 ? 1 : 0},
-                    {"notifications", Json::array({ref})}};
+                    {"notifications", nlohmann::ordered_json::array({ref})}};
         }
         if (op == "catalog_index_dispatch") {
-            Json offer{{"id", 52}, {"had_observation", false},
-                       {"offers", Json::array()}, {"statuses", Json::array()},
+            nlohmann::ordered_json offer{{"id", 52}, {"had_observation", false},
+                       {"offers", nlohmann::ordered_json::array()}, {"statuses", nlohmann::ordered_json::array()},
                        {"error", nullptr}};
             event(offer);
-            return {{"events", Json::array({offer})}, {"archives", Json::array()},
+            return {{"events", nlohmann::ordered_json::array({offer})}, {"archives", nlohmann::ordered_json::array()},
                     {"offers_count", 1}, {"initial_archives_count", 0},
                     {"cancelled", false}, {"rate_limited", false}};
         }
@@ -65,7 +64,7 @@ int main() {
     };
     auto emit = [&](std::string text) { output.push_back(std::move(text)); };
     const auto totals = run(options, submit, emit,
-        [&](std::int64_t) -> Json { return row; },
+        [&](std::int64_t) -> nlohmann::ordered_json { return row; },  // NOLINT(performance-no-automatic-move): lambdas don't move captures
         [&](std::int64_t, const std::string&) {},
         [&](std::int64_t, const std::string&) {});
     assert(totals.listings == 1 && totals.references_written == 1);
@@ -77,7 +76,7 @@ int main() {
         return line.starts_with("\x1e" "52\tFixture album");
     }));
     assert(std::find(output.begin(), output.end(),
-        "Page 1  •  1 results of 1 matches  •  saved by native catalog") != output.end());
+        "Page 1  •  1 results of 1 matches  •  saved by catalog") != output.end());
     // Progress: "\x16" page, tab, pages expected (0 unknown).
     assert(std::find(output.begin(), output.end(), std::string("\x16") + "1\t1") != output.end());
     assert(std::find(output.begin(), output.end(),
@@ -93,7 +92,7 @@ int main() {
     try {
         Options invalid = options;
         invalid.pages = 4;
-        (void)run(invalid, broken, emit, [&](std::int64_t) -> Json { return row; },
+        (void)run(invalid, broken, emit, [&](std::int64_t) -> nlohmann::ordered_json { return row; },  // NOLINT(performance-no-automatic-move): lambdas don't move captures
                   [&](std::int64_t, const std::string&) {}, [&](std::int64_t, const std::string&) {});
     } catch (const std::runtime_error&) { rejected = true; }
     assert(rejected);

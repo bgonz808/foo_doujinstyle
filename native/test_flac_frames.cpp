@@ -42,7 +42,7 @@ int main() {
         const auto h = header(frame);
         const auto parsed = parse_header(h, shape);
         assert(parsed && parsed->first_sample == std::uint64_t{frame} * 4096 && parsed->block_size == 4096);
-        assert(parsed->header_bytes == h.size());
+        assert(parsed->header_bytes == h.size());  // NOLINT(bugprone-unchecked-optional-access): asserted above
     }
     // A corrupted CRC, reserved bit or impossible block size is not a frame.
     auto bad = header(7);
@@ -59,7 +59,7 @@ int main() {
     window.insert(window.end(), real.begin(), real.end());
     window.insert(window.end(), {0xAB, 0xCD});
     const auto found = find_frame(window, shape);
-    assert(found && found->offset == at && found->header.first_sample == 300u * 4096);
+    assert(found && found->offset == at && found->header.first_sample == std::uint64_t{300} * 4096);
     // Truncated headers at the window end are not reported.
     const std::vector<std::uint8_t> cut(real.begin(), real.end() - 1);
     assert(!find_frame(cut, shape));

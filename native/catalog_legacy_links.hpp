@@ -98,32 +98,32 @@ inline std::string destination(std::string_view url, const ParsedUrl& parsed) {
     return "url:" + std::string(url);
 }
 
-inline Json snapshot(sqlite3* db) {
+inline nlohmann::ordered_json snapshot(sqlite3* db) {
     auto version = query(db, "PRAGMA user_version");
     if (!next(version.get())) throw std::runtime_error("Missing SQLite catalog version");
     const auto number = sqlite3_column_int(version.get(), 0);
     if (number >= 2) {
         if (number != 2) throw std::runtime_error("Unsupported catalog schema revision");
-        return Json::array();
+        return nlohmann::ordered_json::array();
     }
     if (number != 0 && number != 1)
         throw std::runtime_error("Unexpected legacy SQLite catalog version");
-    if (number == 1) return Json::array();
+    if (number == 1) return nlohmann::ordered_json::array();
     auto table = query(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='releases'");
-    if (!next(table.get())) return Json::array();
+    if (!next(table.get())) return nlohmann::ordered_json::array();
     auto rows = query(db, "SELECT id,share_url,offer,host FROM releases WHERE share_url IS NOT NULL "
                           "ORDER BY COALESCE(offer_checked,seen),id");
-    Json links = Json::array();
+    nlohmann::ordered_json links = nlohmann::ordered_json::array();
     while (next(rows.get())) {
         const auto id = sqlite3_column_int64(rows.get(), 0);
         const auto url = string_column(rows.get(), 1);
         const auto old_offer = sqlite3_column_type(rows.get(), 2) == SQLITE_NULL
-            ? Json() : Json(string_column(rows.get(), 2));
+            ? nlohmann::ordered_json() : nlohmann::ordered_json(string_column(rows.get(), 2));
         const auto old_host = sqlite3_column_type(rows.get(), 3) == SQLITE_NULL
-            ? Json() : Json(string_column(rows.get(), 3));
+            ? nlohmann::ordered_json() : nlohmann::ordered_json(string_column(rows.get(), 3));
         const auto parsed = parse_url(url);
         const auto offer = old_offer.is_null()
-            ? Json{{"host", old_host}} : Json::parse(old_offer.get_ref<const std::string&>());
+            ? nlohmann::ordered_json{{"host", old_host}} : nlohmann::ordered_json::parse(old_offer.get_ref<const std::string&>());
         links.push_back({{"id", id}, {"url", url}, {"old_offer", old_offer},
             {"old_host", old_host}, {"destination", destination(url, parsed)},
             {"host", host_family(parsed.hostname)}, {"offer", offer}, {"source", "doujinstyle"}});

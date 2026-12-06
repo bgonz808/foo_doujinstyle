@@ -26,7 +26,7 @@ void test_layouts(const char* path) {
     assert(lines);
     for (const std::string_view label : {"ZIP with DEFLATE audio over 4 MiB", "ZIP with STORE-only audio",
         "ZIP with other or unclassified audio", "7z/RAR, solid status unknown", "Format unobserved"}) {
-        assert(std::any_of(lines->begin(), lines->end(), [label](const std::string& line) {
+        assert(std::any_of(lines->begin(), lines->end(), [label](const std::string& line) {  // NOLINT(bugprone-unchecked-optional-access): asserted above
             return line.starts_with(label) && line.ends_with("1 / 5 (20.0%)");
         }));
     }

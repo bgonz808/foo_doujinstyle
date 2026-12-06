@@ -7,6 +7,37 @@
 int main() {
     using doujin::timeline::Book;
     using doujin::timeline::Trace;
+    {
+        // Work a stage did that its time alone does not show, counted only while a start is pending on the thread.
+        using namespace doujin::timeline;
+        note_inflate(4096, 1'000);  // no start pending: not counted
+        Work work;
+        {
+            const WorkScope scope(&work);
+            note_restart();
+            note_restart();
+            note_inflate(2'202'010, 9'800'000);
+            note_delivered(98'304, 51'000);
+        }
+        note_restart();  // the scope ended
+        assert(work.restarts == 2 && work.inflated == 2'202'010 && work.inflate_ns == 9'800'000 && work.delivered == 98'304);
+        assert(work.reads == 1 && work.read_ns == 51'000);  // read calls and the time inside them
+        assert(work_text(work) ==
+               " \xc2\xb7 read 96 KiB in 1 read (51.0 \xc2\xb5s) \xc2\xb7 inflated 2.1 MiB in 9.80 ms \xc2\xb7 2 restarts");
+        Work earlier = work;
+        note_delivered(1, 1);  // outside a scope: nothing changes
+        assert(work_text(work - earlier).empty());
+        Work many;
+        many.reads = 1204;
+        many.delivered = 98'304;
+        many.read_ns = 5'100'000;
+        assert(work_text(many) == " \xc2\xb7 read 96 KiB in 1,204 reads (5.10 ms)");
+        Work one;
+        one.restarts = 1;
+        one.inflated = 512;
+        one.inflate_ns = 450;
+        assert(work_text(one) == " \xc2\xb7 inflated 512 B in 450 ns \xc2\xb7 1 restart");
+    }
 
     // Events read in the order they began, whatever order they were added.
     Trace trace;
@@ -39,7 +70,7 @@ int main() {
     assert(first == 1 && last == Book::kept + 6);
     assert(!book.find(first) && !book.find(first + 5));
     assert(book.find(first + 6) && book.find(last));
-    assert(book.find(last)->text().find("start " + std::to_string(Book::kept + 5)) != std::string::npos);
+    assert(book.find(last)->text().find("start " + std::to_string(Book::kept + 5)) != std::string::npos);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(!book.find(0));
 
     // A start carries its timeline's id into the starts list.

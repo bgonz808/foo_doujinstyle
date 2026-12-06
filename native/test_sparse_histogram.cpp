@@ -62,7 +62,7 @@ int main() {
     special.add(5'000);
     assert(special.below() == 2 && special.above() == 2 && special.invalid() == 1 && special.in_range() == 1);
     assert(special.total() == 6 && special.bins_held() == 1);
-    assert(*special.quantile(0.0) == 1.0 && *special.quantile(1.0) == 1e10);
+    assert(*special.quantile(0.0) == 1.0 && *special.quantile(1.0) == 1e10);  // NOLINT(bugprone-unchecked-optional-access): asserted above
 
     // A full small counter goes on in an exact overflow table: counts stay exact.
     LogHistogram<std::uint8_t> small;
@@ -93,7 +93,7 @@ int main() {
     std::sort(values.begin(), values.end());
     for (const double q : {0.05, 0.25, 0.5, 0.75, 0.95}) {
         const auto exact = values[static_cast<std::size_t>(q * static_cast<double>(values.size() - 1))];
-        assert(close_to(*times.quantile(q), exact, step * step - 1));
+        assert(close_to(*times.quantile(q), exact, step * step - 1));  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
     }
 
     // Merging: the same as adding everything to one.
@@ -151,7 +151,7 @@ int main() {
     assert(reference && binned_km && close_to(*binned_km, *reference, step * step - 1));
     // Nothing cancelled: the plain median.
     const LogHistogram<> nothing_cancelled;
-    assert(close_to(*km_quantile(done_bins, nothing_cancelled, 0.5), *done_bins.quantile(0.5), 1e-9));
+    assert(close_to(*km_quantile(done_bins, nothing_cancelled, 0.5), *done_bins.quantile(0.5), 1e-9));  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
     // Most starts cancelled after the only completion: no median yet.
     LogHistogram<> one_done, later_cancelled;
     one_done.add(1'000);

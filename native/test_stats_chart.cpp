@@ -8,7 +8,7 @@ int main() {
     // The copied helpers (chart_geometry.hpp): labels never overlap; a crowd thins from the middle.
     const std::vector<charts::Label> crowd{{0, 20}, {10, 20}, {20, 20}, {100, 20}};
     const auto roomy = charts::place_labels(crowd, 0, 1000, 4);
-    assert(roomy[0] && roomy[1] && roomy[2] && roomy[3] && *roomy[0] + 20 + 4 <= *roomy[1]);
+    assert(roomy[0] && roomy[1] && roomy[2] && roomy[3] && *roomy[0] + 20 + 4 <= *roomy[1]);  // NOLINT(bugprone-unchecked-optional-access): checked in this expression
     const auto tight = charts::place_labels(crowd, 0, 70, 4);
     assert(tight[0] && tight[3] && (!tight[1] || !tight[2]));
     const std::vector<std::uint64_t> counts{1000, 1, 0, 5};

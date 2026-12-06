@@ -7,7 +7,6 @@
 #include <set>
 
 namespace doujin::discovery {
-using Json = nlohmann::ordered_json;
 inline constexpr std::string_view origin = "https://doujinstyle.com";
 inline constexpr std::string_view guides = "https://doujinstyle.com/?p=guides";
 
@@ -100,9 +99,9 @@ inline std::string release_url(std::int64_t id) {
     return std::string(origin) + "/?p=page&type=1&id=" + std::to_string(id);
 }
 
-inline Json text_or_null(std::string value) { return value.empty() ? Json() : Json(std::move(value)); }
+inline nlohmann::ordered_json text_or_null(std::string value) { return value.empty() ? nlohmann::ordered_json() : nlohmann::ordered_json(std::move(value)); }
 
-inline Json events_for(const Json& tags) {
+inline nlohmann::ordered_json events_for(const nlohmann::ordered_json& tags) {
     constexpr std::array dates{
         std::array{"M3-44", "2019-10-27", "2019-10-27", "https://www.m3net.jp/diarypro/index.cgi?no=141"},
         std::array{"M3-54", "2024-10-27", "2024-10-27", "https://www.m3net.jp/diarypro/index.cgi?date=20240522"},
@@ -115,7 +114,7 @@ inline Json events_for(const Json& tags) {
         std::array{"RTS22", "2025-05-05", "2025-05-05", "https://reitaisai.com/rts22/"},
         std::array{"RTS23", "2026-05-04", "2026-05-04", "https://reitaisai.com/rts23/"},
     };
-    auto result = Json::array();
+    auto result = nlohmann::ordered_json::array();
     for (const auto& tag : tags) {
         auto text = std::string_view(tag.get_ref<const std::string&>());
         std::string normalized;
@@ -136,7 +135,7 @@ inline Json events_for(const Json& tags) {
         const auto code = release_event_from_tag(collapse_html_text(normalized));
         if (code.empty()) continue;
         const auto match = std::find_if(dates.begin(), dates.end(), [&](const auto& entry) { return code == entry[0]; });
-        Json event{{"id", code}, {"tag", tag}, {"start", nullptr}, {"end", nullptr}, {"date_source", nullptr}};
+        nlohmann::ordered_json event{{"id", code}, {"tag", tag}, {"start", nullptr}, {"end", nullptr}, {"date_source", nullptr}};
         if (match != dates.end()) {
             event["start"] = (*match)[1];
             event["end"] = (*match)[2];
@@ -147,7 +146,7 @@ inline Json events_for(const Json& tags) {
     return result;
 }
 
-inline Json release_row(std::int64_t id, std::string title, std::string artist, Json tags, std::string format) {
+inline nlohmann::ordered_json release_row(std::int64_t id, std::string title, std::string artist, nlohmann::ordered_json tags, std::string format) {
     const auto events = events_for(tags);
     return {{"id", id}, {"url", release_url(id)}, {"album", std::move(title)}, {"artist", text_or_null(std::move(artist))},
         {"album_artist", nullptr}, {"publisher", nullptr}, {"catalog_id", nullptr}, {"release_date", nullptr},
@@ -155,7 +154,7 @@ inline Json release_row(std::int64_t id, std::string title, std::string artist, 
         {"evidence", {{"album", "DoujinStyle"}, {"artist", "DoujinStyle listing credit"}}}};
 }
 
-inline Json site_icon(const CatalogHtml& doc) {
+inline nlohmann::ordered_json site_icon(const CatalogHtml& doc) {
     const auto head = doc.first(0, [&](auto i) { return doc.nodes[i].name == "head"; });
     if (!head) return nullptr;
     for (auto i = head + 1; i < doc.nodes[head].end; ++i) {
@@ -168,12 +167,12 @@ inline Json site_icon(const CatalogHtml& doc) {
     return nullptr;
 }
 
-inline Json forms(const CatalogHtml& doc, std::size_t scope, std::int64_t id,
+inline nlohmann::ordered_json forms(const CatalogHtml& doc, std::size_t scope, std::int64_t id,
                   std::string_view page = {}, std::string_view policy = {}) {
-    std::map<std::int64_t, Json> sorted;
+    std::map<std::int64_t, nlohmann::ordered_json> sorted;
     for (auto i = scope + 1; i < doc.nodes[scope].end; ++i) {
         if (doc.nodes[i].name != "form") continue;
-        auto data = Json::object();
+        auto data = nlohmann::ordered_json::object();
         std::size_t button = 0;
         bool has_button = false;
         for (auto j = i + 1; j < doc.nodes[i].end; ++j) {
@@ -202,7 +201,7 @@ inline Json forms(const CatalogHtml& doc, std::size_t scope, std::int64_t id,
         }
         sorted.try_emplace(*slot, std::move(data));
     }
-    auto output = Json::array();
+    auto output = nlohmann::ordered_json::array();
     for (auto& [slot, entry] : sorted) output.push_back(std::move(entry));
     return output;
 }
@@ -215,7 +214,7 @@ inline std::optional<std::int64_t> comma_number(std::string_view value) {
 
 // A bounded, read-only projection of observed pagination links.  Neither the
 // idle worker nor the transport should derive unobserved crawl destinations.
-inline Json browse_links(std::string_view body, std::string_view page_url, std::string_view header_policy) {
+inline nlohmann::ordered_json browse_links(std::string_view body, std::string_view page_url, std::string_view header_policy) {
     if (!site_url(page_url) || parameter(page_url, "p") != "home")
         throw std::runtime_error("Invalid DoujinStyle browse page URL");
     const auto current = parameter(page_url, "page");
@@ -227,8 +226,8 @@ inline Json browse_links(std::string_view body, std::string_view page_url, std::
         if (doc.nodes[i].name == "meta" && lower_ascii(std::string(doc.attr(i, "name"))) == "referrer")
             if (const auto next = referrer_policy(doc.attr(i, "content")); !next.empty()) policy = next;
     }
-    Json result = Json::object();
-    result[std::string(current.empty() ? "0" : current)] = Json::array({page_url, policy});
+    nlohmann::ordered_json result = nlohmann::ordered_json::object();
+    result[std::string(current.empty() ? "0" : current)] = nlohmann::ordered_json::array({page_url, policy});
     for (std::size_t i = 1; i < doc.nodes.size(); ++i) {
         if (doc.nodes[i].name != "a" || doc.attr(i, "href").empty()) continue;
         bool in_navigation = false;
@@ -244,14 +243,14 @@ inline Json browse_links(std::string_view body, std::string_view page_url, std::
             link_policy = "no-referrer";
         else if (const auto selected = referrer_policy(doc.attr(i, "referrerpolicy")); !selected.empty())
             link_policy = std::string(selected);
-        result[std::to_string(*integer(page))] = Json::array({url, link_policy});
+        result[std::to_string(*integer(page))] = nlohmann::ordered_json::array({url, link_policy});  // NOLINT(bugprone-unchecked-optional-access): checked above
     }
     return result;
 }
 
-inline Json listing(std::string_view body, std::size_t limit, bool include_forms) {
+inline nlohmann::ordered_json listing(std::string_view body, std::size_t limit, bool include_forms) {
     const CatalogHtml doc(body);
-    auto rows = Json::array();
+    auto rows = nlohmann::ordered_json::array();
     std::size_t count = 0;
     for (std::size_t card = 1; card < doc.nodes.size(); ++card) {
         if (!doc.has_class(card, "gridBox")) continue;
@@ -269,7 +268,7 @@ inline Json listing(std::string_view body, std::size_t limit, bool include_forms
         const auto artist = doc.first(details, [&](auto i) {
             return doc.nodes[i].name == "a" && parameter(doc.attr(i, "href"), "type") == "artist";
         });
-        auto tags = Json::array();
+        auto tags = nlohmann::ordered_json::array();
         for (auto i = details + 1; i < doc.nodes[details].end; ++i)
             if (doc.nodes[i].name == "a" && parameter(doc.attr(i, "href"), "type") == "tags")
                 tags.push_back(doc.clean(i));
@@ -293,7 +292,7 @@ inline Json listing(std::string_view body, std::size_t limit, bool include_forms
             });
         })) total = 0;
     if (!count && total != 0) throw std::runtime_error("DoujinStyle returned no recognizable catalog cards");
-    Json result{{"total_results", total ? Json(*total) : Json()}, {"rows_on_page", count}, {"releases", std::move(rows)}};
+    nlohmann::ordered_json result{{"total_results", total ? nlohmann::ordered_json(*total) : nlohmann::ordered_json()}, {"rows_on_page", count}, {"releases", std::move(rows)}};
     if (auto icon = site_icon(doc); !icon.is_null()) result["site_icon"] = std::move(icon);
     return result;
 }
@@ -319,7 +318,7 @@ inline std::optional<std::int64_t> download_count(std::string_view text) {
     return {};
 }
 
-inline Json charts(std::string_view body) {
+inline nlohmann::ordered_json charts(std::string_view body) {
     const CatalogHtml doc(body);
     std::map<std::size_t, std::string_view> headings;
     for (std::size_t i = 1; i < doc.nodes.size(); ++i) {
@@ -338,7 +337,7 @@ inline Json charts(std::string_view body) {
         if (doc.nodes[i].name == "a" && release_id(doc.attr(i, "href"))) ++anchors[i];
         anchors[doc.nodes[i].parent] += anchors[i];
     }
-    auto rows = Json{{"month", Json::array()}, {"all", Json::array()}};
+    auto rows = nlohmann::ordered_json{{"month", nlohmann::ordered_json::array()}, {"all", nlohmann::ordered_json::array()}};
     std::string_view active;
     for (std::size_t i = 1; i < doc.nodes.size(); ++i) {
         if (const auto found = headings.find(i); found != headings.end()) active = found->second;
@@ -360,8 +359,8 @@ inline Json charts(std::string_view body) {
             const auto downloads = download_count(words);
             if (!downloads) continue;
             auto& rankings = rows[active];
-            if (std::none_of(rankings.begin(), rankings.end(), [&](const Json& previous) { return previous["id"] == *id; })) {
-                auto row = release_row(*id, title, std::move(artist), Json::array(), "");
+            if (std::none_of(rankings.begin(), rankings.end(), [&](const nlohmann::ordered_json& previous) { return previous["id"] == *id; })) {
+                auto row = release_row(*id, title, std::move(artist), nlohmann::ordered_json::array(), "");
                 row["chart_rank"] = rankings.size() + 1;
                 row["chart_downloads"] = *downloads;
                 rankings.push_back(std::move(row));
@@ -371,7 +370,7 @@ inline Json charts(std::string_view body) {
     }
     if (rows["month"].empty() || rows["all"].empty())
         throw std::runtime_error("DoujinStyle did not return both recognizable popularity charts");
-    return {{"charts", std::move(rows)}, {"site_icon", site_icon(doc)}, {"releases", Json::array()}};
+    return {{"charts", std::move(rows)}, {"site_icon", site_icon(doc)}, {"releases", nlohmann::ordered_json::array()}};
 }
 
 inline std::string site_date(std::string value) {
@@ -398,7 +397,7 @@ inline std::string site_date(std::string value) {
     return formatted.empty() ? value : formatted;
 }
 
-inline Json detail(std::string_view body, std::int64_t id, const std::string& url, std::string policy) {
+inline nlohmann::ordered_json detail(std::string_view body, std::int64_t id, const std::string& url, std::string policy) {
     const CatalogHtml doc(body);
     const auto main = doc.first(0, [&](auto i) { return doc.nodes[i].name == "mainbar"; });
     const auto heading = main ? doc.first(main, [&](auto i) { return doc.nodes[i].name == "h2"; }) : 0;
@@ -419,7 +418,7 @@ inline Json detail(std::string_view body, std::int64_t id, const std::string& ur
         const auto at = fields.find(field);
         return at == fields.end() ? std::string{} : doc.clean(at->second);
     };
-    auto tags = Json::array();
+    auto tags = nlohmann::ordered_json::array();
     if (const auto tag = fields.find("tags"); tag != fields.end()) {
         for (auto i = tag->second + 1; i < doc.nodes[tag->second].end; ++i)
             if (doc.nodes[i].name == "a") tags.push_back(doc.clean(i));

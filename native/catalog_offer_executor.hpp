@@ -27,11 +27,11 @@ namespace doujin::offer_executor {
 inline constexpr std::size_t max_batch = 64;
 inline constexpr int max_parallel = 4;
 struct Task { std::int64_t id; std::string url; };
-struct Completed { std::int64_t id; Json reply; };
+struct Completed { std::int64_t id; nlohmann::ordered_json reply; };
 
-inline std::vector<Task> candidates(sqlite3* db, const Json& ids) {
+inline std::vector<Task> candidates(sqlite3* db, const nlohmann::ordered_json& ids) {
     if (!ids.is_array() || ids.empty() || ids.size() > max_batch)
-        throw std::runtime_error("Invalid native offer batch size");
+        throw std::runtime_error("Invalid offer batch size");
     std::vector<Task> tasks;
     std::set<std::int64_t> unique;
     tasks.reserve(ids.size());
@@ -39,15 +39,15 @@ inline std::vector<Task> candidates(sqlite3* db, const Json& ids) {
         if (!item.is_number_integer() ||
             (item.is_number_unsigned() && item.get<std::uint64_t>() >
                 static_cast<std::uint64_t>(INT64_MAX)))
-            throw std::runtime_error("Invalid native offer release ID");
+            throw std::runtime_error("Invalid offer release ID");
         const auto id = item.get<std::int64_t>();
         if (id <= 0 || !unique.insert(id).second)
-            throw std::runtime_error("Duplicate or invalid native offer release ID");
+            throw std::runtime_error("Duplicate or invalid offer release ID");
         const auto record = query(db, "SELECT listing FROM releases WHERE id=?", {id});
         if (!next(record.get())) throw std::runtime_error("Offer release not found in catalog");
         const auto value = string_column(record.get(), 0);
         if (value.size() > 65536) throw std::runtime_error("Offer release listing exceeds byte limit");
-        auto listing = Json::parse(value, nullptr, false);
+        auto listing = nlohmann::ordered_json::parse(value, nullptr, false);
         if (!listing.is_object() || !listing.contains("url") || !listing.at("url").is_string())
             throw std::runtime_error("Invalid offer release listing");
         const auto& url = listing.at("url").get_ref<const std::string&>();
@@ -95,18 +95,18 @@ inline std::string catalog_hint(std::string_view filename) {
     return catalog_filename::hint(filename);
 }
 
-inline Json link(const Json& offer_record) {
+inline nlohmann::ordered_json link(const nlohmann::ordered_json& offer_record) {
     if (!offer_record.is_array() || offer_record.size() != 3 ||
         !offer_record[0].is_string() || !offer_record[1].is_object() || !offer_record[2].is_string())
-        throw std::runtime_error("Malformed native offer record");
+        throw std::runtime_error("Malformed offer record");
     const auto& url = offer_record[2].get_ref<const std::string&>();
     const auto& source = offer_record[0].get_ref<const std::string&>();
     if (source != "doujinstyle") {
         if (!source.starts_with("doujinstyle:"))
-            throw std::runtime_error("Invalid native offer source");
+            throw std::runtime_error("Invalid offer source");
         const auto suffix = std::string_view(source).substr(12);
         if (suffix.empty() || suffix.size() > 6 || suffix.find_first_not_of("0123456789") != suffix.npos)
-            throw std::runtime_error("Invalid native offer source index");
+            throw std::runtime_error("Invalid offer source index");
     }
     auto offer = offer_record[1];
     if (offer.contains("filename") && offer.at("filename").is_string()) {
@@ -114,7 +114,7 @@ inline Json link(const Json& offer_record) {
         if (!code.empty()) offer["catalog_id_candidate"] = code;
     }
     if (url.size() > 8192 || !url.starts_with("https://"))
-        throw std::runtime_error("Invalid native offer URL");
+        throw std::runtime_error("Invalid offer URL");
     const auto& hostname = offer.at("host").get_ref<const std::string&>();
     // The original hostname is retained in the offer; the normalized family
     // must agree with the destination, preventing poisoned catalog links.
@@ -130,7 +130,7 @@ inline Json link(const Json& offer_record) {
 // Project offer status once in C++, using the same native URL and provider
 // capability checks as the caller. This prevents N additional IPC roundtrips
 // and means live commit-event callbacks never call into their own busy pipe.
-inline std::string status(const Json& offer_record, const Json& validated) {
+inline std::string status(const nlohmann::ordered_json& offer_record, const nlohmann::ordered_json& validated) {
     const auto host = offer_record.at(1).at("host").get<std::string>();
     const auto family = validated.at("host").get<std::string>();
     const auto url = validated.at("url").get<std::string>();
@@ -144,7 +144,7 @@ inline std::string status(const Json& offer_record, const Json& validated) {
     return "Found " + host + " offer" + (readable ? "" : " (use Open release)");
 }
 
-inline Json commit(sqlite3* db, const Completed& completed, std::int64_t now) {
+inline nlohmann::ordered_json commit(sqlite3* db, const Completed& completed, std::int64_t now) {
     const auto& answer = completed.reply;
     if (!answer.is_object()) throw std::runtime_error("Malformed offer response");
     const auto& observation = answer.at("observation");
@@ -152,14 +152,14 @@ inline Json commit(sqlite3* db, const Completed& completed, std::int64_t now) {
     if (!offers.is_array() || offers.size() > 32 ||
         (!observation.is_null() && (!observation.is_object() || observation.at("id") != completed.id)))
         throw std::runtime_error("Malformed offer response records");
-    auto links = Json::array();
-    auto statuses = Json::array();
+    auto links = nlohmann::ordered_json::array();
+    auto statuses = nlohmann::ordered_json::array();
     for (const auto& offer : offers) {
         auto validated = link(offer);
         statuses.push_back(status(offer, validated));
         links.push_back(std::move(validated));
     }
-    const auto error = answer.value("error", Json());
+    const auto error = answer.value("error", nlohmann::ordered_json());
     if (!error.is_null() && (!error.is_string() || error.get_ref<const std::string&>().size() > 2048))
         throw std::runtime_error("Malformed offer error");
     const auto copies = ingest(db, "offers", {{"id", completed.id}, {"now", now},
@@ -168,7 +168,7 @@ inline Json commit(sqlite3* db, const Completed& completed, std::int64_t now) {
     return {{"id", completed.id}, {"offers", offers}, {"statuses", std::move(statuses)}, {"error", error},
             {"copies", copies}, {"had_observation", !observation.is_null()},
             {"rate_limited", answer.value("rate_limited", false)},
-            {"diagnostics", answer.value("diagnostics", Json())}};
+            {"diagnostics", answer.value("diagnostics", nlohmann::ordered_json())}};
 }
 
 // Fetch is called on at most `workers` native threads. Report is called ONLY
@@ -176,10 +176,10 @@ inline Json commit(sqlite3* db, const Completed& completed, std::int64_t now) {
 // An uncertain network POST is recorded once, never replayed by this runner.
 // Stop prevents pending work being dispatched and suppresses late commits.
 template<class Fetch, class Report>
-Json run(sqlite3* db, const Json& ids, int workers, std::int64_t now,
+nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, int workers, std::int64_t now,
          Fetch fetch, Report report, std::stop_token stop = {}) {
     if (workers < 1 || workers > max_parallel || now < 0)
-        throw std::runtime_error("Invalid native offer execution budget");
+        throw std::runtime_error("Invalid offer execution budget");
     const auto tasks = candidates(db, ids);
     std::atomic<std::size_t> next{0};
     std::atomic<bool> halt{false};
@@ -195,11 +195,11 @@ Json run(sqlite3* db, const Json& ids, int workers, std::int64_t now,
             const auto at = next.fetch_add(1);
             if (at >= tasks.size()) break;
             const auto& task = tasks[at];
-            Json response;
+            nlohmann::ordered_json response;
             try { response = fetch(task, stop); }
             catch (const std::exception& error) {
                 const std::string message(error.what());
-                response = {{"observation", nullptr}, {"offers", Json::array()},
+                response = {{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
                     {"error", message.substr(0, 2048)}};
                 if (message.find("HTTP 429") != std::string::npos)
                     response["rate_limited"] = true;
@@ -221,7 +221,7 @@ Json run(sqlite3* db, const Json& ids, int workers, std::int64_t now,
     pool.reserve(threads);
     for (std::size_t i = 0; i < threads; ++i)
         pool.emplace_back(work);
-    auto results = Json::array();
+    auto results = nlohmann::ordered_json::array();
     while (results.size() < tasks.size() && !stop.stop_requested()) {
         Completed completed{};
         {

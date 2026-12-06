@@ -24,15 +24,15 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::archive_inspection {
-using Json = nlohmann::ordered_json;
 
 struct Options {
     bool headers = false;
     bool cover = false;
     unsigned member_requests = 12;
-    std::size_t cover_limit = 96 * 1024;
+    std::size_t cover_limit = units::kibi{96};
 };
 
 // Legacy catalog vocabulary for non-ZIP heads, derived from the content registry.
@@ -47,7 +47,7 @@ inline std::string format(std::string_view magic) {
     }
 }
 
-inline constexpr std::size_t head_probe_bytes = 64 * 1024;
+inline constexpr std::size_t head_probe_bytes = units::kibi{64};
 
 inline std::string_view evidence_name(content::Evidence evidence) {
     switch (evidence) {
@@ -58,13 +58,13 @@ inline std::string_view evidence_name(content::Evidence evidence) {
     }
 }
 
-inline Json rar_summary(const rar::Catalog& catalog) {
-    Json out{{"version", catalog.version == rar::Version::rar5 ? "rar5" : "rar4"}, {"complete", catalog.complete},
+inline nlohmann::ordered_json rar_summary(const rar::Catalog& catalog) {
+    nlohmann::ordered_json out{{"version", catalog.version == rar::Version::rar5 ? "rar5" : "rar4"}, {"complete", catalog.complete},
              {"solid_archive", catalog.solid_archive}, {"encrypted_headers", catalog.encrypted_headers},
              {"volume", catalog.volume}};
     std::size_t members = 0, directories = 0, stored = 0, compressed = 0, solid = 0, encrypted = 0, split = 0,
                 audio = 0, stored_audio = 0, metadata = 0;
-    Json inventory = Json::array();
+    nlohmann::ordered_json inventory = nlohmann::ordered_json::array();
     for (const auto& m : catalog.members) {
         if (m.directory) { ++directories; continue; }
         ++members;
@@ -80,7 +80,7 @@ inline Json rar_summary(const rar::Catalog& catalog) {
             inventory.push_back({{"path", m.name}, {"name_encoding", m.name_encoding}, {"kind", kind},
                 {"method", m.method}, {"unpack_version", m.unpack_version}, {"stored", m.stored},
                 {"encrypted", m.encrypted}, {"solid", m.solid}, {"split", m.split}, {"packed", m.packed},
-                {"size", m.size}, {"crc32", m.has_crc ? Json(m.crc32) : Json()}, {"data_offset", m.data_offset},
+                {"size", m.size}, {"crc32", m.has_crc ? nlohmann::ordered_json(m.crc32) : nlohmann::ordered_json()}, {"data_offset", m.data_offset},
                 {"header_offset", m.header_offset}, {"header_size", m.header_size}});
     }
     out["members"] = members;
@@ -100,8 +100,8 @@ inline Json rar_summary(const rar::Catalog& catalog) {
 // RAR members in the shared inventory record schema (zip_inventory::project input).
 // Stored members map to method 0 with the data offset as locator; compressed members get
 // an out-of-ZIP-range method (never streamable yet); split or CRC-less members are unsupported.
-inline Json rar_records(const rar::Catalog& catalog) {
-    Json records = Json::array();
+inline nlohmann::ordered_json rar_records(const rar::Catalog& catalog) {
+    nlohmann::ordered_json records = nlohmann::ordered_json::array();
     for (const auto& m : catalog.members) {
         const unsigned method = (m.split || !m.has_crc) ? 0xFFFFu : m.stored ? 0u : (0x8000u | (m.method & 0x7FFFu));
         records.push_back({{"filename", m.directory ? m.name + "/" : m.name}, {"compress_size", m.packed},
@@ -111,7 +111,7 @@ inline Json rar_records(const rar::Catalog& catalog) {
     return records;
 }
 
-inline Json stats(const CatalogZipRange& reader);
+inline nlohmann::ordered_json stats(const CatalogZipRange& reader);
 
 // Front cover choice shared by every container: shallowest, then smallest, then name.
 struct CoverCandidate { std::size_t depth, bytes, index; std::string name; };
@@ -135,7 +135,7 @@ inline std::optional<CoverCandidate> front_cover(const std::vector<CoverCandidat
     });
 }
 
-inline bool cover_payload(Json& result, const std::string& name, const std::string& data, std::size_t limit) {
+inline bool cover_payload(nlohmann::ordered_json& result, const std::string& name, const std::string& data, std::size_t limit) {
     if (data.size() > limit || !(data.starts_with("\xff\xd8\xff") || data.starts_with("\x89PNG\r\n\x1a\n")))
         return false;
     static constexpr char digits[] = "0123456789abcdef";
@@ -148,12 +148,12 @@ inline bool cover_payload(Json& result, const std::string& name, const std::stri
 
 // A CUE sheet as indexed: parsed tracks with CD-frame ranges and FILE names resolved to members.
 // "status" is parsed | malformed | undecodable | compressed | an I/O error (re-probed later).
-inline Json cue_json(std::string_view cue_path, std::string_view raw, const std::vector<std::string>& paths) {
+inline nlohmann::ordered_json cue_json(std::string_view cue_path, std::string_view raw, const std::vector<std::string>& paths) {
     const auto decoded = cue::decode(raw);
     if (!decoded) return {{"status", "undecodable"}};
     const auto sheet = cue::parse(decoded->text);
     if (!sheet) return {{"status", "malformed"}, {"encoding", decoded->encoding}};
-    Json out{{"status", "parsed"}, {"encoding", decoded->encoding}};
+    nlohmann::ordered_json out{{"status", "parsed"}, {"encoding", decoded->encoding}};
     const auto text_field = [&](const char* key, const std::string& value) { if (!value.empty()) out[key] = value; };
     text_field("title", sheet->title);
     text_field("performer", sheet->performer);
@@ -164,12 +164,12 @@ inline Json cue_json(std::string_view cue_path, std::string_view raw, const std:
     text_field("comment", sheet->comment);
     if (sheet->disc_number) out["disc_number"] = sheet->disc_number;
     if (sheet->total_discs) out["total_discs"] = sheet->total_discs;
-    Json files = Json::array();
+    nlohmann::ordered_json files = nlohmann::ordered_json::array();
     for (const auto& file : sheet->files) {
-        Json tracks = Json::array();
+        nlohmann::ordered_json tracks = nlohmann::ordered_json::array();
         for (std::size_t i = 0; i < file.tracks.size(); ++i) {
             const auto& t = file.tracks[i];
-            Json track{{"number", t.number}, {"start", t.start}};
+            nlohmann::ordered_json track{{"number", t.number}, {"start", t.start}};
             if (i + 1 < file.tracks.size()) track["end"] = file.tracks[i + 1].start;
             for (const auto& [key, value] : {std::pair{"title", &t.title}, std::pair{"performer", &t.performer},
                                              std::pair{"songwriter", &t.songwriter}, std::pair{"isrc", &t.isrc}})
@@ -177,7 +177,7 @@ inline Json cue_json(std::string_view cue_path, std::string_view raw, const std:
             tracks.push_back(std::move(track));
         }
         const auto member = cue::resolve(cue_path, file.name, paths);
-        files.push_back({{"name", file.name}, {"member", member ? Json(*member) : Json()}, {"tracks", std::move(tracks)}});
+        files.push_back({{"name", file.name}, {"member", member ? nlohmann::ordered_json(*member) : nlohmann::ordered_json()}, {"tracks", std::move(tracks)}});
     }
     out["files"] = std::move(files);
     return out;
@@ -189,7 +189,7 @@ inline bool cue_member(std::string_view path) {
 
 // Sequential RAR header walk allowance: one small range per member header (headers are
 // interleaved with member data). Walks beyond it are reported as incomplete, never guessed.
-inline constexpr std::size_t rar_walk_bytes = 1024 * 1024;
+inline constexpr std::size_t rar_walk_bytes = units::mebi{1};
 inline constexpr unsigned rar_walk_requests = 64;
 
 // Stored member bytes [0, want) addressed by the walked data offset; CRC-checked when whole.
@@ -223,16 +223,16 @@ inline std::string rar_small_member(CatalogZipRange& reader, const rar::Catalog&
 // Archives without a ZIP directory: classify by head bytes (magic, never the name alone) and,
 // for RAR, walk headers and report in the same shape as inspect(): shared inventory, header
 // probes of stored audio (options.headers) and a stored front cover (options.cover).
-inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Options options = {}) {
+inline nlohmann::ordered_json head_probe(CatalogZipRange& reader, std::string_view filename, Options options = {}) {
     const auto head = reader.available(0, head_probe_bytes);
     const auto sniffed = content::sniff(head, filename);
-    Json container{{"kind", std::string(content::name(sniffed.kind))},
+    nlohmann::ordered_json container{{"kind", std::string(content::name(sniffed.kind))},
                    {"evidence", std::string(evidence_name(sniffed.evidence))}};
     if (sniffed.extension_kind != content::Kind::unknown) {
         container["extension"] = std::string(content::name(sniffed.extension_kind));
         container["extension_mismatch"] = sniffed.extension_conflict();
     }
-    Json result{{"format", format(head)}, {"container", std::move(container)}};
+    nlohmann::ordered_json result{{"format", format(head)}, {"container", std::move(container)}};
     if (sniffed.kind == content::Kind::rar4 || sniffed.kind == content::Kind::rar5) {
         try {
             reader.allow(rar_walk_bytes, rar_walk_requests);
@@ -250,7 +250,7 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Optio
                     return m.stored && !m.encrypted && !m.split && !m.directory && m.has_crc;
                 };
                 if (options.headers) {
-                    result["audio_probes"] = Json::object();
+                    result["audio_probes"] = nlohmann::ordered_json::object();
                     bool complete = catalog->complete;
                     for (const auto& index : projected.at("playable_indices")) {
                         const auto& m = catalog->members.at(index.get<std::size_t>());
@@ -271,7 +271,7 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Optio
                     // CUE sheets: stored sheets are read directly; compressed ones need the RAR decoder.
                     std::vector<std::string> paths;
                     for (const auto& m : catalog->members) if (!m.directory) paths.push_back(m.name);
-                    result["cue_sheets"] = Json::object();
+                    result["cue_sheets"] = nlohmann::ordered_json::object();
                     for (const auto& m : catalog->members) {
                         if (m.directory || !cue_member(m.name) || m.encrypted) continue;
                         if (m.size > cue::max_text_bytes) { result["cue_sheets"][m.name] = {{"status", "oversized"}}; continue; }
@@ -297,7 +297,7 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Optio
                             eligible.push_back({0, static_cast<std::size_t>(m.size), i, m.name});
                     }
                     if (const auto target = front_cover(eligible)) {
-                        reader.begin_probe(128 * 1024, options.member_requests);
+                        reader.begin_probe(units::kibi{128}, options.member_requests);
                         try {
                             (void)cover_payload(result, target->name,
                                 rar_small_member(reader, *catalog, catalog->members[target->index]),
@@ -320,13 +320,13 @@ inline Json head_probe(CatalogZipRange& reader, std::string_view filename, Optio
     return result;
 }
 
-inline Json records(const std::vector<ZipCatalogMember>& members) {
+inline nlohmann::ordered_json records(const std::vector<ZipCatalogMember>& members) {
     if (members.size() > 32768) throw std::runtime_error("Too many ZIP records");
     std::vector<zip_name::Evidence> evidence;
     evidence.reserve(members.size());
     for (const auto& row : members) evidence.push_back({row.name, row.flags, row.unicode_path, row.bad_unicode_path});
     const auto names = zip_name::resolve(evidence);
-    Json result = Json::array();
+    nlohmann::ordered_json result = nlohmann::ordered_json::array();
     for (std::size_t index = 0; index < members.size(); ++index) {
         const auto& row = members[index];
         const auto& name = names[index];
@@ -352,12 +352,12 @@ inline std::string catalog_number(std::string_view name, bool root = false) {
     return catalog_filename::hint(name, root);
 }
 
-inline void catalog_candidate(Json& evidence, std::string candidate, std::string source, std::string name) {
+inline void catalog_candidate(nlohmann::ordered_json& evidence, std::string candidate, std::string source, std::string name) {
     if (candidate.empty()) return;
     std::transform(candidate.begin(), candidate.end(), candidate.begin(), [](unsigned char ch) {
         return static_cast<char>(std::toupper(ch));
     });
-    if (!evidence.contains(candidate)) evidence[candidate] = Json::array();
+    if (!evidence.contains(candidate)) evidence[candidate] = nlohmann::ordered_json::array();
     evidence[candidate].push_back({{"source", std::move(source)}, {"name", std::move(name)}});
 }
 
@@ -394,30 +394,30 @@ inline std::string filename_from_disposition(std::string_view header) {
     return {};
 }
 
-inline Json stats(const CatalogZipRange& reader) {
+inline nlohmann::ordered_json stats(const CatalogZipRange& reader) {
     return { {"requests", reader.requests}, {"body_bytes", reader.fetched},
-             {"validator", reader.etag.empty() ? (reader.modified.empty() ? Json() : Json("last-modified")) : Json("etag")},
-             {"etag", reader.etag.empty() ? Json() : Json(reader.etag)},
-             {"last_modified", reader.modified.empty() ? Json() : Json(reader.modified)},
+             {"validator", reader.etag.empty() ? (reader.modified.empty() ? nlohmann::ordered_json() : nlohmann::ordered_json("last-modified")) : nlohmann::ordered_json("etag")},
+             {"etag", reader.etag.empty() ? nlohmann::ordered_json() : nlohmann::ordered_json(reader.etag)},
+             {"last_modified", reader.modified.empty() ? nlohmann::ordered_json() : nlohmann::ordered_json(reader.modified)},
              {"directory_reader", "native"} };
 }
 
 // The caller owns the reader and can invoke this for a fixture or a remote
 // provider. No SQLite transactions may remain open during this operation.
-inline Json inspect(CatalogZipRange& reader, Options options = {}) {
-    if (options.member_requests < 1 || options.member_requests > 64 || options.cover_limit > 96 * 1024)
+inline nlohmann::ordered_json inspect(CatalogZipRange& reader, Options options = {}) {
+    if (options.member_requests < 1 || options.member_requests > 64 || options.cover_limit > units::kibi{96})
         throw std::runtime_error("Invalid ZIP inspection limits");
-    Json result{{"archive_bytes", reader.size}, {"format", "zip"}};
+    nlohmann::ordered_json result{{"archive_bytes", reader.size}, {"format", "zip"}};
     const auto source = records(reader.rows);
     const auto projected = zip_inventory::project(source);
     for (const auto* key : {"members", "audio_members", "audio", "inventory", "member_types", "unknown_suffixes"})
         result[key] = projected.at(key);
-    result["sidecar_candidates"] = Json::array();
+    result["sidecar_candidates"] = nlohmann::ordered_json::array();
     for (const auto& index : projected.at("sidecar_candidates"))
         result["sidecar_candidates"].push_back(source.at(index.get<std::size_t>()).at("filename"));
-    result["sidecars"] = Json::array();
-    result["catalog_id_candidates"] = Json::array();
-    auto evidence = Json::object();
+    result["sidecars"] = nlohmann::ordered_json::array();
+    result["catalog_id_candidates"] = nlohmann::ordered_json::array();
+    auto evidence = nlohmann::ordered_json::object();
     for (const auto& root : projected.at("roots")) {
         auto name = root.get<std::string>();
         catalog_candidate(evidence, catalog_number(name, true), "zip_root", name);
@@ -426,7 +426,7 @@ inline Json inspect(CatalogZipRange& reader, Options options = {}) {
     // inspection, not the normal directory-only playback indexing path.
     if (options.headers) {
         result["artwork"] = projected.at("artwork");
-        result["audio_probes"] = Json::object();
+        result["audio_probes"] = nlohmann::ordered_json::object();
         bool complete = true;
         // Important: each probe receives a separate allowance, so the first
         // huge member cannot starve later tracks of network budget.
@@ -454,7 +454,7 @@ inline Json inspect(CatalogZipRange& reader, Options options = {}) {
             const auto& path = item.at("filename").get_ref<const std::string&>();
             if (!path.ends_with('/')) paths.push_back(path);
         }
-        result["cue_sheets"] = Json::object();
+        result["cue_sheets"] = nlohmann::ordered_json::object();
         for (std::size_t at = 0; at < source.size(); ++at) {
             const auto& row = reader.rows.at(at);
             const auto& name = source.at(at).at("filename").get_ref<const std::string&>();
@@ -482,7 +482,7 @@ inline Json inspect(CatalogZipRange& reader, Options options = {}) {
             eligible.push_back({0, static_cast<std::size_t>(row.size), i, source.at(i).at("filename").get<std::string>()});
         }
         if (const auto target = front_cover(eligible)) {
-            reader.begin_probe(128 * 1024, options.member_requests);
+            reader.begin_probe(units::kibi{128}, options.member_requests);
             try {
                 (void)cover_payload(result, target->name,
                     reader.member(reader.rows.at(target->index).header, options.cover_limit + 1), options.cover_limit);

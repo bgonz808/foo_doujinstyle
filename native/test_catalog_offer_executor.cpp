@@ -8,13 +8,12 @@
 #include <string>
 #include <thread>
 
-using doujin::Json;
 using doujin::offer_executor::Task;
 namespace fs = std::filesystem;
 
-static Json successful(const Task& task) {
+static nlohmann::ordered_json successful(const Task& task) {
     return {{"observation", nullptr},
-        {"offers", Json::array({Json::array({"doujinstyle", Json{{"host","www.mediafire.com"},
+        {"offers", nlohmann::ordered_json::array({nlohmann::ordered_json::array({"doujinstyle", nlohmann::ordered_json{{"host","www.mediafire.com"},
             {"filename", "album.zip"}, {"format_hint", "zip"}},
             "https://www.mediafire.com/file/ABC" + std::to_string(task.id) + "/album.zip"})})},
         {"error", nullptr}};
@@ -36,9 +35,9 @@ int main() {
         )SQL");
         for (int id = 1; id <= 6; ++id)
             doujin::write(db.get(), "INSERT INTO releases(id,listing) VALUES (?,?)",
-                {id, Json{{"id",id},{"url",doujin::discovery::release_url(id)}}.dump()});
+                {id, nlohmann::ordered_json{{"id",id},{"url",doujin::discovery::release_url(id)}}.dump()});
         std::atomic<int> concurrent{0}, peak{0}, calls{0};
-        auto fetch = [&](const Task& task, const std::stop_token&) -> Json {
+        auto fetch = [&](const Task& task, const std::stop_token&) -> nlohmann::ordered_json {
             ++calls;
             const auto active = ++concurrent;
             peak.store(std::max(peak.load(), active));
@@ -48,8 +47,8 @@ int main() {
             return successful(task);
         };
         std::vector<int> reported;
-        const auto events = doujin::offer_executor::run(db.get(), Json::array({1,2,3,4,5,6}),
-            3, 100, fetch, [&](const Json& event) {
+        const auto events = doujin::offer_executor::run(db.get(), nlohmann::ordered_json::array({1,2,3,4,5,6}),
+            3, 100, fetch, [&](const nlohmann::ordered_json& event) {
                 const auto id = event.at("id").get<int>();
                 // Every callback must observe the committed offer/error state.
                 const auto row = doujin::query(db.get(),
@@ -67,9 +66,9 @@ int main() {
         assert(doujin::next(row.get()) && sqlite3_column_int(row.get(), 0) == 5);
         auto bad = doujin::query(db.get(), "SELECT offer_error FROM releases WHERE id=4");
         assert(doujin::next(bad.get()) && doujin::string_column(bad.get(),0) == "uncertain POST timeout");
-        for (const auto& ids : {Json::array({1,1}), Json::array({0}), Json::array({-1}), Json::array({999})}) {
+        for (const auto& ids : {nlohmann::ordered_json::array({1,1}), nlohmann::ordered_json::array({0}), nlohmann::ordered_json::array({-1}), nlohmann::ordered_json::array({999})}) {
             bool rejected = false;
-            try { (void)doujin::offer_executor::run(db.get(), ids, 1, 200, fetch, [](const Json&) {}); }
+            try { (void)doujin::offer_executor::run(db.get(), ids, 1, 200, fetch, [](const nlohmann::ordered_json&) {}); }
             catch (const std::runtime_error&) { rejected = true; }
             assert(rejected);
         }
@@ -77,15 +76,15 @@ int main() {
         // but must not emit another event or write late results to SQLite.
         std::stop_source stop;
         int callbacks = 0;
-        const auto stopped = doujin::offer_executor::run(db.get(), Json::array({1,2,3,4}),
-            2, 300, fetch, [&](const Json&) { ++callbacks; stop.request_stop(); }, stop.get_token());
+        const auto stopped = doujin::offer_executor::run(db.get(), nlohmann::ordered_json::array({1,2,3,4}),
+            2, 300, fetch, [&](const nlohmann::ordered_json&) { ++callbacks; stop.request_stop(); }, stop.get_token());
         assert(stopped.at("cancelled") && callbacks == 1 && stopped.at("results").size() == 1);
         auto remaining = doujin::query(db.get(), "SELECT COUNT(*) FROM releases WHERE offer_checked=300");
         assert(doujin::next(remaining.get()) && sqlite3_column_int(remaining.get(),0) == 1);
         // Reject malformed provider evidence before inserting any copy.
         bool invalid = false;
-        try { (void)doujin::offer_executor::link(Json::array({"doujinstyle",
-            Json{{"host","www.mediafire.com"}}, "https://attacker.test/evil.zip"})); }
+        try { (void)doujin::offer_executor::link(nlohmann::ordered_json::array({"doujinstyle",
+            nlohmann::ordered_json{{"host","www.mediafire.com"}}, "https://attacker.test/evil.zip"})); }
         catch (const std::runtime_error&) { invalid = true; }
         assert(invalid);
         assert(doujin::offer_executor::catalog_hint("[NBCD-025] Album.zip") == "NBCD-025");
@@ -96,18 +95,18 @@ int main() {
         assert(doujin::offer_executor::destination_key(
             "https://www.mediafire.com/file/ABC12/extra/invalid/path", "www.mediafire.com").starts_with("url:"));
         bool bad_source = false;
-        try { (void)doujin::offer_executor::link(Json::array({"evil-source",
-            Json{{"host","www.mediafire.com"}}, "https://www.mediafire.com/file/ABC"})); }
+        try { (void)doujin::offer_executor::link(nlohmann::ordered_json::array({"evil-source",
+            nlohmann::ordered_json{{"host","www.mediafire.com"}}, "https://www.mediafire.com/file/ABC"})); }
         catch (const std::runtime_error&) { bad_source = true; }
         assert(bad_source);
         int requests_after_429 = 0;
-        const auto limited = doujin::offer_executor::run(db.get(), Json::array({1,2,3}),
-            1, 400, [&](const Task& task, const std::stop_token&) -> Json {
+        const auto limited = doujin::offer_executor::run(db.get(), nlohmann::ordered_json::array({1,2,3}),
+            1, 400, [&](const Task& task, const std::stop_token&) -> nlohmann::ordered_json {
                 ++requests_after_429;
                 assert(task.id == 1);
-                return {{"observation", nullptr}, {"offers", Json::array()},
+                return {{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
                         {"error", "HTTP 429"}, {"rate_limited", true}};
-            }, [](const Json&) {});
+            }, [](const nlohmann::ordered_json&) {});
         assert(requests_after_429 == 1 && limited.at("rate_limited").get<bool>());
         assert(limited.at("results").size() == 1);
         auto rate_row = doujin::query(db.get(), "SELECT offer_checked,offer_error FROM releases WHERE id=1");

@@ -528,7 +528,7 @@ def compatibility_run_search(http, cache, query, pages, output, emit=print, *, r
         result_count = f" of {total} matches" if total is not None else ""
         mode = "cached" if batch["cache_hit"] else "saved"
         if native_page:
-            mode += " by native catalog"
+            mode += " by catalog"
         emit(f"Page {page}  •  {batch['rows_on_page']} results{result_count}  •  {mode}")
         for row in batch["releases"]:
             found[row["id"]] = row
@@ -569,7 +569,7 @@ def run_search(http, cache, query, pages, output, emit=print, *, refresh=False, 
                 not isinstance(batch.get("more"), bool) or
                 type(batch.get("rows_on_page")) is not int or not 0 <= batch["rows_on_page"] <= 20 or
                 not isinstance(event.get("ui_dates"), dict)):
-            raise NativeCatalogWorkerUnavailable("Invalid committed native search page event")
+            raise NativeCatalogWorkerUnavailable("Invalid committed search page event")
         ids = [row.get("id") for row in batch["releases"] if isinstance(row, dict)]
         if (len(ids) != len(batch["releases"]) or any(type(id) is not int or id <= 0 or id in found for id in ids) or
                 len(ids) != len(set(ids)) or set(event["ui_dates"]) != {str(id) for id in ids} or
@@ -581,7 +581,7 @@ def run_search(http, cache, query, pages, output, emit=print, *, refresh=False, 
         count = batch.get("total_results")
         total = f" of {count} matches" if count is not None else ""
         mode = "cached" if batch["cache_hit"] else "saved"
-        emit(f"Page {page}  •  {batch['rows_on_page']} results{total}  •  {mode} by native catalog")
+        emit(f"Page {page}  •  {batch['rows_on_page']} results{total}  •  {mode} by catalog")
         for row in batch["releases"]:
             id = row["id"]
             found[id] = row
@@ -814,7 +814,7 @@ def _consume_native_chart(cache, period, emit, emit_result, emit_chart, emit_ico
                 any(not isinstance(row, dict) or type(row.get("id")) is not int or
                     row["id"] <= 0 or "_native_ui_date" not in row
                     for row in stage["releases"])):
-            raise NativeCatalogWorkerUnavailable("Malformed committed native chart stage")
+            raise NativeCatalogWorkerUnavailable("Malformed committed chart stage")
         releases = {row["id"]: row for row in stage["releases"]}
         if len(releases) != len(stage["releases"]):
             raise NativeCatalogWorkerUnavailable("Duplicate native chart identity")
@@ -822,7 +822,7 @@ def _consume_native_chart(cache, period, emit, emit_result, emit_chart, emit_ico
         if len(new_ranks) != len(stage["ranks"]):
             raise NativeCatalogWorkerUnavailable("Duplicate native ranking identity")
         if period != "prefetch" and (not new_ranks or set(new_ranks) != set(releases)):
-            raise NativeCatalogWorkerUnavailable("Incomplete native chart ranking")
+            raise NativeCatalogWorkerUnavailable("Incomplete chart ranking")
         stages.append(stage)
         found, ranks = releases, new_ranks
         if period != "prefetch" and emit_chart is not None:
@@ -1014,7 +1014,7 @@ def present_archive_event(event, totals, emit, artwork):
     if fmt == "zip" and (type(members) is not int or members < 0):
         raise NativeCatalogWorkerUnavailable("Malformed committed ZIP member count")
     if fmt == "zip":
-        emit(f"  {label}   native archive committed  •  {members} audio members  •  {size_text(transferred)} read")
+        emit(f"  {label}   archive committed  •  {members} audio members  •  {size_text(transferred)} read")
     else:
         emit(f"  {label}   {fmt} archive  •  {size_text(transferred)} read")
 
@@ -1045,7 +1045,7 @@ def dispatch_archives(cache, jobs, ids, emit, notify, *, cover=False, workers=3,
             completed["events"] != streamed or completed.get("attempted") != len(streamed) or
             completed.get("selected") != len(jobs) or
             (not completed.get("rate_limited") and len(streamed) != len(jobs))):
-        raise NativeCatalogWorkerUnavailable("Incomplete native archive dispatch terminal response")
+        raise NativeCatalogWorkerUnavailable("Incomplete archive dispatch terminal response")
     if completed["rate_limited"]:
         raise NativeCatalogWorkerUnavailable("Provider HTTP 429: archive dispatch halted")
 
@@ -1070,7 +1070,7 @@ def schedule_index(http, cache, found, emit, emit_result, cover, publish_archive
         if plan["offers"]:
             reference = globals().get("compatibility_native_plan_index")
             if reference is None:
-                raise NativeCatalogWorkerUnavailable("Native WinHTTP offer discovery is required")
+                raise NativeCatalogWorkerUnavailable("WinHTTP offer discovery is required")
             return reference(http, cache, found, emit, emit_result, cover, publish_archive, workers)
     streamed = []
     expected_ids = set(found)
@@ -1384,7 +1384,7 @@ def native_offer_batch(cache, ids, *, workers=3, all_forms=False, emit=None, emi
             if entry["had_observation"] and emit_result is not None:
                 emit_result(cache.listing(id))
             if len(entry["statuses"]) != len(entry["offers"]):
-                raise NativeCatalogWorkerUnavailable("Malformed native offer statuses")
+                raise NativeCatalogWorkerUnavailable("Malformed offer statuses")
             for status in entry["statuses"]:
                 emit(f"  {id}   {status}")
             if not entry["offers"] and entry["error"] is not None:

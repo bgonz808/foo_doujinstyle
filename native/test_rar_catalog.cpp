@@ -92,22 +92,22 @@ int main() {
     unsigned calls = 0;
     const auto cat4 = walk(reader(rar4, &calls), rar4.size());
     assert(cat4 && cat4->version == Version::rar4 && !cat4->solid_archive && !cat4->encrypted_headers);
-    assert(cat4->members.size() == 8);
-    const auto& flac = cat4->members[0];
+    assert(cat4->members.size() == 8);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    const auto& flac = cat4->members[0];  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(flac.name == "Album/Disc-1.flac" && flac.stored && flac.method == 0x30 && flac.unpack_version == 29);
     assert(rar4.substr(static_cast<std::size_t>(flac.data_offset), flac.packed) == "FLACDATA");
     assert(flac.has_crc && flac.crc32 == crc32("FLACDATA") && flac.size == 8);
-    const auto& cue = cat4->members[1];
+    const auto& cue = cat4->members[1];  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cue.name == "Album/Disc-1.cue" && !cue.stored && cue.method == 0x33 && cue.size == 1939 && cue.packed == 10);
     assert(rar4.substr(static_cast<std::size_t>(cue.header_offset), cue.header_size).size() == cue.header_size);
-    assert(cat4->members[2].name == "a\xef\xbc\x8f" "b.jpg");  // encoded Unicode: U+FF0F
-    assert(cat4->members[3].name == "utf8\xef\xbc\x8fname.log");  // Unicode flag, no NUL: UTF-8
-    assert(cat4->members[4].solid && !cat4->members[4].encrypted);
-    assert(cat4->members[5].encrypted && cat4->members[6].split);
-    assert(cat4->members[7].directory);
-    assert(calls <= 2 * cat4->members.size() + 4);
+    assert(cat4->members[2].name == "a\xef\xbc\x8f" "b.jpg");  // NOLINT(bugprone-unchecked-optional-access): asserted above; encoded Unicode: U+FF0F
+    assert(cat4->members[3].name == "utf8\xef\xbc\x8fname.log");  // NOLINT(bugprone-unchecked-optional-access): asserted above; Unicode flag, no NUL: UTF-8
+    assert(cat4->members[4].solid && !cat4->members[4].encrypted);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(cat4->members[5].encrypted && cat4->members[6].split);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(cat4->members[7].directory);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(calls <= 2 * cat4->members.size() + 4);  // NOLINT(bugprone-unchecked-optional-access): asserted above
 
-    assert(cat4->complete);
+    assert(cat4->complete);  // NOLINT(bugprone-unchecked-optional-access): asserted above
 
     // Budget-limited reader: bytes past a window are unavailable (short read inside the
     // declared size). The walk returns what it saw, marked incomplete, instead of failing.
@@ -119,7 +119,7 @@ int main() {
     };
     const auto partial = walk(limited, rar4.size());
     assert(partial && !partial->complete && partial->members.size() == 1);
-    assert(partial->members[0].name == "Album/Disc-1.flac");
+    assert(partial->members[0].name == "Album/Disc-1.flac");  // NOLINT(bugprone-unchecked-optional-access): asserted above
 
     // RAR4 header encryption: nothing beyond the main header is readable.
     const std::string locked4 = rar4_marker + rar4_block(0x73, 0x0080 | 0x0008, std::string(6, '\0'));
@@ -145,13 +145,13 @@ int main() {
     rar5 += rar5_block(5, 0, vint(0));
     const auto cat5 = walk(reader(rar5), rar5.size());
     assert(cat5 && cat5->version == Version::rar5 && cat5->solid_archive && cat5->members.size() == 5);
-    const auto& track = cat5->members[0];
+    const auto& track = cat5->members[0];  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(track.name == "Disc 1/track.flac" && track.stored && track.method == 0 && track.has_crc);
     assert(rar5.substr(static_cast<std::size_t>(track.data_offset), track.packed) == "FLAC5");
-    assert(!cat5->members[1].stored && cat5->members[1].method == 3 && !cat5->members[1].solid);
-    assert(cat5->members[2].solid);
-    assert(cat5->members[3].encrypted);
-    assert(cat5->members[4].directory);
+    assert(!cat5->members[1].stored && cat5->members[1].method == 3 && !cat5->members[1].solid);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(cat5->members[2].solid);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(cat5->members[3].encrypted);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(cat5->members[4].directory);  // NOLINT(bugprone-unchecked-optional-access): asserted above
 
     // RAR5 archive encryption header hides all file headers.
     const std::string locked5 = rar5_marker + rar5_block(4, 0, vint(0) + vint(0) + std::string(1, '\x0f') + std::string(16, '\x22'));

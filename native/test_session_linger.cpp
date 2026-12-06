@@ -29,14 +29,14 @@ int main() {
     auto a = std::make_shared<FakeSession>();
     a->used = t0;
     linger.retain("A", a, t0);
-    assert(linger.held() == 1 && *linger.next_deadline() == t0 + 60s);
+    assert(linger.held() == 1 && *linger.next_deadline() == t0 + 60s);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
     a->used = t0 + 50s;  // still playing
     linger.sweep(t0 + 100s);
     assert(a->thinned == 0 && linger.held() == 1);
-    assert(*linger.next_deadline() == t0 + 110s);
+    assert(*linger.next_deadline() == t0 + 110s);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     linger.sweep(t0 + 111s);  // idle 61 s: thinned, still held
     assert(a->thinned == 1 && linger.held() == 1 && a.use_count() == 2);
-    assert(*linger.next_deadline() == t0 + 111s + 10min);
+    assert(*linger.next_deadline() == t0 + 111s + 10min);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     linger.sweep(t0 + 111s + 10min);  // released
     assert(linger.held() == 0 && a.use_count() == 1 && !linger.next_deadline());
 

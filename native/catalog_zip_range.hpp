@@ -90,7 +90,7 @@ public:
         const auto boundary = next == ordered_.end() ? directory_ : next->first;
         const auto payload = zip_catalog_payload(read(header, 30 + row.name.size()), row.name, header, boundary,
                                                  row.packed, row.size, row.crc, row.method, row.flags);
-        if (!payload) throw std::runtime_error("ZIP local header failed native validation");
+        if (!payload) throw std::runtime_error("ZIP local header failed validation");
         const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(row.size, limit));
         const bool complete = want == row.size;
         if (row.method == 0) {
@@ -101,7 +101,7 @@ public:
             return data;
         }
         if (row.packed > UINT32_MAX || row.size > UINT32_MAX)
-            throw std::runtime_error("Native prefix inflater cannot represent this ZIP member size");
+            throw std::runtime_error("Prefix inflater cannot represent this ZIP member size");
         ZipMember entry{*payload, static_cast<std::uint32_t>(row.packed), static_cast<std::uint32_t>(row.size),
                         row.crc, row.method};
         DeflateStream stream(zlib_, entry);

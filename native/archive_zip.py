@@ -121,7 +121,7 @@ class CatalogZip:
         payload = self.worker.zip_catalog_payload(member, self.boundaries[member.header_offset],
             self.source.read_at(member.header_offset, 30 + len(member.raw_name)))
         if payload is None:
-            raise BadZipFile("ZIP local header failed native validation")
+            raise BadZipFile("ZIP local header failed validation")
         want = min(limit, member.file_size)
         complete = want == member.file_size
         if member.compress_type == ZIP_STORED:

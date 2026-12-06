@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include "units.hpp"
 
 namespace doujin::link {
 
@@ -20,7 +21,7 @@ struct Sample {
 class Estimate {
 public:
     static constexpr double default_weight = 0.25;
-    static constexpr std::uint64_t throughput_floor = 64 * 1024;  // smaller bodies say little about bandwidth
+    static constexpr std::uint64_t throughput_floor = units::kibi{64};  // smaller bodies say little about bandwidth
 
     explicit Estimate(double weight = default_weight) : weight_(weight) {}
 
@@ -52,8 +53,8 @@ private:
 struct Policy {
     double target_seconds = 1.5;
     double setup_share = 0.2;
-    std::uint64_t minimum = 64 * 1024;
-    std::uint64_t maximum = 2 * 1024 * 1024;
+    std::uint64_t minimum = units::kibi{64};
+    std::uint64_t maximum = units::mebi{2};
 };
 
 // Setup at most `setup_share` of a request, finished within `target_seconds`; the target wins.

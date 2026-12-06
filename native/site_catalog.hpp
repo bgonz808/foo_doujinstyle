@@ -4,28 +4,29 @@
 #include "search_pages.hpp"
 #include "site_offers.hpp"
 #include "catalog_ui_date.hpp"
+#include <chrono>
 
 namespace doujin::discovery {
 inline constexpr sqlite3_int64 listing_ttl = 600;
 // Raise when listing() changes.
 inline constexpr int listing_parser = 1;
-inline constexpr sqlite3_int64 page_keep_seconds = 30 * 24 * 3600;
+inline constexpr sqlite3_int64 page_keep_seconds = std::chrono::seconds{std::chrono::days{30}}.count();
 inline constexpr std::size_t listing_limit = 20;
 
 struct Snapshot {
-    Json page;
+    nlohmann::ordered_json page;
     sqlite3_int64 fetched = 0;
 };
 
 inline Snapshot snapshot(sqlite3* db, const std::string& url) {
     auto saved = query(db, "SELECT snapshot,fetched FROM pages WHERE url=?", {url});
     if (!next(saved.get())) return {};
-    return {Json::parse(string_column(saved.get(), 0)), sqlite3_column_int64(saved.get(), 1)};
+    return {nlohmann::ordered_json::parse(string_column(saved.get(), 0)), sqlite3_column_int64(saved.get(), 1)};
 }
 
 inline PageFetch as_page_fetch(PageFetch page) { return page; }
 inline PageFetch as_page_fetch(std::pair<std::string, std::string> page) {
-    return {std::move(page.first), std::move(page.second), Json::object()};
+    return {std::move(page.first), std::move(page.second), nlohmann::ordered_json::object()};
 }
 
 inline void ensure_page_fetches(sqlite3* db) {
@@ -35,9 +36,9 @@ inline void ensure_page_fetches(sqlite3* db) {
 }
 
 inline void save_page_fetch(sqlite3* db, const std::string& url, sqlite3_int64 now, const std::string& referrer,
-                            const Json& measured, std::size_t body_bytes) {
+                            const nlohmann::ordered_json& measured, std::size_t body_bytes) {
     ensure_page_fetches(db);
-    const auto field = [&](const char* key) { return measured.is_object() ? measured.value(key, Json()) : Json(); };
+    const auto field = [&](const char* key) { return measured.is_object() ? measured.value(key, nlohmann::ordered_json()) : nlohmann::ordered_json(); };
     write(db, "INSERT OR REPLACE INTO page_fetches VALUES (?,?,?,?,?,?,?,?,?)",
           {url, now, referrer, listing_parser, field("status"), field("wire_bytes"),
            static_cast<std::int64_t>(body_bytes), field("elapsed_us"), field("protocol")});
@@ -54,7 +55,7 @@ inline void prune_search_pages(sqlite3* db, sqlite3_int64 now) {
 }
 
 template<typename Fetch>
-Json search_page(sqlite3* db, const std::string& url, sqlite3_int64 now, bool refresh, Fetch fetch,
+nlohmann::ordered_json search_page(sqlite3* db, const std::string& url, sqlite3_int64 now, bool refresh, Fetch fetch,
                  const std::function<void()>& with_page = {}) {
     if (!site_url(url) || parameter(url, "p") != "search")
         throw std::runtime_error("Unexpected DoujinStyle search URL");
@@ -73,7 +74,7 @@ Json search_page(sqlite3* db, const std::string& url, sqlite3_int64 now, bool re
 
 // Page 1 is referred by the site's home page; each later page by the one before it.
 template<typename Fetch>
-Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch) {
+nlohmann::ordered_json search_job_page(sqlite3* db, sqlite3_int64 now, const nlohmann::ordered_json& request, Fetch fetch) {
     const auto& number = request.at("page");
     const auto& seen = request.at("seen");
     const auto& kind = request.at("kind").get_ref<const std::string&>();
@@ -94,9 +95,9 @@ Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch 
     const auto referrer = request.value("referrer", std::string(origin) + "/");
     const auto referrer_policy = request.value("policy", std::string{});
     std::string policy;
-    Json measured;
+    nlohmann::ordered_json measured;
     std::size_t body_bytes = 0;
-    Json response = search_page(db, url, now, request.value("refresh", false), [&](const std::string& target) {
+    nlohmann::ordered_json response = search_page(db, url, now, request.value("refresh", false), [&](const std::string& target) {
         auto fetched = as_page_fetch(fetch(target, referrer, referrer_policy));
         policy = std::move(fetched.policy);
         measured = std::move(fetched.provenance);
@@ -104,7 +105,7 @@ Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch 
         return std::move(fetched.body);
     }, [&] { save_page_fetch(db, url, now, referrer, measured, body_bytes); });
     auto result = std::move(response.at("snapshot"));
-    auto releases = Json::array();
+    auto releases = nlohmann::ordered_json::array();
     std::size_t examined = 0;
     for (auto& row : result.at("releases")) {
         if (examined++ == listing_limit) break;
@@ -128,11 +129,11 @@ Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch 
 // the earlier pages with their deduplicated release identities intact.
 // The helper owns URL construction, pagination, and stop/continue decisions.
 template<typename Fetch, typename Report>
-Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch, const Report& report) {
+nlohmann::ordered_json search_job(sqlite3* db, sqlite3_int64 now, const nlohmann::ordered_json& request, Fetch fetch, const Report& report) {
     const auto& original = request.at("query").get_ref<const std::string&>();
     const auto pages = request.at("pages").get<int>();
     if (original.empty() || original.size() > 2048 || pages < 1 || pages > static_cast<int>(search_page_limit))
-        throw std::runtime_error("Invalid native foreground search request");
+        throw std::runtime_error("Invalid foreground search request");
     auto query = original;
     std::string kind = "blanket";
     if (query.size() >= 4 && lower_ascii(query.substr(0, 4)) == "tag:") {
@@ -145,16 +146,16 @@ Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch
     }
     prune_search_pages(db, now);
     std::set<std::int64_t> seen;
-    auto steps = Json::array();
+    auto steps = nlohmann::ordered_json::array();
     std::string late_error;
     std::string referrer = std::string(origin) + "/", policy;
     for (int page = 1; page <= pages; ++page) {
-        auto ids = Json::array();
+        auto ids = nlohmann::ordered_json::array();
         for (const auto id : seen) ids.push_back(id);
-        auto page_request = Json{{"query", query}, {"kind", kind}, {"page", page},
+        auto page_request = nlohmann::ordered_json{{"query", query}, {"kind", kind}, {"page", page},
                                   {"seen", std::move(ids)}, {"refresh", request.value("refresh", false)},
                                   {"referrer", referrer}, {"policy", policy}};
-        Json batch;
+        nlohmann::ordered_json batch;
         try {
             batch = search_job_page(db, now, page_request, fetch);
         } catch (const std::exception& error) {
@@ -170,14 +171,14 @@ Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch
         // needed during the callback is part of the event, so the Python
         // callback never has to re-enter the busy native IPC channel.
         if (request.value("stream_events", false)) {
-            Json dates = Json::object();
+            nlohmann::ordered_json dates = nlohmann::ordered_json::object();
             for (const auto& row : batch.at("releases")) {
                 const auto id = row.at("id").get<std::int64_t>();
                 const auto stored = document(db, "SELECT listing FROM releases WHERE id=?", id);
                 if (!stored.is_object()) throw std::runtime_error("Committed search listing missing");
                 dates[std::to_string(id)] = ui_date::choose(stored).at("date");
             }
-            report(Json{{"kind", "search_page"}, {"page", page}, {"batch", batch},
+            report(nlohmann::ordered_json{{"kind", "search_page"}, {"page", page}, {"batch", batch},
                         {"ui_dates", std::move(dates)}});
         }
         steps.push_back(std::move(batch));
@@ -187,19 +188,19 @@ Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch
 }
 
 template<typename Fetch>
-Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch) {
-    return search_job(db, now, request, fetch, [](const Json&) {});
+nlohmann::ordered_json search_job(sqlite3* db, sqlite3_int64 now, const nlohmann::ordered_json& request, Fetch fetch) {
+    return search_job(db, now, request, fetch, [](const nlohmann::ordered_json&) {});
 }
 
 template<typename Fetch>
-Json chart_page(sqlite3* db, sqlite3_int64 now, bool persist, Fetch fetch) {
+nlohmann::ordered_json chart_page(sqlite3* db, sqlite3_int64 now, bool persist, Fetch fetch) {
     const std::string url(guides);
     auto page = charts(fetch(url));
     if (persist) {
-        auto seeds = Json::array();
+        auto seeds = nlohmann::ordered_json::array();
         std::map<std::int64_t, std::size_t> by_id;
         for (const auto period : {"month", "all"}) {
-            for (Json row : page["charts"][period]) {
+            for (nlohmann::ordered_json row : page["charts"][period]) {
                 const auto id = row.at("id").get<std::int64_t>();
                 row.erase("chart_rank");
                 row.erase("chart_downloads");

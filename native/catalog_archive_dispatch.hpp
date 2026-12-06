@@ -20,45 +20,45 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::archive_dispatch {
-using Json = nlohmann::json;
 inline constexpr std::size_t max_jobs = 2048; // bounded input; terminal events are compact
 inline constexpr int max_parallel = 3;
-inline constexpr std::size_t max_archive_record = 8 * 1024 * 1024;
-inline constexpr std::size_t max_cover_hex = 256 * 1024;
+inline constexpr std::size_t max_archive_record = units::mebi{8};
+inline constexpr std::size_t max_cover_hex = units::kibi{256};
 
 struct Task {
     std::int64_t id;
     std::string url;
     std::string referrer;
-    Json ids;
+    nlohmann::json ids;
     bool headers;
     bool cover;
 };
-struct Completed { Task task; Json reply; };
+struct Completed { Task task; nlohmann::json reply; };
 
-inline std::vector<Task> select(sqlite3* db, const Json& jobs, const Json& allowed_ids,
+inline std::vector<Task> select(sqlite3* db, const nlohmann::json& jobs, const nlohmann::json& allowed_ids,
                                 bool default_headers, bool default_cover) {
     if (!jobs.is_array() || jobs.size() > max_jobs)
-        throw std::runtime_error("Invalid native archive job list");
+        throw std::runtime_error("Invalid archive job list");
     std::set<std::int64_t> allowed;
     if (!allowed_ids.is_null()) {
         if (!allowed_ids.is_array() || allowed_ids.empty() || allowed_ids.size() > 512)
-            throw std::runtime_error("Invalid native archive release filter");
+            throw std::runtime_error("Invalid archive release filter");
         for (const auto& id : allowed_ids) {
             if (!id.is_number_integer() || id <= 0 || !allowed.insert(id.get<std::int64_t>()).second)
-                throw std::runtime_error("Duplicate or invalid native archive release filter");
+                throw std::runtime_error("Duplicate or invalid archive release filter");
         }
     }
     std::set<std::int64_t> unique;
     std::vector<Task> selected;
     for (const auto& input : jobs) {
         if (!input.is_object() || !input.contains("id") || !input.at("id").is_number_integer())
-            throw std::runtime_error("Malformed native archive task");
+            throw std::runtime_error("Malformed archive task");
         const auto copy = input.at("id").get<std::int64_t>();
         if (copy <= 0 || !unique.insert(copy).second)
-            throw std::runtime_error("Duplicate or invalid native archive copy ID");
+            throw std::runtime_error("Duplicate or invalid archive copy ID");
         auto row = query(db, "SELECT share_url,host,offer FROM copies WHERE id=?", {copy});
         if (!next(row.get())) throw std::runtime_error("Archive copy missing from catalog");
         const auto url = string_column(row.get(), 0);
@@ -71,7 +71,7 @@ inline std::vector<Task> select(sqlite3* db, const Json& jobs, const Json& allow
         auto members = prepare(db, "SELECT rc.release_id,r.listing FROM release_copies rc "
             "JOIN releases r ON r.id=rc.release_id WHERE rc.copy_id=? AND rc.current=1 ORDER BY rc.release_id");
         check(db, sqlite3_bind_int64(members.get(), 1, copy));
-        Json ids = Json::array();
+        nlohmann::json ids = nlohmann::json::array();
         std::string referrer;
         while (next(members.get())) {
             const auto id = sqlite3_column_int64(members.get(), 0);
@@ -80,8 +80,8 @@ inline std::vector<Task> select(sqlite3* db, const Json& jobs, const Json& allow
             if (referrer.empty() && sqlite3_column_type(members.get(), 1) == SQLITE_TEXT) {
                 const auto raw = string_column(members.get(), 1);
                 if (raw.size() <= 65536) {
-                    const auto listing = Json::parse(raw, nullptr, false);
-                    if (listing.is_object() && listing.value("url", Json()).is_string()) {
+                    const auto listing = nlohmann::json::parse(raw, nullptr, false);
+                    if (listing.is_object() && listing.value("url", nlohmann::json()).is_string()) {
                         const auto candidate = listing.at("url").get<std::string>();
                         if (candidate.size() <= 2048 && discovery::site_url(candidate))
                             referrer = candidate;
@@ -102,21 +102,21 @@ inline std::vector<Task> select(sqlite3* db, const Json& jobs, const Json& allow
     return selected;
 }
 
-inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
+inline nlohmann::json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
     const auto& reply = finished.reply;
     if (!reply.is_object() || !reply.contains("archive") || !reply.contains("error"))
-        throw std::runtime_error("Malformed native archive response");
+        throw std::runtime_error("Malformed archive response");
     auto archive = reply.at("archive");
     const auto& error = reply.at("error");
     if ((!error.is_null() && (!error.is_string() || error.get_ref<const std::string&>().size() > 2048)) ||
         (!archive.is_null() && !archive.is_object()) ||
         (archive.is_object() && archive.dump().size() > max_archive_record) ||
         (archive.is_null() == error.is_null()))
-        throw std::runtime_error("Invalid native archive response evidence");
-    auto cover = reply.value("cover_payload", Json());
+        throw std::runtime_error("Invalid archive response evidence");
+    auto cover = reply.value("cover_payload", nlohmann::json());
     if (!cover.is_null() && (!cover.is_string() || cover.get_ref<const std::string&>().size() > max_cover_hex ||
         cover.get_ref<const std::string&>().size() % 2))
-        throw std::runtime_error("Invalid native archive cover evidence");
+        throw std::runtime_error("Invalid archive cover evidence");
     if (!error.is_null() && !cover.is_null())
         throw std::runtime_error("Archive error cannot publish artwork");
     if (!finished.task.cover && !cover.is_null())
@@ -127,15 +127,15 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
             throw std::runtime_error("Malformed hexadecimal archive artwork");
     }
     if (archive.is_object()) {
-        const auto& kind = archive.value("format", Json());
-        const auto& http = archive.value("archive_http", Json());
+        const auto& kind = archive.value("format", nlohmann::json());
+        const auto& http = archive.value("archive_http", nlohmann::json());
         if (!kind.is_string() || kind.get_ref<const std::string&>().size() > 24 ||
             !http.is_object() || !http.contains("body_bytes") ||
             !(http.at("body_bytes").is_number_unsigned() || http.at("body_bytes").is_number_integer()) ||
             http.at("body_bytes") < 0 ||
             ((kind == "zip" || archive.contains("audio_members")) &&
-                (!archive.value("audio_members", Json()).is_number_integer() || archive.at("audio_members") < 0)))
-            throw std::runtime_error("Malformed native archive inspection statistics");
+                (!archive.value("audio_members", nlohmann::json()).is_number_integer() || archive.at("audio_members") < 0)))
+            throw std::runtime_error("Malformed archive inspection statistics");
     }
     // A current URL must still match the network snapshot. Never attach the
     // bytes of an old provider URL to a replaced copy identity.
@@ -149,7 +149,7 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
         if (!next(association.get()))
             throw std::runtime_error("Archive copy was unlinked while probing");
     }
-    if (archive.is_object() && finished.task.cover && archive.value("format", Json()).is_string() &&
+    if (archive.is_object() && finished.task.cover && archive.value("format", nlohmann::json()).is_string() &&
         content::publishable_catalog_format(archive.at("format").get<std::string>()))
         archive["cover_probe_attempted"] = true;
     ingest(db, "archive", {{"id", finished.task.id}, {"now", now},
@@ -157,12 +157,12 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
     // Do not duplicate provider headers/large diagnostic payloads in the IPC
     // stream. Full provenance remains in the SQLite archive record.
     const auto compact_http = archive.is_object()
-        ? Json{{"body_bytes", archive.at("archive_http").at("body_bytes")}} : Json();
-    Json event{{"id", finished.task.id}, {"ids", finished.task.ids},
+        ? nlohmann::json{{"body_bytes", archive.at("archive_http").at("body_bytes")}} : nlohmann::json();
+    nlohmann::json event{{"id", finished.task.id}, {"ids", finished.task.ids},
         {"error", error}, {"ok", error.is_null()}, {"cover_payload", cover},
-        {"format", archive.is_object() ? archive.value("format", Json()) : Json()},
-        {"audio_members", archive.is_object() ? archive.value("audio_members", Json()) : Json()},
-        {"archive_http", compact_http}, {"diagnostics", reply.value("diagnostics", Json())}};
+        {"format", archive.is_object() ? archive.value("format", nlohmann::json()) : nlohmann::json()},
+        {"audio_members", archive.is_object() ? archive.value("audio_members", nlohmann::json()) : nlohmann::json()},
+        {"archive_http", compact_http}, {"diagnostics", reply.value("diagnostics", nlohmann::json())}};
     return event;
 }
 
@@ -170,11 +170,11 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
 // called from the SQLite owner thread, synchronously after commit. If stopped
 // during an SQLite transaction, the committed result is still emitted once.
 template<class Fetch, class Report>
-Json run(sqlite3* db, const Json& jobs, const Json& ids, int workers, std::int64_t now,
+nlohmann::json run(sqlite3* db, const nlohmann::json& jobs, const nlohmann::json& ids, int workers, std::int64_t now,
          Fetch fetch, const Report& report, std::stop_token stop = {},
          bool headers = true, bool cover = false) {
     if (workers < 1 || workers > max_parallel || now < 0)
-        throw std::runtime_error("Invalid native archive execution budget");
+        throw std::runtime_error("Invalid archive execution budget");
     auto tasks = select(db, jobs, ids, headers, cover);
     std::atomic<std::size_t> next{0};
     std::atomic<bool> halt{false};
@@ -190,7 +190,7 @@ Json run(sqlite3* db, const Json& jobs, const Json& ids, int workers, std::int64
             const auto at = next.fetch_add(1);
             if (at >= tasks.size()) break;
             const auto& task = tasks[at];
-            Json reply;
+            nlohmann::json reply;
             try { reply = fetch(task, stop); }
             catch (const std::exception& exc) {
                 const std::string reason = exc.what();
@@ -213,7 +213,7 @@ Json run(sqlite3* db, const Json& jobs, const Json& ids, int workers, std::int64
     std::vector<std::jthread> pool;
     pool.reserve(threads);
     for (std::size_t i=0; i<threads; ++i) pool.emplace_back(worker);
-    auto events = Json::array();
+    auto events = nlohmann::json::array();
     while (events.size() < tasks.size() && !stop.stop_requested()) {
         Completed item{};
         {

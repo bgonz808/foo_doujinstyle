@@ -15,13 +15,13 @@ std::string field(const std::string& text, const std::string& key) {
     return text.substr(start, text.find('\n', start) - start);
 }
 
-const doujin::Json release = doujin::Json::parse(R"({"id":7,"url":"https://doujinstyle.com/?p=page&type=1&id=7",
+const nlohmann::ordered_json release = nlohmann::ordered_json::parse(R"({"id":7,"url":"https://doujinstyle.com/?p=page&type=1&id=7",
     "title":"Album","album":"Album"})");
 // FLAC: 42-byte header, a 10-entry seek table, a 2,000,000-byte picture, 10,000,000 audio bytes
 // over 100 s (800 kbps of audio; 960 kbps counting the whole file). MP3: a 1,000,000-byte ID3v2
 // tag before 4,000,000 audio bytes over 200 s (160 kbps; 200 whole). PCM WAV at 1411.2 kbps with
 // 1,000,000 bytes of other chunks (1491 whole). Opus: no metadata sizes known, whole average.
-const doujin::Json archive = doujin::Json::parse(R"({"format":"zip",
+const nlohmann::ordered_json archive = nlohmann::ordered_json::parse(R"({"format":"zip",
     "inventory":[
       {"path":"a/01.flac","suffix":".flac","kind":"audio_candidate","uncompressed_bytes":12000230},
       {"path":"a/02.mp3","suffix":".mp3","kind":"audio_candidate","uncompressed_bytes":5000000},
@@ -37,7 +37,7 @@ const doujin::Json archive = doujin::Json::parse(R"({"format":"zip",
                                 "nominal_bitrate_bps":1411200,"file_average_bitrate_bps":1491204}},
       "a/04.opus":{"metadata":{"codec":"Opus","sample_rate_hz":48000,"duration_seconds":100.0,
                                 "file_average_bitrate_bps":200000}}}})");
-const doujin::Json no_tracklists = doujin::Json::array();
+const nlohmann::ordered_json no_tracklists = nlohmann::ordered_json::array();
 }  // namespace
 
 int main() {

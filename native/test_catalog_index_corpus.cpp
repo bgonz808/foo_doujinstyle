@@ -16,8 +16,8 @@ static std::int64_t scalar(sqlite3* db,const char* sql) {
     assert(next(q.get()));
     return sqlite3_column_int64(q.get(),0);
 }
-static Json releases(int first,int last) {
-    auto ids=Json::array();
+static nlohmann::ordered_json releases(int first,int last) {
+    auto ids=nlohmann::ordered_json::array();
     for(int id=first;id<=last;++id) ids.push_back(id);
     return ids;
 }
@@ -28,7 +28,7 @@ int main() {
     const auto path=(folder/"catalog.sqlite").string();
     {
         auto db=connect(path,SQLITE_OPEN_CREATE|SQLITE_OPEN_READWRITE);
-        initialize_catalog(db.get(),{{"wal",false},{"legacy",Json::array()}});
+        initialize_catalog(db.get(),{{"wal",false},{"legacy",nlohmann::ordered_json::array()}});
         Transaction tx(db.get());
         for(int id=1;id<=1000;++id)
             save_listing(db.get(),{{"id",id},{"url","https://doujinstyle.com/?p=page&type=1&id="+std::to_string(id)}},stamp);
@@ -49,12 +49,12 @@ int main() {
                     "https://www.mediafire.com/file/fixture"+suffix+"/album.zip/file",
                     "https://mega.nz/file/"+handle+"#"+std::string(43,'A'),
                     "https://example.org/fixture/"+std::to_string(task.id)+".7z"};
-                auto found=Json::array();
+                auto found=nlohmann::ordered_json::array();
                 for(std::size_t i=0;i<urls.size();++i)
-                    found.push_back(Json::array({i?"doujinstyle:"+std::to_string(i):"doujinstyle",
+                    found.push_back(nlohmann::ordered_json::array({i?"doujinstyle:"+std::to_string(i):"doujinstyle",
                         discovery::describe_offer(urls[i]),urls[i]}));
-                return Json{{"observation",nullptr},{"offers",found},{"error",nullptr}};
-            },[&](const Json& event) {
+                return nlohmann::ordered_json{{"observation",nullptr},{"offers",found},{"error",nullptr}};
+            },[&](const nlohmann::ordered_json& event) {
                 const auto id=event.at("id").get<std::int64_t>();
                 assert(offer_events.insert(id).second);
                 auto q=query(db.get(),"SELECT offer_checked FROM releases WHERE id=?",{id});
@@ -67,17 +67,17 @@ int main() {
                 assert(!task.headers && !task.cover);
                 assert(task.referrer.starts_with("https://doujinstyle.com/?p=page"));
                 assert(task.ids.size()==10);
-                auto archive=Json{{"format",task.url.find("mediafire.com")!=std::string::npos?"zip":"7z"},
+                auto archive=nlohmann::ordered_json{{"format",task.url.find("mediafire.com")!=std::string::npos?"zip":"7z"},
                     {"archive_http",{{"body_bytes",65557},{"requests",1}}}};
                 if(archive.at("format")=="zip") {
                     archive["audio_members"]=2;
                     archive["members"]=2;
-                    archive["inventory"]=Json::array({
-                        Json{{"path","one.flac"},{"kind","audio_candidate"},{"zip_method",8},{"zip_header_offset",0},{"encrypted",false}},
-                        Json{{"path","two.mp3"},{"kind","audio_candidate"},{"zip_method",0},{"zip_header_offset",100},{"encrypted",false}}});
+                    archive["inventory"]=nlohmann::ordered_json::array({
+                        nlohmann::ordered_json{{"path","one.flac"},{"kind","audio_candidate"},{"zip_method",8},{"zip_header_offset",0},{"encrypted",false}},
+                        nlohmann::ordered_json{{"path","two.mp3"},{"kind","audio_candidate"},{"zip_method",0},{"zip_header_offset",100},{"encrypted",false}}});
                 }
-                return Json{{"archive",archive},{"error",nullptr}};
-            },[&](const archive_dispatch::Json& event) {
+                return nlohmann::ordered_json{{"archive",archive},{"error",nullptr}};
+            },[&](const nlohmann::json& event) {
                 const auto id=event.at("id").get<std::int64_t>();
                 assert(archive_events.insert(id).second);
                 auto q=query(db.get(),"SELECT archive_checked FROM copies WHERE id=?",{id});

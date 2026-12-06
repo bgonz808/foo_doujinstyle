@@ -7,7 +7,6 @@
 #include <stop_token>
 #include <string>
 
-using doujin::Json;
 namespace fs = std::filesystem;
 
 static std::string page(int id, int linked) {
@@ -30,7 +29,7 @@ int main() {
             if (url == older) return std::pair{page(1,0), std::string{}};
             throw std::runtime_error("Unexpected browse fixture URL");
         };
-        const auto initial = doujin::browse_step::run(db.get(), 100, Json(), fetch);
+        const auto initial = doujin::browse_step::run(db.get(), 100, nlohmann::ordered_json(), fetch);
         assert(initial.at("state").at("target") == older);
         auto not_yet = doujin::query(db.get(), "SELECT COUNT(*) FROM pages");
         assert(doujin::next(not_yet.get()) && sqlite3_column_int(not_yet.get(),0) == 0);
@@ -48,7 +47,7 @@ int main() {
         assert(doujin::next(before_final.get()) && sqlite3_column_int(before_final.get(),0) == 1);
         const auto done = doujin::browse_step::run(db.get(), 103, saved.at("state"), fetch);
         assert(done.at("done") && done.at("saved") == 0);
-        assert(doujin::browse_step::run(db.get(), 104, Json(), fetch).at("done"));
+        assert(doujin::browse_step::run(db.get(), 104, nlohmann::ordered_json(), fetch).at("done"));
         std::puts("native browse checkpoint state machine: passed");
     } catch (...) {
         fs::remove(filename);

@@ -8,10 +8,11 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::cue {
 
-inline constexpr std::size_t max_text_bytes = 64 * 1024;
+inline constexpr std::size_t max_text_bytes = units::kibi{64};
 inline constexpr unsigned max_tracks = 99;
 
 struct Track {

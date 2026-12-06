@@ -29,6 +29,7 @@
 #include "link_estimate.hpp"
 #include "stream_policy.hpp"
 #include "http3_policy.hpp"
+#include "http_settings.hpp"
 #include "fetched_ranges.hpp"
 #include "release_selection.hpp"
 #include "host_gate.hpp"
@@ -68,6 +69,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include "units.hpp"
 
 void doujin_lookup_on_playback(std::string id);
 void doujin_heal_release(std::string release);
@@ -120,7 +122,7 @@ DECLARE_FILE_TYPE("DoujinStyle track references", "*.djt");
 namespace {
 constexpr std::string_view archive_prefix = "doujinarchive://";
 constexpr std::string_view member_prefix = "doujinmember://";
-constexpr std::size_t block_size = 256 * 1024;
+constexpr std::size_t block_size = units::kibi{256};
 constexpr std::size_t stream_block_size = doujin::archive_range_window;
 constexpr std::size_t zip_tail_bytes = 22 + 65535;
 // Indexed outer archives and synthesized single-member envelopes are ZIP containers today.
@@ -135,8 +137,6 @@ constexpr GUID http_diagnostics_id = {0x1b44ad3b, 0x63a3, 0x4a65, {0xa0,0x1b,0xf
 advconfig_branch_factory http_diagnostics("DoujinStyle", http_diagnostics_id, advconfig_branch::guid_branch_tools, 0);
 advconfig_checkbox_factory_cached trace_archive_requests("Trace all archive HTTP requests", "doujinstyle.trace_archive_http",
     {0x61af9fd3, 0x7dad, 0x487d, {0x9e,0x44,0xce,0x0a,0xf7,0x15,0x4f,0xdd}}, http_diagnostics_id, 0, false);
-advconfig_checkbox_factory_cached disable_http3("Disable HTTP/3 for native requests", "doujinstyle.disable_http3",
-    {0x6cae6ca1, 0xbd30, 0x42fb, {0x85,0xbe,0x62,0x3b,0x67,0xf6,0x32,0x9b}}, http_diagnostics_id, 1, false);
 advconfig_checkbox_factory_cached reuse_mediafire_link("Reuse recent MediaFire download links (experimental)",
     "doujinstyle.reuse_mediafire_link",
     {0xb293c23d, 0x3e76, 0x483d, {0x89,0xdf,0x32,0x49,0xa3,0x22,0xdb,0x27}}, http_diagnostics_id, 2, true);
@@ -289,6 +289,7 @@ struct StageTrace {
     std::vector<std::chrono::steady_clock::duration> nested;   // children's time, per open stage
     std::chrono::steady_clock::time_point began{};             // when playback asked for the start
     doujin::timeline::Trace events;                             // its timeline (start_timeline.hpp)
+    doujin::timeline::Work work;                                // inflating and reading done on its thread
 };
 thread_local StageTrace* g_stage_trace = nullptr;
 
@@ -338,11 +339,19 @@ auto playback_stage(const char* stage, Fn&& fn) {
         const char* name;
         std::optional<std::size_t> index;
         std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        doujin::timeline::Work before = trace ? trace->work : doujin::timeline::Work{};
         explicit Timing(const char* stage) : trace(g_stage_trace), name(stage), index(stage_index(stage)) {
             if (trace && index) trace->nested.push_back({});
         }
         ~Timing() {
-            if (trace) timeline_event(began, std::chrono::steady_clock::now() - began, name);
+            // The stage's line names the inflating and reading done inside it.
+            if (trace) {
+                try {
+                    timeline_event(began, std::chrono::steady_clock::now() - began,
+                                   name + doujin::timeline::work_text(trace->work - before));
+                } catch (...) {
+                }
+            }
             if (!trace || !index || trace->nested.empty()) return;
             const auto whole = std::chrono::steady_clock::now() - began;
             const auto children = trace->nested.back();
@@ -363,12 +372,13 @@ auto playback_stage(const char* stage, Fn&& fn) {
 // The trace a pending start fills on this thread, for the scope of one call into the decoder.
 class StageScope {
 public:
-    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)) {}
+    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)), work_(trace ? &trace->work : nullptr) {}
     ~StageScope() { g_stage_trace = previous_; }
     StageScope(const StageScope&) = delete;
     StageScope& operator=(const StageScope&) = delete;
 private:
     StageTrace* previous_;
+    doujin::timeline::WorkScope work_;
 };
 
 using doujin::lower_ascii;
@@ -453,22 +463,37 @@ std::string request_phases(const WINHTTP_REQUEST_TIMES& times) {
 
 struct HttpCapabilities {
     const char* label;
-    bool http3;
+    doujin::http3::Version highest;
 };
 
-HttpCapabilities configure_http_capabilities(HINTERNET session, bool allow_http3) {
-#if defined(WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL) && defined(WINHTTP_PROTOCOL_FLAG_HTTP2)
-    // WinHTTP's capability mask defaults to HTTP/1.x. Permit h2 and h3 so the stack can negotiate.
-    DWORD flags = WINHTTP_PROTOCOL_FLAG_HTTP2;
+DWORD protocol_flags(doujin::http3::Version version) {
+    DWORD flags = 0;
+#ifdef WINHTTP_PROTOCOL_FLAG_HTTP2
+    if (version >= doujin::http3::Version::http2) flags |= WINHTTP_PROTOCOL_FLAG_HTTP2;
+#endif
 #ifdef WINHTTP_PROTOCOL_FLAG_HTTP3
-    DWORD modern = flags | WINHTTP_PROTOCOL_FLAG_HTTP3;
-    if (allow_http3 && WinHttpSetOption(session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &modern, sizeof modern))
-        return {"HTTP/1.x, HTTP/2, HTTP/3", true};
+    if (version >= doujin::http3::Version::http3) flags |= WINHTTP_PROTOCOL_FLAG_HTTP3;
 #endif
-    if (WinHttpSetOption(session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &flags, sizeof flags))
-        return {"HTTP/1.x, HTTP/2", false};
+    return flags;
+}
+
+const char* protocols_label(doujin::http3::Version version) {
+    using doujin::http3::Version;
+    return version == Version::http3 ? "HTTP/1.x, HTTP/2, HTTP/3" : version == Version::http2 ? "HTTP/1.x, HTTP/2" : "HTTP/1.x";
+}
+
+// WinHTTP's capability mask defaults to HTTP/1.x. The session permits up to the highest version allowed (a limit
+// the server negotiates within, never forced), stepping down where this Windows lacks a protocol.
+HttpCapabilities configure_http_capabilities(HINTERNET session, doujin::http3::Version highest) {
+#ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+    for (auto version = highest;; version = static_cast<doujin::http3::Version>(static_cast<int>(version) - 1)) {
+        DWORD flags = protocol_flags(version);
+        if (WinHttpSetOption(session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &flags, sizeof flags))
+            return {protocols_label(version), version};
+        if (version == doujin::http3::Version::http1_1) break;
+    }
 #endif
-    return {"WinHTTP defaults", false};
+    return {"WinHTTP defaults", doujin::http3::Version::http1_1};
 }
 
 const char* response_protocol(HINTERNET request) {
@@ -517,7 +542,7 @@ std::string winhttp_diagnostics(HINTERNET request) {
     auto append = [&](const char* phase, ULONGLONG start, ULONGLONG end) {
         if (start && end >= start)
             details += std::string(" | ") + phase + " " +
-                doujin::trace_duration(static_cast<double>(end - start) / frequency.QuadPart);
+                doujin::trace_duration(static_cast<double>(end - start) / frequency.QuadPart);  // NOLINT(bugprone-narrowing-conversions): timer frequency
     };
     append("proxy detection", stamp(WinHttpProxyDetectionStart), stamp(WinHttpProxyDetectionEnd));
     append("connection acquire", stamp(WinHttpConnectionAcquireStart), stamp(WinHttpConnectionAcquireEnd));
@@ -715,7 +740,9 @@ public:
             session_.value = WinHttpOpen(doujin::http_user_agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session_.value) range_error("session open");
-        capabilities_ = configure_http_capabilities(session_.value, !doujin::live_smoke_enabled() && !disable_http3.get());
+        const auto highest = doujin::http3::registry().global();
+        capabilities_ = configure_http_capabilities(
+            session_.value, doujin::live_smoke_enabled() ? std::min(highest, doujin::http3::Version::http2) : highest);
         if (!WinHttpSetTimeouts(session_.value, 6000, 7000, 7000, 7000))
             range_error("timeout configuration");
         if (!cached) {
@@ -936,14 +963,22 @@ private:
         }
         const char* protocols = capabilities_.label;
         const pfc::stringcvt::string_utf8_from_wide host_name(host.c_str());
-        bool http3 = capabilities_.http3;
-#if defined(WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL) && defined(WINHTTP_PROTOCOL_FLAG_HTTP2)
-        if (http3 && !doujin::http3::registry().allow(host_name.get_ptr(), archive_range)) {
-            DWORD allowed = WINHTTP_PROTOCOL_FLAG_HTTP2;
-            if (WinHttpSetOption(request, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &allowed, sizeof allowed)) {
-                http3 = false;
-                protocols = archive_range ? "HTTP/1.x, HTTP/2 (host has not offered HTTP/3)"
-                                          : "HTTP/1.x, HTTP/2 (HTTP/3 stalled on this host)";
+        auto& versions = doujin::http3::registry();
+        const auto site_limit = versions.limit(host_name.get_ptr());
+        const auto allowed = doujin::http3::highest(capabilities_.highest, site_limit,
+                                                    versions.allow(host_name.get_ptr(), archive_range));
+        bool http3 = capabilities_.highest == doujin::http3::Version::http3;
+#ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+        if (allowed < capabilities_.highest) {
+            DWORD lowered = protocol_flags(allowed);
+            if (WinHttpSetOption(request, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &lowered, sizeof lowered)) {
+                http3 = allowed == doujin::http3::Version::http3;
+                if (site_limit && *site_limit == allowed)
+                    protocols = allowed == doujin::http3::Version::http2 ? "HTTP/1.x, HTTP/2 (site limit)"
+                                                                         : "HTTP/1.x (site limit)";
+                else
+                    protocols = archive_range ? "HTTP/1.x, HTTP/2 (host has not offered HTTP/3)"
+                                              : "HTTP/1.x, HTTP/2 (HTTP/3 stalled on this host)";
             }
         }
 #endif
@@ -995,8 +1030,12 @@ private:
             range_error("response status");
         settle_slot(response, request);
         response.protocol = response_protocol(request);
-        if (std::string_view(response.protocol) == "HTTP/3" || doujin::http3::offers_h3(alt_svc(request)))
-            doujin::http3::registry().advertised(host_name.get_ptr());
+        const bool offered_h3 = std::string_view(response.protocol) == "HTTP/3" || doujin::http3::offers_h3(alt_svc(request));
+        if (offered_h3) versions.advertised(host_name.get_ptr());
+        if (const auto used = doujin::http3::version_of(response.protocol))
+            versions.observed(host_name.get_ptr(), *used, offered_h3,
+                              std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch()).count());
         if (http3 && std::string_view(response.protocol) != "HTTP/3")
             if (const auto server = server_seconds(request)) {
                 const auto waited = std::chrono::duration<double>(response.headers_at - send_at).count();
@@ -1051,7 +1090,7 @@ private:
         std::string page;
         PlaybackClock::time_point first;
         char block[8192];
-        constexpr std::size_t limit = 1024 * 1024;
+        constexpr std::size_t limit = units::mebi{1};
         while (page.size() < limit) {
             abort.check();
             DWORD got = 0;
@@ -1088,7 +1127,7 @@ private:
                                                             std::to_string(response.status)).c_str());
         std::string metadata;
         std::array<char, 4096> buffer{};
-        while (metadata.size() < 64 * 1024) {
+        while (metadata.size() < units::kibi{64}) {
             abort.check();
             DWORD count = 0;
             if (!response.read(buffer.data(), static_cast<DWORD>(buffer.size()), &count))
@@ -1096,7 +1135,7 @@ private:
             if (!count) break;
             metadata.append(buffer.data(), count);
         }
-        if (metadata.size() >= 64 * 1024) throw exception_io_data("MEGA public API response was too large");
+        if (metadata.size() >= units::kibi{64}) throw exception_io_data("MEGA public API response was too large");
         const auto public_file = as_io([&] { return doujin::mega::parse_public_file(metadata); });
         mega_size_ = public_file.size;
         url_ = public_file.endpoint;
@@ -1110,7 +1149,7 @@ private:
     const unsigned session_id_ = ++next_session_id_;
     mutable std::atomic<unsigned> requests_{0};
     mutable std::mutex cipher_mutex_;
-    HttpCapabilities capabilities_{"WinHTTP defaults", false};
+    HttpCapabilities capabilities_{"WinHTTP defaults", doujin::http3::Version::http1_1};
     std::string url_, referrer_, policy_;
     std::unique_ptr<MegaCipher> mega_cipher_;
     std::uint64_t mega_size_ = 0;
@@ -1301,7 +1340,7 @@ private:
             whole = whole || reader.whole;
             if (!fastest || reader.at > fastest->at) fastest = &reader;
         }
-        const auto floor = std::max<std::uint64_t>(2 * largest, 256 * 1024);
+        const auto floor = std::max<std::uint64_t>(2 * largest, units::kibi{256});
         if (!fastest) return floor;
         const auto listened = std::chrono::duration<double>(now - fastest->joined).count();
         const auto rate = listened >= 0.5 && fastest->at > fastest->joined_at
@@ -1440,7 +1479,7 @@ public:
     void reader_opened() noexcept { resize_cache(++readers_); }
     void reader_closed() noexcept { resize_cache(--readers_); }
     void resize_cache(std::size_t readers) noexcept {
-        constexpr std::uint64_t mib = 1024 * 1024;
+        constexpr std::uint64_t mib = units::mebi{1};
         const auto budget = doujin::stream::cache_budget(readers, 16 * mib,
             static_cast<std::uint64_t>(cache_per_reader_mib.get()) * mib,
             static_cast<std::uint64_t>(cache_ceiling_mib.get()) * mib);
@@ -1697,7 +1736,7 @@ private:
                                      response.headers_at - response.started).count()), 0);
                 PlaybackClock::time_point first_body{};
                 Bytes piece(block_size);
-                constexpr std::uint64_t sample_bytes = 4 * 1024 * 1024;  // one Throughput sample per 4 MiB read
+                constexpr std::uint64_t sample_bytes = units::mebi{4};  // one Throughput sample per 4 MiB read
                 std::uint64_t sample_received = 0;
                 SteadyClock::duration sample_time{};
                 std::uint64_t buffered = 0;  // after a pause, bytes the system kept receiving come at once
@@ -2184,7 +2223,7 @@ private:
     }
     Span tail_{};
     // Shared by every reader of this archive: 16 MiB in blocks, 2 MiB of it for run starts.
-    doujin::SpanCache spans_{block_size, 16 * 1024 * 1024, 2 * 1024 * 1024};
+    doujin::SpanCache spans_{block_size, units::mebi{16}, units::mebi{2}};
 };
 
 // Archive sessions kept between tracks (session_linger.hpp): the next track of the same archive
@@ -2243,6 +2282,14 @@ public:
     }
 };
 initquit_factory_t<KeptSessionsQuit> kept_sessions_quit;
+
+// The highest HTTP version settings at start; the sites' latched observations kept at exit.
+class HttpVersionsLifetime : public initquit {
+public:
+    void on_init() override { doujin::http_settings::load(); }
+    void on_quit() override { doujin::http_settings::save_history(); }
+};
+initquit_factory_t<HttpVersionsLifetime> http_versions_lifetime;
 
 // Every statistics sample of this session as tab-separated rows in <profile>\DoujinStyle\Statistics,
 // one file per session (the last ten kept), rewritten while samples change.
@@ -2628,7 +2675,7 @@ public:
     explicit IoBudgetExceeded(const char* message) : exception_io_data(message) {}
 };
 
-doujin::CheckpointCacheBudget seek_cache_budget{128 * 1024 * 1024};
+doujin::CheckpointCacheBudget seek_cache_budget{units::mebi{128}};
 
 class DeflatedMember {
     struct Lane {
@@ -2649,7 +2696,7 @@ class DeflatedMember {
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
-        std::vector<unsigned char> output = std::vector<unsigned char>(64 * 1024);
+        std::vector<unsigned char> output = std::vector<unsigned char>(units::kibi{64});
     };
 
 public:
@@ -2677,7 +2724,7 @@ public:
 
     void build_checkpoints(threaded_process_status& progress, abort_callback& abort) {
         if (!checkpoints_.can_persist()) throw exception_io_data("Archive supplied no strong revision validator");
-        std::vector<unsigned char> buffer(64 * 1024);
+        std::vector<unsigned char> buffer(units::kibi{64});
         std::uint64_t checked = 0;
         for (;;) {
             abort.check();
@@ -2853,6 +2900,7 @@ public:
         if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
+        const doujin::timeline::ReadTimer timer;
         auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::bulk ? doujin::ReadClass::bulk
             : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
@@ -2868,6 +2916,7 @@ public:
             klass = doujin::follower_class(decision);
         }
         const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
+        timer.done(done);
         if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
         sequential_ = done != 0;
@@ -2990,7 +3039,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                                       const SeekMapSaved& saved = {}, bool* start_known = nullptr) {
     try {
         const auto end = entry.offset + entry.size;
-        std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
+        std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, units::kibi{64})));
         if (resource.read_at(entry.offset, head.data(), head.size(), abort, 0, end, stream_block_size, klass) !=
             head.size()) return {};
         const auto meta = doujin::flac::parse_metadata(head);
@@ -3004,7 +3053,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
         auto known = load_seek_map(file, *meta);
         if (learning) {
             // Sparse grid points use at most half the map; the rest stays for exact track starts.
-            const auto spacing = std::max<std::uint64_t>(1024 * 1024, entry.size * 2 / capacity);
+            const auto spacing = doujin::flac::grid_spacing(entry.size, capacity);
             std::vector<std::uint64_t> targets;
             if (frames.end) targets.push_back(*frames.end * meta->sample_rate / 75);
             *learning = std::make_shared<SeekLearning>(*meta, file, capacity, spacing, std::move(targets), saved);
@@ -3018,7 +3067,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                 data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end, stream_block_size, klass));
                 return data;
             };
-            const auto point = doujin::flac::locate(target, *meta, entry.size, read, 64 * 1024, 24, known);
+            const auto point = doujin::flac::locate(target, *meta, entry.size, read, units::kibi{64}, 24, known);
             if (!point) return {};
             learned = std::find(known.begin(), known.end(), *point) == known.end();
             if (learned) {
@@ -3066,6 +3115,7 @@ public:
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
         if (buffered_.is_valid()) return buffered_->read(buffer, bytes, abort);
+        const doujin::timeline::ReadTimer timer;
         const auto requested = static_cast<t_size>(std::min<std::uint64_t>(bytes, entry_.size - position_));
         if (!budget_.allow_read(position_, requested)) {
             console::print(("DoujinStyle: decoder startup blocked read at member byte " + std::to_string(position_) +
@@ -3081,6 +3131,7 @@ public:
             done = stored_->read(buffer, requested, abort);
         }
         position_ += done;
+        timer.done(done);
         return done;
     }
 
@@ -3249,7 +3300,7 @@ doujin::Descriptor read_track(const file::ptr& file, abort_callback& abort, std:
 }
 
 constexpr std::string_view metadata_signature = "DOUJIN-PLAYBACK-METADATA 1\n";
-constexpr std::size_t metadata_limit = 128 * 1024;
+constexpr std::size_t metadata_limit = units::kibi{128};
 
 bool load_playback_metadata(const std::filesystem::path& path, file_info& output, abort_callback& abort) {
     if (path.empty()) return false;
@@ -3259,7 +3310,7 @@ bool load_playback_metadata(const std::filesystem::path& path, file_info& output
         if (size <= 0 || static_cast<std::uintmax_t>(size) > metadata_limit) return false;
         std::string bytes(static_cast<std::size_t>(size), '\0');
         stream.seekg(0);
-        if (!stream.read(bytes.data(), bytes.size()) || !bytes.starts_with(metadata_signature)) return false;
+        if (!stream.read(bytes.data(), bytes.size()) || !bytes.starts_with(metadata_signature)) return false;  // NOLINT(bugprone-narrowing-conversions): capped by metadata_limit
         stream_reader_memblock_ref reader(bytes.data() + metadata_signature.size(),
                                           bytes.size() - metadata_signature.size());
         file_info_impl recovered;
@@ -3293,7 +3344,7 @@ bool save_playback_metadata(const std::filesystem::path& path, const stream_writ
         std::to_wstring(GetCurrentThreadId()) + L".tmp";
     std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
     stream.write(metadata_signature.data(), metadata_signature.size());
-    stream.write(reinterpret_cast<const char*>(snapshot.m_buffer.get_ptr()), size);
+    stream.write(reinterpret_cast<const char*>(snapshot.m_buffer.get_ptr()), size);  // NOLINT(bugprone-narrowing-conversions): a metadata snapshot
     stream.close();
     if (stream && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
     std::filesystem::remove(temporary, error);
@@ -3336,7 +3387,7 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
             expected = static_cast<std::size_t>(count);
         }
         // The bound is for hostile responses only, not an allocation size.
-        Bytes data(expected ? expected + 1 : std::min<std::size_t>(limit + 1, 256 * 1024));
+        Bytes data(expected ? expected + 1 : std::min<std::size_t>(limit + 1, units::kibi{256}));
         std::size_t size = 0;
         for (;;) {
             abort.check();
@@ -3418,7 +3469,7 @@ album_art_data_ptr cached_site_picture(const char* name, bool icon, abort_callba
     }
 }
 
-constexpr std::size_t artwork_limit = 4 * 1024 * 1024;
+constexpr std::size_t artwork_limit = units::mebi{4};
 
 bool archive_image(const void* bytes, std::size_t size) {
     if (cover_image(bytes, size)) return true;
@@ -3595,7 +3646,7 @@ public:
             bytes_ -= entry.picture->size();
             return true;
         });
-        constexpr std::size_t byte_limit = 24 * 1024 * 1024;
+        constexpr std::size_t byte_limit = units::mebi{24};
         while (!entries_.empty() && (entries_.size() >= 96 || bytes_ + picture->size() > byte_limit)) {
             bytes_ -= entries_.back().picture->size();
             entries_.pop_back();
@@ -4077,7 +4128,7 @@ public:
             if (key == "DURATION_MS") info.set_length(static_cast<double>(value) / 1000.0);
             else if (key == "BITRATE_KBPS") info.info_set_bitrate(static_cast<int>(std::min<std::uint64_t>(value, 1000000)));
             else if (key.ends_with("_BYTES")) info.info_set(key.c_str(), std::to_string(value).c_str());
-            else info.info_set_int(key.c_str(), std::min<std::uint64_t>(value, 0x7fffffff));
+            else info.info_set_int(key.c_str(), std::min<std::uint64_t>(value, 0x7fffffff));  // NOLINT(bugprone-narrowing-conversions): clamped
         }
         fill_release_metadata(info);
         apply_catalog_priority(info, descriptor_, {});
@@ -4306,7 +4357,7 @@ public:
                 config_object::g_get_data_int32(standard_config_objects::int32_dynamic_bitrate_display_rate, rate);
                 console::print(("DoujinStyle: foobar2000 VBR updates/sec = " + std::to_string(rate)).c_str());
             } catch (const std::exception&) {
-                console::print("DoujinStyle: native VBR update-rate readback unavailable");
+                console::print("DoujinStyle: VBR update-rate readback unavailable");
             }
         }
     }
@@ -4549,11 +4600,11 @@ private:
                 playback_deflate_ = fb2k::service_new<DeflateCursor>(playback_member_);
                 source = playback_deflate_;
             } else {
-                source = open_member_cursor(archive_resource_, *budgeted_member_, abort);
+                source = open_member_cursor(archive_resource_, *budgeted_member_, abort);  // NOLINT(bugprone-unchecked-optional-access): set before a budgeted start
             }
         } else {
             const bool seekable = mode == doujin::StartupMode::bounded;
-            budgeted_source_ = fb2k::service_new<BudgetedMemberFile>(archive_resource_, *budgeted_member_,
+            budgeted_source_ = fb2k::service_new<BudgetedMemberFile>(archive_resource_, *budgeted_member_,  // NOLINT(bugprone-unchecked-optional-access): set before a budgeted start
                                                                      playback_member_, seekable);
             source = budgeted_source_;
             console::print(seekable ? "DoujinStyle: bounded decoder startup" :

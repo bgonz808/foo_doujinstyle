@@ -16,7 +16,6 @@
 
 namespace doujin {
 
-using Json = nlohmann::ordered_json;
 
 inline void execute(sqlite3* db, const char* sql) {
     check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
@@ -34,7 +33,7 @@ private:
     bool committed_ = false;
 };
 
-inline Statement query(sqlite3* db, const char* sql, std::initializer_list<Json> values = {}) {
+inline Statement query(sqlite3* db, const char* sql, std::initializer_list<nlohmann::ordered_json> values = {}) {
     auto statement = prepare(db, sql);
     int index = 0;
     for (const auto& value : values) {
@@ -50,12 +49,12 @@ inline Statement query(sqlite3* db, const char* sql, std::initializer_list<Json>
     return statement;
 }
 
-inline void write(sqlite3* db, const char* sql, std::initializer_list<Json> values = {}) {
+inline void write(sqlite3* db, const char* sql, std::initializer_list<nlohmann::ordered_json> values = {}) {
     auto statement = query(db, sql, values);
     next(statement.get());
 }
 
-inline bool truthy(const Json& value) {
+inline bool truthy(const nlohmann::ordered_json& value) {
     if (value.is_null()) return false;
     if (value.is_boolean()) return value.get<bool>();
     if (value.is_number()) return value.get<double>() != 0;
@@ -63,45 +62,45 @@ inline bool truthy(const Json& value) {
     return !value.empty();
 }
 
-inline Json document(sqlite3* db, const char* sql, const Json& key) {
+inline nlohmann::ordered_json document(sqlite3* db, const char* sql, const nlohmann::ordered_json& key) {
     auto row = query(db, sql, {key});
     if (!next(row.get()) || sqlite3_column_type(row.get(), 0) == SQLITE_NULL) return nullptr;
-    return Json::parse(string_column(row.get(), 0));
+    return nlohmann::ordered_json::parse(string_column(row.get(), 0));
 }
 
-inline void save_listing(sqlite3* db, const Json& listing, const Json& now) {
+inline void save_listing(sqlite3* db, const nlohmann::ordered_json& listing, const nlohmann::ordered_json& now) {
     write(db, "INSERT INTO releases (id, listing, seen) VALUES (?,?,?) "
               "ON CONFLICT(id) DO UPDATE SET listing=excluded.listing, seen=excluded.seen",
           {listing.at("id"), listing.dump(), now});
 }
 
-inline Json combine_listing(sqlite3* db, const Json& observed) {
+inline nlohmann::ordered_json combine_listing(sqlite3* db, const nlohmann::ordered_json& observed) {
     auto old = document(db, "SELECT listing FROM releases WHERE id=?", observed.at("id"));
-    if (old.is_null()) old = Json::object();
+    if (old.is_null()) old = nlohmann::ordered_json::object();
     auto merged = old;
     for (const auto& [key, value] : observed.items())
         if (!value.is_null()) merged[key] = value;
-    if (truthy(old.value("tags", Json())) && !truthy(observed.value("tags", Json()))) {
+    if (truthy(old.value("tags", nlohmann::ordered_json())) && !truthy(observed.value("tags", nlohmann::ordered_json()))) {
         merged["tags"] = old.at("tags");
-        merged["events"] = old.value("events", Json::array());
+        merged["events"] = old.value("events", nlohmann::ordered_json::array());
     }
-    auto evidence = old.value("evidence", Json::object());
-    const auto observed_evidence = observed.value("evidence", Json::object());
+    auto evidence = old.value("evidence", nlohmann::ordered_json::object());
+    const auto observed_evidence = observed.value("evidence", nlohmann::ordered_json::object());
     for (const auto& [key, value] : observed_evidence.items())
-        if (!observed.value(key, Json()).is_null()) evidence[key] = value;
+        if (!observed.value(key, nlohmann::ordered_json()).is_null()) evidence[key] = value;
     merged["evidence"] = std::move(evidence);
-    auto technical = old.value("technical", Json::object());
-    const auto observed_technical = observed.value("technical", Json::object());
+    auto technical = old.value("technical", nlohmann::ordered_json::object());
+    const auto observed_technical = observed.value("technical", nlohmann::ordered_json::object());
     for (const auto& [key, value] : observed_technical.items())
         if (!value.is_null()) technical[key] = value;
     merged["technical"] = std::move(technical);
 
-    auto forms = Json::array();
-    for (const auto* listing : {static_cast<const Json*>(&old), &observed}) {
-        for (const auto& form : listing->value("download_forms", Json::array())) {
-            const auto source = form.value("source", Json("0"));
-            auto previous = std::find_if(forms.begin(), forms.end(), [&](const Json& item) {
-                return item.value("source", Json("0")) == source;
+    auto forms = nlohmann::ordered_json::array();
+    for (const auto* listing : {static_cast<const nlohmann::ordered_json*>(&old), &observed}) {
+        for (const auto& form : listing->value("download_forms", nlohmann::ordered_json::array())) {
+            const auto source = form.value("source", nlohmann::ordered_json("0"));
+            auto previous = std::find_if(forms.begin(), forms.end(), [&](const nlohmann::ordered_json& item) {
+                return item.value("source", nlohmann::ordered_json("0")) == source;
             });
             if (previous == forms.end()) forms.push_back(form);
             else *previous = form;
@@ -111,7 +110,7 @@ inline Json combine_listing(sqlite3* db, const Json& observed) {
     return merged;
 }
 
-inline sqlite3_int64 attach_copy(sqlite3* db, const Json& id, const Json& link, const Json& now) {
+inline sqlite3_int64 attach_copy(sqlite3* db, const nlohmann::ordered_json& id, const nlohmann::ordered_json& link, const nlohmann::ordered_json& now) {
     const auto& key = link.at("destination");
     const auto& url = link.at("url");
     const auto& offer = link.at("offer");
@@ -121,7 +120,7 @@ inline sqlite3_int64 attach_copy(sqlite3* db, const Json& id, const Json& link, 
     auto previous = query(db, "SELECT id, offer FROM copies WHERE destination=?", {key});
     if (!next(previous.get())) throw std::runtime_error("Archive copy was not recorded");
     const auto copy = sqlite3_column_int64(previous.get(), 0);
-    auto merged = Json::parse(string_column(previous.get(), 1));
+    auto merged = nlohmann::ordered_json::parse(string_column(previous.get(), 1));
     previous.reset();
     for (const auto& [field, value] : offer.items())
         if (!value.is_null()) merged[field] = value;
@@ -135,7 +134,7 @@ inline sqlite3_int64 attach_copy(sqlite3* db, const Json& id, const Json& link, 
     return copy;
 }
 
-inline Json save_offers(sqlite3* db, const Json& request) {
+inline nlohmann::ordered_json save_offers(sqlite3* db, const nlohmann::ordered_json& request) {
     const auto& id = request.at("id");
     const auto& now = request.at("now");
     const auto& observation = request.at("observation");
@@ -146,7 +145,7 @@ inline Json save_offers(sqlite3* db, const Json& request) {
         write(db, "UPDATE release_copies SET current=0 WHERE release_id=? AND source LIKE 'doujinstyle%' "
                   "AND current=1 AND source NOT IN (SELECT value FROM json_each(?))", {id, observed_sources.dump()});
     }
-    auto copies = Json::array();
+    auto copies = nlohmann::ordered_json::array();
     for (const auto& link : request.at("links"))
         copies.push_back(attach_copy(db, id, link, now));
     if (request.at("error").is_null())
@@ -154,72 +153,72 @@ inline Json save_offers(sqlite3* db, const Json& request) {
     return copies;
 }
 
-inline Json combine_archive(Json archive, const Json& old) {
-    auto previous = Json::object();
-    for (const auto& row : old.value("inventory", Json::array())) {
+inline nlohmann::ordered_json combine_archive(nlohmann::ordered_json archive, const nlohmann::ordered_json& old) {
+    auto previous = nlohmann::ordered_json::object();
+    for (const auto& row : old.value("inventory", nlohmann::ordered_json::array())) {
         previous[row.at("path").get<std::string>()] =
-            Json::array({row.value("crc32", Json()), row.value("uncompressed_bytes", Json())});
+            nlohmann::ordered_json::array({row.value("crc32", nlohmann::ordered_json()), row.value("uncompressed_bytes", nlohmann::ordered_json())});
     }
     std::set<std::string> unchanged;
     std::set<std::string> candidates;
-    for (const auto& row : archive.value("inventory", Json::array())) {
+    for (const auto& row : archive.value("inventory", nlohmann::ordered_json::array())) {
         const auto path = row.at("path").get<std::string>();
-        const auto crc = row.value("crc32", Json());
-        if (truthy(crc) && previous.value(path, Json()) == Json::array({crc, row.value("uncompressed_bytes", Json())}))
+        const auto crc = row.value("crc32", nlohmann::ordered_json());
+        if (truthy(crc) && previous.value(path, nlohmann::ordered_json()) == nlohmann::ordered_json::array({crc, row.value("uncompressed_bytes", nlohmann::ordered_json())}))
             unchanged.insert(path);
-        const auto method = row.value("zip_method", Json());
-        if (row.value("kind", Json()) == "audio_candidate" && !truthy(row.value("encrypted", Json())) &&
+        const auto method = row.value("zip_method", nlohmann::ordered_json());
+        if (row.value("kind", nlohmann::ordered_json()) == "audio_candidate" && !truthy(row.value("encrypted", nlohmann::ordered_json())) &&
             (method == 0 || method == 8)) candidates.insert(path);
     }
-    auto samples = Json::object();
-    const auto old_samples = old.value("audio_probes", Json::object());
-    const auto new_samples = archive.value("audio_probes", Json::object());
+    auto samples = nlohmann::ordered_json::object();
+    const auto old_samples = old.value("audio_probes", nlohmann::ordered_json::object());
+    const auto new_samples = archive.value("audio_probes", nlohmann::ordered_json::object());
     for (const auto& [path, data] : old_samples.items())
         if (unchanged.contains(path)) samples[path] = data;
     for (const auto& [path, data] : new_samples.items()) {
-        auto sample = samples.value(path, Json::object());
+        auto sample = samples.value(path, nlohmann::ordered_json::object());
         sample.update(data);
         samples[path] = std::move(sample);
     }
-    const auto legacy = old.value("audio_sample", Json());
-    const auto legacy_path = legacy.is_object() ? legacy.value("path", Json()) : Json();
+    const auto legacy = old.value("audio_sample", nlohmann::ordered_json());
+    const auto legacy_path = legacy.is_object() ? legacy.value("path", nlohmann::ordered_json()) : nlohmann::ordered_json();
     if (!archive.contains("audio_sample") && legacy_path.is_string() && unchanged.contains(legacy_path.get<std::string>()))
         archive["audio_sample"] = legacy;
-    if (truthy(old.value("header_probe_pass_complete", Json())) &&
-        !truthy(archive.value("header_probe_pass_complete", Json())) &&
+    if (truthy(old.value("header_probe_pass_complete", nlohmann::ordered_json())) &&
+        !truthy(archive.value("header_probe_pass_complete", nlohmann::ordered_json())) &&
         std::all_of(candidates.begin(), candidates.end(), [&](const auto& path) { return samples.contains(path); }))
         archive["header_probe_pass_complete"] = true;
     if (!samples.empty()) archive["audio_probes"] = std::move(samples);
     // A directory-only pass keeps indexed CUE sheets whose member bytes did not change.
-    if (!archive.contains("cue_sheets") && old.value("cue_sheets", Json()).is_object()) {
-        auto sheets = Json::object();
+    if (!archive.contains("cue_sheets") && old.value("cue_sheets", nlohmann::ordered_json()).is_object()) {
+        auto sheets = nlohmann::ordered_json::object();
         for (const auto& [path, sheet] : old.at("cue_sheets").items())
             if (unchanged.contains(path)) sheets[path] = sheet;
         archive["cue_sheets"] = std::move(sheets);
     }
-    const auto cover = old.value("cached_front_cover", Json());
+    const auto cover = old.value("cached_front_cover", nlohmann::ordered_json());
     if (!archive.contains("cached_front_cover") && cover.is_string() && unchanged.contains(cover.get<std::string>()))
         archive["cached_front_cover"] = cover;
     return archive;
 }
 
-inline void save_archive(sqlite3* db, const Json& request) {
+inline void save_archive(sqlite3* db, const nlohmann::ordered_json& request) {
     const auto& id = request.at("id");
     auto archive = request.at("archive");
-    if (archive.is_object() && archive.value("format", Json()).is_string() &&
+    if (archive.is_object() && archive.value("format", nlohmann::ordered_json()).is_string() &&
         content::publishable_catalog_format(archive.at("format").get<std::string>())) {
         const auto old = document(db, "SELECT archive FROM copies WHERE id=?", id);
         if (old.is_object()) archive = combine_archive(std::move(archive), old);
     }
     write(db, "UPDATE copies SET archive=COALESCE(?,archive), archive_checked=?, archive_error=? WHERE id=?",
-          {archive.is_null() ? Json() : Json(archive.dump()), request.at("now"), request.at("error"), id});
+          {archive.is_null() ? nlohmann::ordered_json() : nlohmann::ordered_json(archive.dump()), request.at("now"), request.at("error"), id});
 }
 
-inline void save_page(sqlite3* db, const Json& request) {
+inline void save_page(sqlite3* db, const nlohmann::ordered_json& request) {
     const auto& page = request.at("page");
     const auto& now = request.at("now");
     write(db, "INSERT OR REPLACE INTO pages VALUES (?,?,?)", {request.at("url"), page.dump(), now});
-    auto merged = Json::array();
+    auto merged = nlohmann::ordered_json::array();
     for (const auto& observed : page.at("releases"))
         merged.push_back(combine_listing(db, observed));
     for (const auto& listing : merged) save_listing(db, listing, now);
@@ -233,7 +232,7 @@ inline void save_page(sqlite3* db, const Json& request) {
         write(db, "INSERT OR REPLACE INTO backfill_checkpoint VALUES (1,?)", {checkpoint.dump()});
 }
 
-inline void migrate_links(sqlite3* db, const Json& links) {
+inline void migrate_links(sqlite3* db, const nlohmann::ordered_json& links) {
     auto previous = prepare(db, "SELECT id,share_url,COALESCE(NULLIF(offer_checked,0),seen),"
         "archive,archive_checked,archive_error,offer,host FROM releases WHERE share_url IS NOT NULL "
         "ORDER BY COALESCE(offer_checked,seen),id");
@@ -242,9 +241,9 @@ inline void migrate_links(sqlite3* db, const Json& links) {
         const auto id = sqlite3_column_int64(previous.get(), 0);
         const auto url = string_column(previous.get(), 1);
         const auto now = sqlite3_column_int64(previous.get(), 2);
-        auto optional_text = [&](int column) -> Json {
+        auto optional_text = [&](int column) -> nlohmann::ordered_json {
             return sqlite3_column_type(previous.get(), column) == SQLITE_NULL
-                 ? Json() : Json(string_column(previous.get(), column));
+                 ? nlohmann::ordered_json() : nlohmann::ordered_json(string_column(previous.get(), column));
         };
         if (index >= links.size()) throw std::runtime_error("Legacy catalog changed during startup. Try again.");
         const auto& link = links.at(index++);
@@ -270,7 +269,7 @@ inline std::string journal_mode(sqlite3* db) {
     return string_column(row.get(), 0);
 }
 
-inline void initialize_catalog(sqlite3* db, const Json& request) {
+inline void initialize_catalog(sqlite3* db, const nlohmann::ordered_json& request) {
     const bool wal = request.at("wal").get<bool>();
     auto mode = journal_mode(db);
     if (!wal && mode == "wal")
@@ -309,10 +308,10 @@ inline void initialize_catalog(sqlite3* db, const Json& request) {
     }
 }
 
-inline Json ingest(sqlite3* db, const std::string& operation, const Json& request) {
+inline nlohmann::ordered_json ingest(sqlite3* db, const std::string& operation, const nlohmann::ordered_json& request) {
     // All normal mutations take the writer only after the worker has prepared its request.
     Transaction transaction(db);
-    Json result;
+    nlohmann::ordered_json result;
     if (operation == "page") save_page(db, request);
     else if (operation == "observe") save_listing(db, combine_listing(db, request.at("row")), request.at("now"));
     else if (operation == "listing") save_listing(db, request.at("row"), request.at("now"));

@@ -11,7 +11,7 @@
 int main() {
     using doujin::FetchGate;
     using doujin::ReadClass;
-    constexpr std::uint64_t kib = 1024;
+    constexpr std::uint64_t kib = 1024, mib = 1024 * kib;
 
     using Clock = std::chrono::steady_clock;
     Clock::time_point now{};
@@ -59,8 +59,8 @@ int main() {
     assert(read_class(ReaderRole::playback, 0) == ReadClass::interactive);
     assert(read_class(ReaderRole::playback, 127 * kib) == ReadClass::interactive);
     assert(read_class(ReaderRole::playback, 128 * kib) == ReadClass::streaming);
-    assert(read_class(ReaderRole::background, 50 * 1024 * kib) == ReadClass::background);
-    assert(read_class(ReaderRole::metadata, 50 * 1024 * kib) == ReadClass::metadata);
+    assert(read_class(ReaderRole::background, 50 * mib) == ReadClass::background);
+    assert(read_class(ReaderRole::metadata, 50 * mib) == ReadClass::metadata);
 
     // Request windows per class: one start_window read at a playback start/seek (owner console
     // on 447: a track start paid two 64 KiB round trips at the start position), exact for
@@ -75,14 +75,14 @@ int main() {
     // background windows align down to the cache block when that stays within the window.
     using doujin::fetch_start;
     constexpr std::uint64_t block = 256 * kib;
-    assert(fetch_start(143 * 1024 * kib + 77, doujin::start_window, ReadClass::interactive, block) ==
-           143 * 1024 * kib + 77);
+    assert(fetch_start(143 * mib + 77, doujin::start_window, ReadClass::interactive, block) ==
+           143 * mib + 77);
     assert(fetch_start(10 * block + 5, 2048 * kib, ReadClass::streaming, block) == 10 * block);
     assert(fetch_start(10 * block + 5, 256 * kib, ReadClass::background, block) == 10 * block);
     assert(fetch_start(10 * block + 5, 0, ReadClass::streaming, block) == 10 * block + 5);  // exact read
-    assert(class_read_ahead(ReadClass::metadata, 50 * 1024 * kib) == 0);
+    assert(class_read_ahead(ReadClass::metadata, 50 * mib) == 0);
     assert(class_read_ahead(ReadClass::streaming, 2048 * kib) == 2048 * kib);
-    assert(class_read_ahead(ReadClass::background, 50 * 1024 * kib) == doujin::background_window);
+    assert(class_read_ahead(ReadClass::background, 50 * mib) == doujin::background_window);
     assert(doujin::background_window == 256 * kib);
     assert(class_read_ahead(ReadClass::background, 64 * kib) == 0);
 
@@ -91,7 +91,6 @@ int main() {
     // cache, so playback fetched the same bytes again; after a skip it kept reading the old track.
     using doujin::PlaybackFollow;
     using Decision = PlaybackFollow::Decision;
-    constexpr std::uint64_t mib = 1024 * kib;
     // Lead: half the 16 MiB session cache. Owner console on 0.2.0-dev.464: Minibar aborted its
     // scans ("Scanning too slow, aborting...") when paced to the playhead with a 2 MiB lead.
     constexpr std::uint64_t L = PlaybackFollow::lead;
@@ -202,7 +201,7 @@ int main() {
     // Bulk: windowed from the first read, after playback and metadata, clear of a start's quiet window.
     {
         using doujin::ReaderRole;
-        constexpr std::uint64_t far = 64 * 1024 * 1024;
+        constexpr std::uint64_t far = 64 * mib;
         assert(doujin::read_class(ReaderRole::bulk, 0) == ReadClass::bulk);
         assert(doujin::read_class(ReaderRole::bulk, far) == ReadClass::bulk);
         assert(doujin::class_read_ahead(ReadClass::bulk, 0) == doujin::start_window);

@@ -1,5 +1,6 @@
 #pragma once
 #include "http_user_agent.hpp"
+#include "http3_policy.hpp"
 #include "live_provider_trace.hpp"
 
 #include "mediafire_page.hpp"
@@ -56,6 +57,7 @@ inline ContentRange check_mediafire_range(std::string_view range, std::string_vi
 #include <chrono>
 #include <cstdio>
 #include <mutex>
+#include "units.hpp"
 
 namespace doujin {
 // Optional request evidence for native dispatch. A scope belongs to the worker
@@ -71,7 +73,6 @@ struct CatalogHttpTraceScope {
 };
 
 class MediaFireHttp {
-    using Json = nlohmann::json;
 
     struct Handle {
         HINTERNET value;
@@ -164,6 +165,10 @@ class MediaFireHttp {
             referer.empty() ? WINHTTP_NO_REFERER : referer.c_str(), WINHTTP_DEFAULT_ACCEPT_TYPES,
             flags));
         if (!request.value) fail("request");
+        if (const auto limit = limits().limit(utf8(host)); limit && *limit < session_highest_) {
+            DWORD lowered = *limit >= http3::Version::http2 ? WINHTTP_PROTOCOL_FLAG_HTTP2 : 0;
+            WinHttpSetOption(request.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &lowered, sizeof lowered);
+        }
         DWORD disabled = WINHTTP_DISABLE_REDIRECTS;
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof disabled))
             fail("redirect configuration");
@@ -243,6 +248,7 @@ class MediaFireHttp {
     }
 
     Handle session_;
+    http3::Version session_highest_ = http3::Version::http2;
 
 public:
     explicit MediaFireHttp(const wchar_t* agent = http_user_agent, int timeout = 7000) {
@@ -253,17 +259,33 @@ public:
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session_.value) fail("session");
         if (!WinHttpSetTimeouts(session_.value, 6000, timeout, timeout, timeout)) fail("timeout configuration");
-        DWORD http2 = WINHTTP_PROTOCOL_FLAG_HTTP2;
-        WinHttpSetOption(session_.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http2, sizeof http2);
+        // The plugin's limits (http_settings.hpp); this client stops at HTTP/2 until the two WinHTTP clients are one.
+        session_highest_ = std::min(limits().global(), http3::Version::http2);
+        DWORD flags = session_highest_ == http3::Version::http2 ? WINHTTP_PROTOCOL_FLAG_HTTP2 : 0;
+        WinHttpSetOption(session_.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &flags, sizeof flags);
     }
 
-    Json resolve(const Json& args) {
+    static const http3::Registry& limits() {
+        static const bool loaded = [] {
+            std::wstring text(8192, L'\0');
+            const auto length = GetEnvironmentVariableW(L"DOUJINSTYLE_HTTP_LIMITS", text.data(), static_cast<DWORD>(text.size()));
+            if (length && length < text.size()) {
+                text.resize(length);
+                http3::registry().load_worker_limits(utf8(text));
+            }
+            return true;
+        }();
+        (void)loaded;
+        return http3::registry();
+    }
+
+    nlohmann::json resolve(const nlohmann::json& args) {
         return get(args.at("url").get<std::string>(), args.value("referrer", ""), "",
             L"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.1\r\nAccept-Encoding: identity\r\n",
             [](std::string_view url) { return mediafire_index_url(url, true); },
-            [](HINTERNET request, DWORD status, const std::string& effective) -> Json {
+            [](HINTERNET request, DWORD status, const std::string& effective) -> nlohmann::json {
                 if (status != 200) return {{"status", status}};
-                const auto page = read(request, 1024 * 1024);
+                const auto page = read(request, units::mebi{1});
                 const auto link = extract_mediafire_download(page, response_policy(request));
                 const auto base = link.base.empty() ? effective : combine(effective, link.base);
                 const auto target = combine(base, link.href);
@@ -283,7 +305,7 @@ public:
                       std::optional<std::uint64_t> offset, std::uint64_t length, const std::string& validator) {
         const auto start = offset.value_or(0);
         const bool suffix = !offset;
-        if (!length || length > 2 * 1024 * 1024 || start > UINT64_MAX - length)
+        if (!length || length > units::mebi{2} || start > UINT64_MAX - length)
             throw std::runtime_error("Invalid MediaFire range request");
         auto headers = L"Accept-Encoding: identity\r\nRange: bytes=" + (suffix ? L"-" + std::to_wstring(length)
             : std::to_wstring(start) + L"-" + std::to_wstring(start + length - 1)) + L"\r\n";
@@ -412,7 +434,7 @@ public:
             });
     }
 
-    Json range(const Json& args) {
+    nlohmann::json range(const nlohmann::json& args) {
         const auto& start = args.at("start");
         const auto result = range_bytes(args.at("url").get<std::string>(), args.value("referrer", ""),
             args.value("policy", ""), start.is_null() ? std::nullopt : std::optional(start.get<std::uint64_t>()),
@@ -443,8 +465,8 @@ public:
     }
 
     // Read after the body; keys WinHTTP cannot report are left out.
-    static discovery::Json transfer_provenance(HINTERNET request, DWORD status) {
-        discovery::Json measured{{"status", status}};
+    static nlohmann::ordered_json transfer_provenance(HINTERNET request, DWORD status) {
+        nlohmann::ordered_json measured{{"status", status}};
 #ifdef WINHTTP_OPTION_HTTP_PROTOCOL_USED
         DWORD protocol = 0, protocol_size = sizeof protocol;
         if (WinHttpQueryOption(request, WINHTTP_OPTION_HTTP_PROTOCOL_USED, &protocol, &protocol_size)) {

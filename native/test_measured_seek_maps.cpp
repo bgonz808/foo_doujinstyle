@@ -39,15 +39,15 @@ Metadata image() {
     return m;
 }
 
-const SeekPoint start1{0, 0, 4096}, start2{107 * 4096, 625000, 4096}, start3{215 * 4096, 2125000, 4096};
+const SeekPoint start1{0, 0, 4096}, start2{std::uint64_t{107} * 4096, 625000, 4096}, start3{std::uint64_t{215} * 4096, 2125000, 4096};
 
 std::vector<std::uint8_t> map_of(std::vector<SeekPoint> points, Metadata m = image()) {
     return doujin::flac::encode_seek_map(m, points);
 }
 
-const doujin::Json release = doujin::Json::parse(R"({"id":5,"url":"https://doujinstyle.com/?p=page&type=1&id=5",
+const nlohmann::ordered_json release = nlohmann::ordered_json::parse(R"({"id":5,"url":"https://doujinstyle.com/?p=page&type=1&id=5",
     "title":"Album","album":"Album"})");
-const doujin::Json archive = doujin::Json::parse(R"({"format":"zip",
+const nlohmann::ordered_json archive = nlohmann::ordered_json::parse(R"({"format":"zip",
     "inventory":[{"path":"a/disc.cue","suffix":".cue","kind":"metadata"},
                  {"path":"a/Disc.flac","suffix":".flac","kind":"audio_candidate","zip_method":0,
                   "uncompressed_bytes":3133234,"compressed_bytes":3133234,"crc32":"1234abcd","zip_header_offset":0}],
@@ -57,7 +57,7 @@ const doujin::Json archive = doujin::Json::parse(R"({"format":"zip",
         {"number":1,"start":0,"end":750},{"number":2,"start":750,"end":1500},{"number":3,"start":1500}]}]}}})");
 constexpr std::string_view share = "https://www.mediafire.com/file/abc/Album (Disc).zip/file";
 
-const doujin::Json no_tracklists = doujin::Json::array();
+const nlohmann::ordered_json no_tracklists = nlohmann::ordered_json::array();
 
 std::string field(const std::string& text, const std::string& key) {
     const auto at = text.find("\n" + key + "=");
