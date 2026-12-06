@@ -54,12 +54,12 @@ private:
 };
 
 // Work a start's thread did that stage times alone do not show: decompressor (re)starts, from a restore point or
-// the member's start; bytes inflated and the nanoseconds it took; bytes handed to the decoder.
+// the member's start; bytes inflated and the nanoseconds it took; bytes handed to the decoder, in how many reads.
 struct Work {
-    std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0;
+    std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0;
     Work operator-(const Work& earlier) const {
         return {restarts - earlier.restarts, inflated - earlier.inflated, inflate_ns - earlier.inflate_ns,
-                delivered - earlier.delivered};
+                delivered - earlier.delivered, reads - earlier.reads};
     }
 };
 
@@ -88,13 +88,25 @@ inline void note_inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
     }
 }
 inline void note_delivered(std::uint64_t bytes) {
-    if (auto* work = current_work) work->delivered += bytes;
+    if (auto* work = current_work) {
+        work->delivered += bytes;
+        ++work->reads;
+    }
 }
 
-// " · read 96 KiB · inflated 2.1 MiB in 9.80 ms · 2 restarts"; empty when nothing was counted.
+// 1204 -> "1,204".
+inline std::string grouped(std::uint64_t value) {
+    auto text = std::to_string(value);
+    for (auto at = text.size(); at > 3; at -= 3) text.insert(at - 3, 1, ',');
+    return text;
+}
+
+// " · read 96 KiB in 12 reads · inflated 2.1 MiB in 9.80 ms · 2 restarts"; empty when nothing was counted.
 inline std::string work_text(const Work& work) {
     std::string text;
-    if (work.delivered) text += " \xc2\xb7 read " + iec_label(static_cast<double>(work.delivered));
+    if (work.delivered || work.reads)
+        text += " \xc2\xb7 read " + iec_label(static_cast<double>(work.delivered)) + " in " + grouped(work.reads) +
+                (work.reads == 1 ? " read" : " reads");
     if (work.inflated)
         text += " \xc2\xb7 inflated " + iec_label(static_cast<double>(work.inflated)) + " in " +
                 trace_duration(static_cast<double>(work.inflate_ns) / 1e9);
