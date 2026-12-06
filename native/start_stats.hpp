@@ -36,7 +36,7 @@ enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
 enum class Kind : std::uint8_t {
     file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window, unused,
-    refetched, saved
+    refetched, saved, outcome
 };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
@@ -78,6 +78,10 @@ inline constexpr std::array<const char*, priors> refetched_category_names{"Recen
 // Saved bytes: one sample per reader as it closes; bytes = all it read, requests = its reads.
 inline constexpr std::array<const char*, priors> saved_category_names{"From cache or a stream", "Joined a read in flight",
                                                                       "", "", "", "", "", ""};
+// Request outcomes: how each HTTP request ended (status codes in the legend tooltips).
+inline constexpr std::array<const char*, priors> outcome_category_names{"Succeeded", "Rate limited", "File gone",
+                                                                        "Access denied", "Server error",
+                                                                        "Connection failed", "Cancelled (seek/stop)", ""};
 inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
                                                                        "Maximum", "Reader's own",
                                                                        "Start or seek reach", "", ""};
@@ -96,6 +100,7 @@ inline std::size_t category_count(Kind kind) {
     switch (kind) {
     case Kind::stage: return 8;
     case Kind::window: return 6;
+    case Kind::outcome: return 7;
     case Kind::request: return 5;
     case Kind::throughput: return 3;
     case Kind::first_byte: case Kind::refetched: case Kind::saved: return 2;
@@ -115,15 +120,25 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::unused) return unused_category_names;
     if (kind == Kind::refetched) return refetched_category_names;
     if (kind == Kind::saved) return saved_category_names;
+    if (kind == Kind::outcome) return outcome_category_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 15> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+inline constexpr std::array<const char*, 16> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
                                                         "Stage", "Headroom", "Cursor", "Paint", "First byte",
                                                         "Throughput", "Window", "Unused stream bytes",
-                                                        "Refetched bytes", "Saved bytes"};
+                                                        "Refetched bytes", "Saved bytes", "Request outcomes"};
+
+// The outcome category of an HTTP status (Succeeded for 2xx); a 503 with Retry-After is a rate limit.
+inline int outcome_of_status(unsigned status, bool retry_after) {
+    if (status >= 200 && status < 300) return 0;
+    if (status == 429 || (status == 503 && retry_after)) return 1;
+    if (status == 404 || status == 410) return 2;
+    if (status == 401 || status == 403) return 3;
+    return 4;
+}
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
