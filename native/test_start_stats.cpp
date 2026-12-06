@@ -234,5 +234,44 @@ int main() {
     assert(std::string_view(category_names(Kind::window)[0]) == "Link-limited");
     assert(std::string_view(category_names(Kind::window)[1]) == "Demand-limited");
     assert(measures_bytes(Kind::window) && !measures_bytes(Kind::throughput));
+
+    // Bytes a stream received that no reader read, by why the stream stopped.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::unused)]) == "Unused stream bytes");
+    assert(category_count(Kind::unused) == 4 && std::string_view(category_names(Kind::unused)[0]) == "Reader closed");
+    assert(measures_bytes(Kind::unused));
+
+    {
+        // The whole log as tab-separated rows with raw values, for reading outside foobar2000.
+        StartLog log;
+        Start request{};
+        request.us = 1500;
+        request.prior = static_cast<Prior>(1);
+        request.host = Host::mediafire;
+        request.storage = Storage::rar;
+        request.format = Format::flac;
+        request.kind = Kind::request;
+        request.outcome = Outcome::cancelled;
+        request.track = log.track("file://a.djt");
+        request.requests = 1;
+        request.bytes = 4096;
+        log.record(request);
+        Start rate = request;
+        rate.kind = Kind::throughput;
+        rate.us = 5000000;
+        rate.prior = static_cast<Prior>(2);
+        rate.outcome = Outcome::completed;
+        rate.track = no_track;
+        log.record(rate);
+        Start file{};
+        file.us = 2000;
+        file.kind = Kind::file_start;
+        file.stages = {1, 2, 3, 0, 0, 0, 0, 0};
+        log.record(file);
+        assert(export_rows(log, "reads") ==
+               std::string(export_header) +
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\n");
+    }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 }
