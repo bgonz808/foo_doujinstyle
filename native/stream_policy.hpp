@@ -46,6 +46,16 @@ inline std::optional<std::uint64_t> slowest(const std::vector<std::uint64_t>& po
     return *std::min_element(positions.begin(), positions.end());
 }
 
+inline std::optional<std::uint64_t> fastest(const std::vector<std::uint64_t>& positions) {
+    if (positions.empty()) return std::nullopt;
+    return *std::max_element(positions.begin(), positions.end());
+}
+
+// Kept bytes from `front` to `received` exceed the lead plus what is kept behind.
+inline bool over_budget(const Settings& settings, std::uint64_t front, std::uint64_t received) {
+    return received > front && received - front > settings.max_lead + settings.keep_behind;
+}
+
 inline bool grace_over(const Settings& settings, double orphaned_seconds) {
     return orphaned_seconds > settings.grace_seconds;
 }
@@ -67,13 +77,4 @@ inline std::pair<std::uint64_t, std::uint64_t> wait_zone(std::uint64_t received,
     return {received, (end - received < window ? end : received + window) - 1};
 }
 
-enum class Stop { none, jumped, idle };
-
-// `at` is where the reader reads next; the stream covers [start, received) so far.
-inline Stop stop_reason(const Settings& settings, std::uint64_t at, std::uint64_t start, std::uint64_t received,
-                        double idle_seconds) {
-    if (at < start || at > received + settings.max_lead) return Stop::jumped;
-    if (idle_seconds > settings.idle_seconds) return Stop::idle;
-    return Stop::none;
-}
 }  // namespace doujin::stream
