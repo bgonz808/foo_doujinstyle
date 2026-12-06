@@ -21,6 +21,8 @@ struct Settings {
     std::uint64_t keep_behind = 1024 * 1024;      // kept for small backward reads
     bool bulk_at_once = true;                     // conversions read in order from the start
     double grace_seconds = 3;                     // a stream whose readers left waits for the next one
+    double start_lead_seconds = 10;               // lead right after a start or seek
+    double steady_lead_seconds = 30;              // lead once listening
 };
 
 // `known_demand`: bytes the reader is known to need in order from here (0 when unknown).
@@ -63,6 +65,16 @@ inline std::optional<std::uint64_t> fastest(const std::vector<std::uint64_t>& po
 // Kept bytes from `front` to `received` exceed the lead plus what is kept behind.
 inline bool over_budget(const Settings& settings, std::uint64_t front, std::uint64_t received) {
     return received > front && received - front > settings.max_lead + settings.keep_behind;
+}
+
+// The read-ahead a stream holds: seconds of its reader's own consumption, growing a second per second
+// of listening from start_lead_seconds to steady_lead_seconds; between `floor` and max_lead.
+inline std::uint64_t lead_bytes(const Settings& settings, double rate, double listened_seconds, std::uint64_t floor) {
+    const auto cap = std::max(floor, settings.max_lead);
+    if (rate <= 0) return floor;
+    const auto seconds = std::min(settings.steady_lead_seconds,
+                                  settings.start_lead_seconds + std::max(0.0, listened_seconds));
+    return std::clamp(static_cast<std::uint64_t>(rate * seconds), floor, cap);
 }
 
 inline bool grace_over(const Settings& settings, double orphaned_seconds) {

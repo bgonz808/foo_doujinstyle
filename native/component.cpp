@@ -180,6 +180,10 @@ advconfig_integer_factory_cached refetch_recent_seconds("Refetched bytes count a
 advconfig_integer_factory_cached reach_percent("Start and seek reads reach ahead by this share of a round trip (%; 0 = exact)",
     "doujinstyle.reach_percent", {0x2bfd23c1, 0xc9fa, 0x4476, {0xae,0xb5,0x3a,0x0c,0x18,0x09,0x34,0xe7}},
     http_diagnostics_id, 21, 100, 0, 400);
+advconfig_integer_factory_cached stream_start_lead_s("Stream lead after a start or seek (s)", "doujinstyle.stream_start_lead_s",
+    {0xd16b11ca, 0x69e4, 0x4a7e, {0x9a,0x81,0xb3,0x10,0xe5,0x0d,0x7d,0x65}}, http_diagnostics_id, 22, 10, 1, 600);
+advconfig_integer_factory_cached stream_steady_lead_s("Stream lead once listening (s)", "doujinstyle.stream_steady_lead_s",
+    {0x447de649, 0xc024, 0x463f, {0xa8,0x01,0xe8,0x79,0x79,0x32,0x09,0xa2}}, http_diagnostics_id, 23, 30, 1, 3600);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -1136,6 +1140,9 @@ private:
         const void* token;
         std::uint64_t at;
         std::chrono::steady_clock::time_point touched;
+        std::chrono::steady_clock::time_point joined;  // since then it has read in order: its listening
+        std::uint64_t joined_at = 0;
+        std::uint64_t largest_read = 0;
     };
     // Why a stream's last reader left, in unused_category_names order.
     enum class Left : int { closed, moved_away, idle };
@@ -1147,6 +1154,7 @@ private:
         std::uint64_t end = 0;         // shrinks when another stream starts inside it
         std::uint64_t served_end = 0;  // past the furthest byte a reader copied
         std::uint32_t served_readers = 0;
+        std::uint64_t lead = 0;  // earned by its fastest reader; 0 until known
         std::deque<Span> chunks;  // [chunks.front().first, received)
         std::pair<std::uint64_t, std::uint64_t> zone{1, 0};
         bool downloading = true, finished = false;
@@ -1187,8 +1195,26 @@ private:
         return found;
     }
 
+    static std::uint64_t earned_lead(const Stream& stream, const doujin::stream::Settings& settings) {
+        const auto now = std::chrono::steady_clock::now();
+        const StreamReader* fastest = nullptr;
+        std::uint64_t largest = 0;
+        for (const auto& reader : stream.readers) {
+            largest = std::max(largest, reader.largest_read);
+            if (!fastest || reader.at > fastest->at) fastest = &reader;
+        }
+        const auto floor = std::max<std::uint64_t>(2 * largest, 256 * 1024);
+        if (!fastest) return floor;
+        const auto listened = std::chrono::duration<double>(now - fastest->joined).count();
+        const auto rate = listened >= 0.5 && fastest->at > fastest->joined_at
+                              ? static_cast<double>(fastest->at - fastest->joined_at) / listened
+                              : 0.0;
+        return doujin::stream::lead_bytes(settings, rate, listened, floor);
+    }
+
     // Under cache_mutex_. Bytes a stream lets go go to the block cache: read ones to leave first.
-    void release(Stream& stream, const doujin::stream::Settings& settings) {
+    void release(Stream& stream, doujin::stream::Settings settings) {
+        if (stream.lead) settings.max_lead = stream.lead;
         const auto slowest = doujin::stream::slowest(positions(stream));
         while (!stream.chunks.empty()) {
             auto& chunk = stream.chunks.front();
@@ -1237,7 +1263,7 @@ public:
     // make each window pay connect, TLS and slow start). Every read reports here.
     // `demand`: bytes the reader is known to need in order from `at` (0 when unknown).
     void stream_reader(const void* token, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
-                       std::uint64_t end, std::uint64_t demand = 0) {
+                       std::uint64_t end, std::uint64_t demand = 0, std::uint64_t reading = 0) {
         const auto settings = stream_settings();
         const auto window = stream_window();
         const auto now = std::chrono::steady_clock::now();
@@ -1264,7 +1290,7 @@ public:
             if (!mine)
                 for (auto& stream : streams_)
                     if (!stream.abort.is_aborting() && holds(stream)) {
-                        stream.readers.push_back({token, at, now});
+                        stream.readers.push_back({token, at, now, now, at, reading});
                         ++stream.served_readers;
                         mine = &stream;
                         break;
@@ -1274,6 +1300,7 @@ public:
                     if (reader.token == token) {
                         reader.at = at;
                         reader.touched = now;
+                        reader.largest_read = std::max(reader.largest_read, reading);
                     }
                 release(*mine, settings);
             } else {
@@ -1282,7 +1309,7 @@ public:
                     if (stream.downloading)
                         if (const auto cut = doujin::stream::cut_before(stream.received, stream.end, at))
                             stream.end = *cut;
-                start_stream(token, at, sequential, klass, end, demand, settings, window);
+                start_stream(token, at, sequential, klass, end, demand, reading, settings, window);
             }
         }
         for (auto& stream : done) stream.thread.join();
@@ -1303,7 +1330,9 @@ public:
         settings.max_streams = static_cast<std::size_t>(stream_max.get());
         settings.bulk_at_once = stream_bulk_at_once.get();
         settings.grace_seconds = static_cast<double>(stream_grace_ms.get()) / 1000.0;
-        settings.max_lead = std::max(settings.max_lead, 2 * stream_window());  // a read never waits on its own stream's pause
+        settings.start_lead_seconds = static_cast<double>(stream_start_lead_s.get());
+        settings.steady_lead_seconds =
+            std::max(settings.start_lead_seconds, static_cast<double>(stream_steady_lead_s.get()));
         return settings;
     }
 
@@ -1453,8 +1482,8 @@ private:
 
     // Under cache_mutex_.
     void start_stream(const void* token, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
-                      std::uint64_t end, std::uint64_t demand, const doujin::stream::Settings& settings,
-                      std::uint64_t window) {
+                      std::uint64_t end, std::uint64_t demand, std::uint64_t reading,
+                      const doujin::stream::Settings& settings, std::uint64_t window) {
         if (!size_ || stream_failures_ >= 3 ||
             !doujin::stream::should_start(settings, klass, sequential, demand))
             return;
@@ -1471,7 +1500,8 @@ private:
         for (auto& stream : streams_)
             if (stream.downloading && stream.received <= from && from < stream.end) stream.end = from;
         auto& stream = streams_.emplace_back();
-        stream.readers.push_back({token, at, std::chrono::steady_clock::now()});
+        stream.readers.push_back({token, at, std::chrono::steady_clock::now(), std::chrono::steady_clock::now(), at,
+                                  reading});
         stream.served_readers = 1;
         stream.origin = at;
         stream.start = stream.received = stream.served_end = from;
@@ -1569,7 +1599,10 @@ private:
                                 stop = true;
                             } else {
                                 const auto fastest = doujin::stream::fastest(positions(stream));
-                                pause = !fastest || doujin::stream::should_pause(settings, received, *fastest);
+                                stream.lead = earned_lead(stream, settings);
+                                auto paced = settings;
+                                paced.max_lead = stream.lead;
+                                pause = !fastest || doujin::stream::should_pause(paced, received, *fastest);
                             }
                             set_zone(stream, pause ? std::pair<std::uint64_t, std::uint64_t>{1, 0}
                                                    : doujin::stream::wait_zone(received, end, window));
@@ -2382,7 +2415,7 @@ public:
                 const auto distance = !last_end_ ? 0 : at > *last_end_ ? at - *last_end_ : *last_end_ - at;
                 const auto window = static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential));
                 if (role_ == doujin::ReaderRole::playback || role_ == doujin::ReaderRole::bulk)
-                    resource_->stream_reader(this, at, sequential, klass, start_ + length_);
+                    resource_->stream_reader(this, at, sequential, klass, start_ + length_, 0, count);
                 const auto before = g_read_tally;
                 const auto got = resource_->read_at(at, output + written, count, abort, window,
                                                     start_ + length_, stream_block_size, klass);
@@ -2612,7 +2645,7 @@ private:
                                                                              static_cast<double>(entry_.size))
                                                 : need;
                 resource_->stream_reader(&lane, entry_.offset + lane.fetched, lane.fetched - lane.opened, klass,
-                                         entry_.offset + entry_.packed_size, demand);
+                                         entry_.offset + entry_.packed_size, demand, input_window);
             }
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {
