@@ -289,6 +289,7 @@ struct StageTrace {
     std::vector<std::chrono::steady_clock::duration> nested;   // children's time, per open stage
     std::chrono::steady_clock::time_point began{};             // when playback asked for the start
     doujin::timeline::Trace events;                             // its timeline (start_timeline.hpp)
+    doujin::timeline::Work work;                                // inflating and reading done on its thread
 };
 thread_local StageTrace* g_stage_trace = nullptr;
 
@@ -338,11 +339,19 @@ auto playback_stage(const char* stage, Fn&& fn) {
         const char* name;
         std::optional<std::size_t> index;
         std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        doujin::timeline::Work before = trace ? trace->work : doujin::timeline::Work{};
         explicit Timing(const char* stage) : trace(g_stage_trace), name(stage), index(stage_index(stage)) {
             if (trace && index) trace->nested.push_back({});
         }
         ~Timing() {
-            if (trace) timeline_event(began, std::chrono::steady_clock::now() - began, name);
+            // The stage's line names the inflating and reading done inside it.
+            if (trace) {
+                try {
+                    timeline_event(began, std::chrono::steady_clock::now() - began,
+                                   name + doujin::timeline::work_text(trace->work - before));
+                } catch (...) {
+                }
+            }
             if (!trace || !index || trace->nested.empty()) return;
             const auto whole = std::chrono::steady_clock::now() - began;
             const auto children = trace->nested.back();
@@ -363,12 +372,13 @@ auto playback_stage(const char* stage, Fn&& fn) {
 // The trace a pending start fills on this thread, for the scope of one call into the decoder.
 class StageScope {
 public:
-    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)) {}
+    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)), work_(trace ? &trace->work : nullptr) {}
     ~StageScope() { g_stage_trace = previous_; }
     StageScope(const StageScope&) = delete;
     StageScope& operator=(const StageScope&) = delete;
 private:
     StageTrace* previous_;
+    doujin::timeline::WorkScope work_;
 };
 
 using doujin::lower_ascii;
@@ -2905,6 +2915,7 @@ public:
             klass = doujin::follower_class(decision);
         }
         const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
+        doujin::timeline::note_delivered(done);
         if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
         sequential_ = done != 0;
