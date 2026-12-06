@@ -101,6 +101,10 @@ int main() {
         assert(doujin::stream::lead_bytes(settings, 50.0 * mib, 1000, floor) == settings.max_lead);  // a conversion
         assert(doujin::stream::lead_bytes(settings, 0, 0, floor) == floor);  // rate not known yet
         assert(doujin::stream::lead_bytes(settings, playback, 0, 4 * mib) == 4 * mib);
+        // A conversion reads everything and never skips: it gets the full lead at once (an earned lead
+        // starves it, since its measured rate is only what the stream lets through).
+        assert(doujin::stream::lead_bytes(settings, 0, 0, floor, true) == settings.max_lead);
+        assert(doujin::stream::lead_bytes(settings, playback, 0, floor, true) == settings.max_lead);
     }
 
     // A stream whose readers all left waits grace_seconds for a reader to take it over.
