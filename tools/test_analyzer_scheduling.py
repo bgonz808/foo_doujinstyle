@@ -1,5 +1,6 @@
 """Bounded independent analysis retains strict coverage and failure semantics."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,33 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "native"))
 from analyze_native import NATIVE, run_analysis, run_analysis_group, write_database
+
+
+class AnalyzerScopeTests(unittest.TestCase):
+    def test_header_filter_reaches_subfolders_but_not_third_party(self):
+        config = (NATIVE.parent / ".clang-tidy").read_text(encoding="utf-8")
+        include = re.search(r"^HeaderFilterRegex: '(.*)'$", config, re.M)
+        exclude = re.search(r"^ExcludeHeaderFilterRegex: '(.*)'$", config, re.M)
+        self.assertIsNotNone(include)
+        self.assertIsNotNone(exclude)
+        def analyzed(path):
+            return bool(re.search(include.group(1), str(path))) and not re.search(exclude.group(1), str(path))
+        self.assertTrue(analyzed(NATIVE / "span_cache.hpp"))
+        self.assertTrue(analyzed(NATIVE / "transport" / "http" / "host_gate.hpp"))
+        self.assertFalse(analyzed(NATIVE / "third_party" / "json.hpp"))
+        self.assertFalse(analyzed(NATIVE / "zlib" / "zlib.h"))
+
+    def test_units_in_subfolders_are_first_party_and_vendored_code_is_not(self):
+        from analyze_native import first_party
+        self.assertTrue(first_party(NATIVE / "component.cpp"))
+        self.assertTrue(first_party(NATIVE / "transport" / "ranges" / "streams.cpp"))
+        self.assertFalse(first_party(NATIVE / "third_party" / "utf8proc" / "utf8proc.c"))
+        self.assertFalse(first_party(NATIVE / "zlib" / "zlib.h"))
+        self.assertFalse(first_party(NATIVE.parent / "e2e" / "host" / "probe.cpp"))
+
+    def test_every_first_party_header_is_inside_the_filter(self):
+        from analyze_native import check_header_filter
+        self.assertGreater(check_header_filter(), 100)
 
 
 class AnalyzerSchedulingTests(unittest.TestCase):
