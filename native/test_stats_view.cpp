@@ -105,7 +105,7 @@ int main() {
     const auto stage_plot = charts::lay_out(staged, charts::full_view(), 0, 600, 0, 100, measure, 4);
     const auto full_x = [&](double us) { return static_cast<int>(std::lround(charts::x_at(us, charts::full_view(), 0, 600))); };
     assert(stage_plot.boxes[0] && stage_plot.boxes[6] && stage_plot.boxes[stats::priors]);
-    assert(std::abs(*stage_plot.median_x - full_x(3'000'000)) <= 2 && std::abs(stage_plot.boxes[stats::priors]->median - full_x(3'000'000)) <= 2);
+    assert(std::abs(*stage_plot.median_x - full_x(3'000'000)) <= 2 && std::abs(stage_plot.boxes[stats::priors]->median - full_x(3'000'000)) <= 2);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
 
     // A bytes axis: 1 KiB-4 GiB, powers of two in IEC units.
     const auto& bytes = charts::bytes_axis;
@@ -161,7 +161,7 @@ int main() {
     assert(censored.cancelled[static_cast<std::size_t>(Prior::known_start)] == 1 &&
            censored.cancelled[static_cast<std::size_t>(Prior::warm_session)] == 1 &&
            censored.failed[static_cast<std::size_t>(Prior::warm_session)] == 1);
-    assert(std::abs(*censored.median_x - x_of(1'100'000)) <= 10);
+    assert(std::abs(*censored.median_x - x_of(1'100'000)) <= 10);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
     assert(censored.km_median && *censored.km_median >= 1'000'000);
     const auto at_time = charts::lay_out(bin_samples(mixed), fitted, 0, 800, 0, 100, measure, 4, true);
     std::uint64_t hollow = 0;

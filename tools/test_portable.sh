@@ -220,7 +220,9 @@ export DOUJINSTYLE_TEST_INPUT_FIXTURE="$PWD/build-linux/input_fixture"
 wire_baseline=aaab4e435a5b3ac007f28b845dbe9ba9437e650e
 if git cat-file -e "$wire_baseline:native/site_offers.hpp" 2>/dev/null; then
   mkdir -p build-linux/wire-baseline
-  git show "$wire_baseline:native/site_offers.hpp" > build-linux/wire-baseline/site_offers.hpp
+  # r355 named its JSON type through doujin::discovery::Json, an alias in site_discovery.hpp that 717 removed.
+  { printf '%s\n' '#include "site_discovery.hpp"' 'namespace doujin::discovery { using Json = nlohmann::ordered_json; }'
+    git show "$wire_baseline:native/site_offers.hpp"; } > build-linux/wire-baseline/site_offers.hpp
   cp native/test_site_offers.cpp build-linux/wire-baseline/test_site_offers.cpp
   timed site_offers_baseline_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native build-linux/wire-baseline/test_site_offers.cpp build-linux/descriptor.o -o build-linux/wire-baseline/test_site_offers
   baseline_rc=0

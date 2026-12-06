@@ -147,7 +147,7 @@ int main() {
     assert(!decode_seek_map(saved, other));  // a different stream
     auto corrupt = saved;
     corrupt.back() ^= 0x40;
-    assert(!decode_seek_map(corrupt, *metadata) || *decode_seek_map(corrupt, *metadata) != merged);
+    assert(!decode_seek_map(corrupt, *metadata) || *decode_seek_map(corrupt, *metadata) != merged);  // NOLINT(bugprone-unchecked-optional-access): the same call is checked on the left
     assert(!decode_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1), *metadata));
     assert(!decode_seek_map({}, *metadata));
     // Read without the image head (the catalog has none): the map carries its own stream binding.
@@ -156,7 +156,7 @@ int main() {
            bound->meta.total_samples == metadata->total_samples && bound->meta.audio_offset == metadata->audio_offset &&
            bound->meta.padding && bound->meta.padding->header_offset == metadata->padding->header_offset &&
            bound->meta.padding->length == metadata->padding->length);
-    assert(!read_seek_map(corrupt) || read_seek_map(corrupt)->points != merged);
+    assert(!read_seek_map(corrupt) || read_seek_map(corrupt)->points != merged);  // NOLINT(bugprone-unchecked-optional-access): the same call is checked on the left
     assert(!read_seek_map(std::vector<std::uint8_t>(saved.begin(), saved.end() - 1)) && !read_seek_map({}));
 
     // Overlay patch over arbitrary read windows (only the intersecting bytes change).

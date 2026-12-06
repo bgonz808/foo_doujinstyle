@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
         return doujin::CatalogRangeReply{{at, at + count - 1, contents.size()},
             contents.substr(static_cast<std::size_t>(at), count), "\"revision1\"", {}, ""};
     };
-    doujin::CatalogZipRange reader(fetch, z, 2 * 1024 * 1024, 64);
+    doujin::CatalogZipRange reader(fetch, z, units::mebi{2}, 64);
     if (!reader.open(65557)) {
         std::cout << doujin::archive_inspection::head_probe(reader, argv[1], {true, true, 12, units::kibi{96}}).dump() << '\n';
     } else {

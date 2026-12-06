@@ -60,14 +60,14 @@ int main() {
     sites.observed("download9.mediafire.com", Version::http2, true, 300);
     const auto rows = sites.rows();
     assert(rows.size() == 2 && rows[0].site == "mediafire.com" && rows[1].site == "mega.nz");
-    assert(rows[1].session && rows[1].session->used == Version::http2 && !rows[1].session->offered_h3);
-    assert(rows[1].ever && rows[1].ever->used == Version::http3 && rows[1].ever->offered_h3 && rows[1].ever->last == 200);
-    assert(rows[0].session->offered_h3 && rows[0].ever->last == 300);
+    assert(rows[1].session && rows[1].session->used == Version::http2 && !rows[1].session->offered_h3);  // NOLINT(bugprone-unchecked-optional-access): checked in this expression
+    assert(rows[1].ever && rows[1].ever->used == Version::http3 && rows[1].ever->offered_h3 && rows[1].ever->last == 200);  // NOLINT(bugprone-unchecked-optional-access): checked in this expression
+    assert(rows[0].session->offered_h3 && rows[0].ever->last == 300);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
 
     // Saved and loaded again; the oldest sites past the cap are dropped.
     Registry reloaded;
     reloaded.load_history(sites.history_json());
-    assert(reloaded.rows().size() == 2 && !reloaded.rows()[0].session && reloaded.rows()[1].ever->used == Version::http3);
+    assert(reloaded.rows().size() == 2 && !reloaded.rows()[0].session && reloaded.rows()[1].ever->used == Version::http3);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
     Registry capped;
     capped.load_history(sites.history_json(1));
     assert(capped.rows().size() == 1 && capped.rows()[0].site == "mediafire.com");

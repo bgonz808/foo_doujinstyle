@@ -60,7 +60,7 @@ int main() {
         ++requests;
         return doujin::CatalogRangeReply{{first, first+amount-1, file.size}, std::move(raw), "", "", ""};
     };
-    doujin::CatalogZipRange reader(fetch, api, 2 * 1024 * 1024, 24);
+    doujin::CatalogZipRange reader(fetch, api, units::mebi{2}, 24);
     assert(reader.open(8192));
     assert(reader.rows.size() == 1 && reader.rows[0].name == "01-Album.flac");
     assert(requests <= 4);
@@ -72,7 +72,7 @@ int main() {
 
     // A single corrupted ciphertext byte must not be accepted as a valid complete member.
     ciphertext[wrapper.header.size() + 28] ^= 1;
-    doujin::CatalogZipRange corrupt(fetch, api, 2 * 1024 * 1024, 24);
+    doujin::CatalogZipRange corrupt(fetch, api, units::mebi{2}, 24);
     assert(corrupt.open(8192));
     corrupt.begin_probe(units::kibi{512}, 100);
     bool rejected = false;
