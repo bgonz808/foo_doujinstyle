@@ -28,6 +28,11 @@ ln -s "$resource/include" "$overlay/include"
 if [[ -d "$resource/share" ]]; then ln -s "$resource/share" "$overlay/share"; fi
 cp -R "$extract/usr/lib/llvm-23/lib/clang/23/lib/linux" "$overlay/lib/linux"
 echo "FUZZ-INPUT libclang-rt-23-dev sha256=$sha256 size=$size"
+# --runtime-only: the verified sanitizer runtime for sanitized unit tests; last line is the resource dir.
+if [[ "${1:-}" == --runtime-only ]]; then
+  echo "$overlay"
+  exit 0
+fi
 
 out=build-linux/fuzz
 rm -rf "$out" && mkdir -p "$out/unrar"
