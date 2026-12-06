@@ -4,8 +4,11 @@
 // (hosts that close every connection make each window pay connect, TLS and slow start).
 #include "fetch_gate.hpp"
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <utility>
+#include <vector>
 
 namespace doujin::stream {
 
@@ -16,11 +19,35 @@ struct Settings {
     double idle_seconds = 60;                     // a reader quiet this long ends its stream
     std::size_t max_streams = 3;                  // per archive
     std::uint64_t keep_behind = 1024 * 1024;      // kept for small backward reads
+    bool bulk_at_once = true;                     // conversions read in order from the start
+    double grace_seconds = 3;                     // a stream whose readers left waits for the next one
 };
 
 inline bool should_start(const Settings& settings, ReadClass klass, std::uint64_t sequential_bytes) {
-    return settings.enabled && (klass == ReadClass::streaming || klass == ReadClass::bulk) &&
-           sequential_bytes >= settings.start_after;
+    if (!settings.enabled) return false;
+    if (klass == ReadClass::bulk && settings.bulk_at_once) return true;
+    return (klass == ReadClass::streaming || klass == ReadClass::bulk) && sequential_bytes >= settings.start_after;
+}
+
+// The first other stream's origin inside (start, end), or end.
+inline std::uint64_t end_before(std::uint64_t start, std::uint64_t end, const std::vector<std::uint64_t>& origins) {
+    for (const auto origin : origins)
+        if (start < origin && origin < end) end = origin;
+    return end;
+}
+
+// A stream keeps [front, received) and will reach a window past it soon.
+inline bool joins(std::uint64_t at, std::uint64_t front, std::uint64_t received, std::uint64_t window) {
+    return front <= at && at < received + window;
+}
+
+inline std::optional<std::uint64_t> slowest(const std::vector<std::uint64_t>& positions) {
+    if (positions.empty()) return std::nullopt;
+    return *std::min_element(positions.begin(), positions.end());
+}
+
+inline bool grace_over(const Settings& settings, double orphaned_seconds) {
+    return orphaned_seconds > settings.grace_seconds;
 }
 
 inline bool should_pause(const Settings& settings, std::uint64_t received_end, std::uint64_t consumed_end) {
