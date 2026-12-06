@@ -752,7 +752,7 @@ private:
                               wide(doujin::trace_duration(static_cast<double>(row.stages[at]) / 1e6));
             // A cursor sample's value is its fetch window in bytes; everything else is a time.
             const std::array<std::wstring, 10> cells{doujin::stats::measures_bytes(row.kind)
-                    ? wide(doujin::charts::iec_label(static_cast<double>(row.us)))
+                    ? wide(doujin::iec_label(static_cast<double>(row.us)))
                     : wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
                 name(doujin::stats::category_names(row.kind), row.prior), name(doujin::stats::host_names, row.host),
                 name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
@@ -1415,8 +1415,8 @@ private:
     static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
     // A sample value as the kind measures it: a time, or bytes in IEC units.
     std::wstring value(double sample) const {
-        if (doujin::stats::measures_rate(kind())) return wide(doujin::charts::iec_label(sample) + "/s");
-        return doujin::stats::measures_bytes(kind()) ? wide(doujin::charts::iec_label(sample)) : time(sample);
+        if (doujin::stats::measures_rate(kind())) return wide(doujin::iec_label(sample) + "/s");
+        return doujin::stats::measures_bytes(kind()) ? wide(doujin::iec_label(sample)) : time(sample);
     }
 
     // Re-read only when the log or a filter changed.

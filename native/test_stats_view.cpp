@@ -111,8 +111,8 @@ int main() {
     const auto& bytes = charts::bytes_axis;
     const auto all_bytes = charts::full_view(bytes);
     assert(all_bytes.low == 1024 && all_bytes.high == 4294967296.0);
-    assert(charts::iec_label(1024) == "1 KiB" && charts::iec_label(65536) == "64 KiB" &&
-           charts::iec_label(1048576) == "1 MiB" && charts::iec_label(4294967296.0) == "4 GiB" && charts::iec_label(512) == "512 B");
+    assert(doujin::iec_label(1024) == "1 KiB" && doujin::iec_label(65536) == "64 KiB" &&
+           doujin::iec_label(1048576) == "1 MiB" && doujin::iec_label(4294967296.0) == "4 GiB" && doujin::iec_label(512) == "512 B");
     const std::vector<Timed> windows{{262'144, Prior::nothing}, {1'048'576, Prior::warm_session}};
     const auto fitted_bytes = charts::fit_view(bin_samples(windows), bytes);
     assert(fitted_bytes.low >= 1024 && fitted_bytes.low <= 262'144 && fitted_bytes.high > 1'048'576);

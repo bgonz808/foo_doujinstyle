@@ -34,19 +34,6 @@ inline constexpr Axis bytes_axis{1024, 4294967296.0, 3.0102999566398120, 9.63295
 inline constexpr Axis rate_axis{1024, 4294967296.0, 3.0102999566398120, 9.6329598612473980, true, "/s"};
 
 // A byte count in IEC units: 512 B, 1 KiB, 64 KiB, 1 MiB, 4 GiB (whole at powers of two).
-inline std::string iec_label(double bytes) {
-    static constexpr const char* units[]{"B", "KiB", "MiB", "GiB", "TiB"};
-    std::size_t unit = 0;
-    while (bytes >= 1024 && unit + 1 < std::size(units)) {
-        bytes /= 1024;
-        ++unit;
-    }
-    const auto whole = std::llround(bytes);
-    if (std::fabs(bytes - static_cast<double>(whole)) < 1e-9 || unit == 0) return std::to_string(whole) + " " + units[unit];
-    char text[32];
-    std::snprintf(text, sizeof text, "%.1f %s", bytes, units[unit]);
-    return text;
-}
 
 inline constexpr double min_decades = 0.25;
 inline constexpr std::array<int, 4> resolutions{10, 20, 40, 80};
