@@ -76,6 +76,19 @@ inline std::string mask(std::string_view text) {
     return out;
 }
 
+// The masked reason on one line for a message, at most `limit` bytes, cut at a character boundary.
+inline std::string summary(std::string_view reason, std::size_t limit = 160) {
+    auto text = mask(reason);
+    for (auto& ch : text)
+        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+    while (!text.empty() && (text.back() == '.' || text.back() == ' ')) text.pop_back();
+    if (text.size() <= limit) return text;
+    auto cut = limit;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+    text.resize(cut);
+    return text.append(ellipsis);
+}
+
 inline std::string lower(std::string_view text) {
     std::string out(text);
     for (auto& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));

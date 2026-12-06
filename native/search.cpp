@@ -4049,12 +4049,12 @@ private:
         start_download(id);
     }
 
-    void start_repair(const std::wstring& id) {
+    void start_repair(const std::wstring& id, const std::wstring& announcement = {}) {
         const auto cache = configured_path(cache_path, default_catalog);
         track_folder_ = configured_path(export_path, default_output);
         if (!cache.is_absolute() || !track_folder_.is_absolute())
             throw std::runtime_error("Set full paths in Preferences → Tools → DoujinStyle.");
-        append(L"Rechecking archive headers for release " + id + L"…");
+        append(announcement.empty() ? L"Rechecking archive headers for release " + id + L"…" : announcement);
         auto arguments = L" --repair-release " + quote_command_arg(id) +
             L" --output " + quote_command_arg(track_folder_.wstring()) +
             L" --art-cache " + quote_command_arg((profile_directory() / L"Artwork").wstring());
@@ -4065,8 +4065,7 @@ private:
     void start_next_index() {
         auto id = std::move(index_queue_.front());
         index_queue_.erase(index_queue_.begin());
-        append(L"Indexing release " + id + L" first…");
-        start_repair(id);
+        start_repair(id, L"Indexing release " + id + L" first…");
     }
 
     // After the last queued release is indexed, the Play or Add that queued them goes ahead.

@@ -1604,12 +1604,15 @@ fs::path failure_log(const std::vector<std::string>& args) {
     return path.is_absolute() ? path.parent_path() / "worker.log" : fs::path();
 }
 
-// "<what>: <kind>. Details: <log>"; the masked reason is in the log, never in the message.
+// "<what>: <kind> — <masked reason>. Details: <log>"; an unexpected failure shows the reason alone.
 std::string failure_line(std::string_view what, std::string_view job, const std::vector<std::string>& args,
                          const std::exception& error) {
     const auto log = failure_log(args);
     const auto found = log.empty() ? doujin::failure::kind(error.what()) : doujin::failure::record(log, job, error.what());
-    auto line = std::string(what) + ": " + std::string(found) + ".";
+    const auto reason = doujin::failure::summary(error.what());
+    auto line = std::string(what) + ": ";
+    if (found != "unexpected") line.append(found).append(reason.empty() ? "" : " \xe2\x80\x94 ");
+    line.append(reason).append(".");
     if (!log.empty()) {
         const auto text = log.u8string();
         line += " Details: " + std::string(text.begin(), text.end());
