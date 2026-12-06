@@ -176,8 +176,8 @@ inline std::size_t seektable_capacity(const Padding& padding) {
 
 // Sparse grid points use at most half the seek table, at least 1 MiB apart.
 inline std::uint64_t grid_spacing(std::uint64_t member_size, std::size_t capacity) {
-    if (!capacity) return doujin::mib(1);
-    return std::max<std::uint64_t>(doujin::mib(1), member_size * 2 / capacity);
+    if (!capacity) return units::MiB{1};
+    return std::max<std::uint64_t>(units::MiB{1}, member_size * 2 / capacity);
 }
 
 // Union of known and newly learned points: sorted by sample, one per sample, offsets strictly
@@ -233,7 +233,7 @@ inline std::optional<std::uint32_t> track_bitrate_kbps(std::span<const SeekPoint
 // learned. Memory is bounded: at most `max_frame` undecided bytes are carried; a jump clears them.
 class PassiveLearner {
 public:
-    static constexpr std::size_t max_frame = doujin::kib(128);
+    static constexpr std::size_t max_frame = units::KiB{128};
 
     PassiveLearner(const Metadata& m, std::uint64_t spacing, std::vector<std::uint64_t> targets) :
         meta_(m), spacing_(std::max<std::uint64_t>(spacing, 1)), targets_(std::move(targets)),

@@ -12,7 +12,7 @@
 
 namespace doujin::cue {
 
-inline constexpr std::size_t max_text_bytes = doujin::kib(64);
+inline constexpr std::size_t max_text_bytes = units::KiB{64};
 inline constexpr unsigned max_tracks = 99;
 
 struct Track {

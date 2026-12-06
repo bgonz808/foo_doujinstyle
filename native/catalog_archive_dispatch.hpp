@@ -25,8 +25,8 @@
 namespace doujin::archive_dispatch {
 inline constexpr std::size_t max_jobs = 2048; // bounded input; terminal events are compact
 inline constexpr int max_parallel = 3;
-inline constexpr std::size_t max_archive_record = doujin::mib(8);
-inline constexpr std::size_t max_cover_hex = doujin::kib(256);
+inline constexpr std::size_t max_archive_record = units::MiB{8};
+inline constexpr std::size_t max_cover_hex = units::KiB{256};
 
 struct Task {
     std::int64_t id;

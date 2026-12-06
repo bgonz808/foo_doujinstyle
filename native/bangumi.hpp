@@ -15,7 +15,7 @@ using projection::text;
 using StringSet = std::set<std::string>;
 inline constexpr auto origin = "https://api.bgm.tv";
 inline constexpr sqlite3_int64 match_ttl = std::chrono::seconds{std::chrono::days{30}}.count(), miss_ttl = std::chrono::seconds{std::chrono::days{7}}.count(), lease_ttl = 120;
-inline constexpr std::size_t batch_limit = 6, search_limit = 8, body_limit = doujin::kib(512);
+inline constexpr std::size_t batch_limit = 6, search_limit = 8, body_limit = units::KiB{512};
 
 inline sqlite3_int64 unix_seconds() {
     return std::chrono::duration_cast<std::chrono::seconds>(

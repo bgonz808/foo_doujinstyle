@@ -76,7 +76,7 @@
 namespace {
 namespace fs = std::filesystem;
 
-constexpr std::size_t catalog_frame_limit = doujin::mib(32);
+constexpr std::size_t catalog_frame_limit = units::MiB{32};
 constexpr int catalog_json_depth_limit = 64;
 
 bool read_catalog_frame(std::string& line, bool& oversized) {
@@ -338,7 +338,7 @@ public:
         if (operation == "site_resource") {
             const auto url = request.at("url").get<std::string>();
             const auto kind = request.at("kind").get<std::string>();
-            const auto cap = request.value("cap", std::size_t{doujin::kib(64)});
+            const auto cap = request.value("cap", std::size_t{units::KiB{64}});
             if (!doujin::discovery::site_url(url) || cap == 0 || cap > doujin::art_queue::art_ceiling ||
                 (kind != "art" && kind != "robots"))
                 throw std::runtime_error("Invalid bounded site resource request");
@@ -567,7 +567,7 @@ public:
             const auto url = request.at("url").get<std::string>();
             const auto size = request.at("budget").get<std::size_t>();
             const auto ranges = request.at("requests").get<unsigned>();
-            if (!size || size > doujin::mib(2) || !ranges || ranges > 64)
+            if (!size || size > units::MiB{2} || !ranges || ranges > 64)
                 throw std::runtime_error("Invalid archive inspection budget");
             nlohmann::ordered_json args = {{"url", url}, {"budget", size}, {"requests", ranges},
                          {"suffix", request.value("suffix", std::size_t{65557})},
@@ -620,7 +620,7 @@ public:
                 report["catalog_id_candidate_evidence"] = nlohmann::ordered_json::object();
             } else {
                 report = doujin::archive_inspection::inspect(*zip_,
-                    {request.value("headers", false), request.value("cover", false), ranges, doujin::kib(96)});
+                    {request.value("headers", false), request.value("cover", false), ranges, units::KiB{96}});
             }
             report["response_filename"] = opened.value("filename", "");
             const auto filename = opened.value("filename", std::string{});
@@ -688,7 +688,7 @@ public:
             const auto limit = request.at("limit").get<std::size_t>();
             const auto budget = request.at("budget").get<std::size_t>();
             const auto requests = request.at("requests").get<unsigned>();
-            if (!limit || limit > doujin::kib(96) + 1 || budget > doujin::mib(2) || requests > 64)
+            if (!limit || limit > units::KiB{96} + 1 || budget > units::MiB{2} || requests > 64)
                 throw std::runtime_error("Invalid ZIP member read limit");
             zip_->begin_probe(budget, requests);
             nlohmann::ordered_json result = nlohmann::ordered_json::object();
@@ -1069,7 +1069,7 @@ private:
         const auto budget = args.at("budget").get<std::size_t>();
         const auto requests = args.at("requests").get<unsigned>();
         const auto suffix = args.at("suffix").get<std::size_t>();
-        if (!budget || budget > doujin::mib(2) || !requests || requests > 64 ||
+        if (!budget || budget > units::MiB{2} || !requests || requests > 64 ||
             !suffix || suffix > doujin::zip_catalog_max_tail)
             throw std::runtime_error("Invalid ZIP inspection budget");
         auto reader = std::make_unique<doujin::CatalogZipRange>(std::move(fetch), zlib_.api, budget, requests);
@@ -1077,7 +1077,7 @@ private:
             // No ZIP directory: classify by head bytes and walk RAR headers within this budget.
             if (filename.empty()) filename = doujin::archive_inspection::filename_from_disposition(reader->disposition);
             const auto probe = doujin::archive_inspection::head_probe(*reader, filename,
-                {args.value("headers", false), args.value("cover", false), requests, doujin::kib(96)});
+                {args.value("headers", false), args.value("cover", false), requests, units::KiB{96}});
             auto result = archive_counts(*reader);
             for (auto it = probe.begin(); it != probe.end(); ++it) result[it.key()] = nlohmann::ordered_json(it.value());
             if (!filename.empty()) result["filename"] = std::move(filename);
@@ -1589,7 +1589,7 @@ private:
 // archives without a directory (no network at playback).
 void write_archive_cover(const std::string& directory, std::int64_t release, const std::string& hex) {
     if (directory.empty()) return;
-    const auto bytes = doujin::decode_hex(hex, doujin::kib(128));
+    const auto bytes = doujin::decode_hex(hex, units::KiB{128});
     const auto filename = std::to_string(release) + "-archive.img";
     (void)write_reference(fs::path(std::u8string(directory.begin(), directory.end())) /
                               fs::path(std::u8string(filename.begin(), filename.end())), bytes);

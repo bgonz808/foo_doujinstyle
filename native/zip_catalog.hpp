@@ -9,7 +9,7 @@
 #include "units.hpp"
 
 namespace doujin {
-inline constexpr std::uint64_t zip_catalog_max_directory = doujin::mib(2);
+inline constexpr std::uint64_t zip_catalog_max_directory = units::MiB{2};
 inline constexpr std::uint64_t zip_catalog_max_tail = 22 + 65535 + 20 + 56;
 
 struct ZipCatalogLayout {

@@ -7,7 +7,7 @@
 int main() {
     using doujin::stream::Settings;
     using doujin::ReadClass;
-    constexpr std::uint64_t mib = doujin::mib(1);
+    constexpr std::uint64_t mib = units::MiB{1};
     const Settings settings;
 
     // Only sequential playback or bulk readers stream, once they have read far enough in order.
@@ -92,7 +92,7 @@ int main() {
     // floor (twice the reader's largest read), never above max_lead.
     {
         constexpr double playback = 128 * 1024;  // bytes per second
-        const std::uint64_t floor = doujin::kib(256);
+        const std::uint64_t floor = units::KiB{256};
         assert(doujin::stream::lead_bytes(settings, playback, 0, floor) ==
                static_cast<std::uint64_t>(playback * settings.start_lead_seconds));
         assert(doujin::stream::lead_bytes(settings, playback, 5, floor) ==

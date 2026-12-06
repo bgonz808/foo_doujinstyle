@@ -27,7 +27,7 @@ namespace doujin::measured {
 // How points are measured (frame headers confirmed by the next header, from bytes playback read).
 // Bump when that changes: a newer method's map replaces an older one's, never the reverse.
 inline constexpr std::uint32_t method_version = 1;
-inline constexpr std::size_t max_map_bytes = doujin::kib(64);
+inline constexpr std::size_t max_map_bytes = units::KiB{64};
 
 inline constexpr char create_sql[] = R"SQL(
 CREATE TABLE IF NOT EXISTS measured_seek_maps (

@@ -10,8 +10,8 @@
 
 namespace doujin {
 // Site art is taken as it is; the bound is for hostile responses only (art_queue::art_ceiling).
-inline constexpr std::size_t page_art_bytes = doujin::mib(32);
-inline constexpr std::size_t site_icon_bytes = doujin::kib(96);
+inline constexpr std::size_t page_art_bytes = units::MiB{32};
+inline constexpr std::size_t site_icon_bytes = units::KiB{96};
 
 class ArtComApartment {
 public:

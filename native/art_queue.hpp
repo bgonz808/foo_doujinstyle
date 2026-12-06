@@ -13,7 +13,7 @@
 namespace doujin::art_queue {
 
 // Bound for hostile responses only.
-inline constexpr std::size_t art_ceiling = doujin::mib(32);
+inline constexpr std::size_t art_ceiling = units::MiB{32};
 
 struct Task {
     std::int64_t id;

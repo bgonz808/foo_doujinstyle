@@ -21,7 +21,7 @@ struct Sample {
 class Estimate {
 public:
     static constexpr double default_weight = 0.25;
-    static constexpr std::uint64_t throughput_floor = doujin::kib(64);  // smaller bodies say little about bandwidth
+    static constexpr std::uint64_t throughput_floor = units::KiB{64};  // smaller bodies say little about bandwidth
 
     explicit Estimate(double weight = default_weight) : weight_(weight) {}
 
@@ -53,8 +53,8 @@ private:
 struct Policy {
     double target_seconds = 1.5;
     double setup_share = 0.2;
-    std::uint64_t minimum = doujin::kib(64);
-    std::uint64_t maximum = doujin::mib(2);
+    std::uint64_t minimum = units::KiB{64};
+    std::uint64_t maximum = units::MiB{2};
 };
 
 // Setup at most `setup_share` of a request, finished within `target_seconds`; the target wins.

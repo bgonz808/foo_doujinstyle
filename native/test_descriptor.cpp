@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
     assert(link.href == "archive.zip?x=%2B&y=%E3%81%82");
     assert(link.base == "//download.mediafire.com/archives/");
     assert(link.policy == "no-referrer");
-    std::string malformed(doujin::kib(512), '<');
+    std::string malformed(units::KiB{512}, '<');
     malformed += R"(<a id="downloadButton" href="/file.zip">)";
     assert(doujin::extract_mediafire_download(malformed, "").href == "/file.zip");
     assert(doujin::mediafire_index_url("https://WWW.MediaFire.com:443/file/abc", true));

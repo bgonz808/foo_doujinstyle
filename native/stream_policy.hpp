@@ -15,11 +15,11 @@ namespace doujin::stream {
 
 struct Settings {
     bool enabled = true;
-    std::uint64_t start_after = doujin::mib(4);  // bytes read in order before a stream starts
-    std::uint64_t max_lead = doujin::mib(8);     // how far the stream may run ahead of the reader
+    std::uint64_t start_after = units::MiB{4};  // bytes read in order before a stream starts
+    std::uint64_t max_lead = units::MiB{8};     // how far the stream may run ahead of the reader
     double idle_seconds = 60;                     // a reader quiet this long ends its stream
     std::size_t max_streams = 3;                  // per archive
-    std::uint64_t keep_behind = doujin::mib(1);      // kept for small backward reads
+    std::uint64_t keep_behind = units::MiB{1};      // kept for small backward reads
     bool bulk_at_once = true;                     // conversions read in order from the start
     double grace_seconds = 3;                     // a stream whose readers left waits for the next one
     double start_lead_seconds = 10;               // lead right after a start or seek

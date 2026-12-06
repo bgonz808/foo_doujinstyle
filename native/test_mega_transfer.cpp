@@ -38,8 +38,8 @@ int main() {
     auto plain = std::string(2500000, '\0');
     for (std::size_t i=0;i<plain.size();++i) plain[i] = static_cast<char>((i*173+i/7)&255);
     auto ciphertext = plain;
-    for (std::size_t at = 0; at < ciphertext.size(); at += doujin::mib(1)) {
-        auto chunk = ciphertext.substr(at, doujin::mib(1));
+    for (std::size_t at = 0; at < ciphertext.size(); at += units::MiB{1}) {
+        auto chunk = ciphertext.substr(at, units::MiB{1});
         doujin::mega::decrypt_range(link, at, chunk, ecb);
         ciphertext.replace(at, chunk.size(), chunk);
     }

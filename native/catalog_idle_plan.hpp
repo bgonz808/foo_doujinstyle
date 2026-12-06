@@ -97,7 +97,7 @@ inline nlohmann::json select(sqlite3* db, int layers, std::int64_t now) {
         nlohmann::json archive = nullptr;
         if (sqlite3_column_type(rows.get(), 4) != SQLITE_NULL) {
             const auto raw = doujin::string_column(rows.get(), 4);
-            if (raw.size() > doujin::mib(2)) continue;
+            if (raw.size() > units::MiB{2}) continue;
             archive = nlohmann::json::parse(raw, nullptr, false);
         }
         if (!archive.is_object()) archive = nlohmann::json::object();

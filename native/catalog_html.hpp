@@ -9,7 +9,7 @@
 #include "units.hpp"
 
 namespace doujin {
-inline constexpr std::size_t catalog_html_limit = doujin::mib(1);
+inline constexpr std::size_t catalog_html_limit = units::MiB{1};
 
 inline void append_html_codepoint(std::string& out, std::uint32_t value) {
     if (value < 0x80) {

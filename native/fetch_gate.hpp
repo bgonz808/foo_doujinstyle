@@ -30,10 +30,10 @@ inline constexpr std::chrono::milliseconds startup_quiet{1000};
 inline constexpr unsigned archive_lanes = 3;  // requests in flight per archive
 
 // One read at a playback start or seek, instead of several exact decoder-sized ones.
-inline constexpr std::uint64_t start_window = doujin::kib(256);
+inline constexpr std::uint64_t start_window = units::KiB{256};
 
 // Largest request a background reader (waveform/analysis decoders, scanners) may make.
-inline constexpr std::uint64_t background_window = doujin::kib(256);
+inline constexpr std::uint64_t background_window = units::KiB{256};
 
 inline ReadClass read_class(ReaderRole role, std::uint64_t sequential_bytes) {
     switch (role) {

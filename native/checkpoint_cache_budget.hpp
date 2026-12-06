@@ -59,7 +59,7 @@ private:
 
     std::uintmax_t reserve(const std::filesystem::path& root, std::uintmax_t bytes) const {
         // Amortize directory scans while reserving space before writing to disk.
-        const auto batch = std::max(bytes, std::min<std::uintmax_t>(doujin::mib(2), limit_ / 8));
+        const auto batch = std::max(bytes, std::min<std::uintmax_t>(units::MiB{2}, limit_ / 8));
         std::error_code error;
         const auto status = std::filesystem::symlink_status(root, error);
         if (status.type() == std::filesystem::file_type::not_found) return batch;
