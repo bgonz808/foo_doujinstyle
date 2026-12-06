@@ -168,4 +168,15 @@ int main() {
         for (const auto count : bar.censored) hollow += count;
     assert(hollow == 2);  // the two cancellations, at their cancel time; the failure never
     assert(!plot.km_median);  // nothing cancelled: no corrected median
+
+    {
+        // Box-and-whisker rows pack: each box (whiskers included) joins the first row it clears by the
+        // gap, in series order; boxes that overlap take new rows; the pooled box comes last.
+        using doujin::charts::pack_rows;
+        assert((pack_rows({{10, 30}, {40, 60}, {25, 45}, {70, 90}, {0, 100}}, 4) == std::vector<int>{0, 0, 1, 0, 2}));
+        assert((pack_rows({{10, 30}, {33, 50}}, 4) == std::vector<int>{0, 1}));  // within the gap: apart
+        assert((pack_rows({{10, 30}, {35, 50}}, 4) == std::vector<int>{0, 0}));
+        assert((pack_rows({{50, 60}, {10, 20}}, 4) == std::vector<int>{0, 0}));  // order of x does not matter
+        assert(pack_rows({}, 4).empty());
+    }
 }
