@@ -397,12 +397,25 @@ std::string request_phases(const WINHTTP_REQUEST_TIMES& times) {
         std::snprintf(text, sizeof text, ms < 1000 ? "%.0f ms" : "%.1f s", ms < 1000 ? ms : ms / 1000);
         return text;
     };
-    return "pool " + span(WinHttpConnectionAcquireStart, WinHttpConnectionAcquireEnd) +
+    // TLS 1.3 completes in fewer legs; the handshake ends at the last leg recorded.
+    const auto tls_end = std::max({times.rgullTimes[WinHttpTlsHandshakeClientLeg1End],
+                                   times.rgullTimes[WinHttpTlsHandshakeClientLeg2End],
+                                   times.rgullTimes[WinHttpTlsHandshakeClientLeg3End]});
+    const auto tls = [&]() -> std::string {
+        const auto begin = times.rgullTimes[WinHttpTlsHandshakeClientLeg1Start];
+        if (!begin || tls_end < begin) return "-";
+        const auto ms = static_cast<double>(tls_end - begin) / 10'000.0;
+        char text[32];
+        std::snprintf(text, sizeof text, ms < 1000 ? "%.0f ms" : "%.1f s", ms < 1000 ? ms : ms / 1000);
+        return text;
+    };
+    return "proxy detection " + span(WinHttpProxyDetectionStart, WinHttpProxyDetectionEnd) +
+           ", pool " + span(WinHttpConnectionAcquireStart, WinHttpConnectionAcquireEnd) +
+           ", DNS " + span(WinHttpNameResolutionStart, WinHttpNameResolutionEnd) +
            ", connect " + span(WinHttpConnectionEstablishmentStart, WinHttpConnectionEstablishmentEnd) +
-           ", TLS " + span(WinHttpTlsHandshakeClientLeg1Start, WinHttpTlsHandshakeClientLeg3End) +
+           ", TLS " + tls() +
            ", send " + span(WinHttpSendRequestStart, WinHttpSendRequestEnd) +
-           ", waiting for headers " + span(WinHttpSendRequestEnd, WinHttpReceiveResponseHeadersEnd) +
-           ", body " + span(WinHttpReceiveResponseHeadersEnd, WinHttpReceiveResponseEnd);
+           ", waiting for headers " + span(WinHttpSendRequestEnd, WinHttpReceiveResponseHeadersEnd);
 }
 #endif
 
@@ -1422,7 +1435,7 @@ private:
     void start_stream(const void* token, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
                       std::uint64_t end, std::uint64_t demand, const doujin::stream::Settings& settings,
                       std::uint64_t window) {
-        if (!size_ || stats_host_ == doujin::stats::Host::mega || stream_failures_ >= 3 ||
+        if (!size_ || stream_failures_ >= 3 ||
             !doujin::stream::should_start(settings, klass, sequential, demand))
             return;
         const auto downloading = static_cast<std::size_t>(
@@ -1503,7 +1516,7 @@ private:
             const auto& validator = etag_.empty() ? modified_ : etag_;
             transport_.begin("bytes=" + std::to_string(start) + "-" + std::to_string(end - 1), validator, false,
                              stream.abort, response);
-            if (response.status != 206) {
+            if (response.status != 206 && !(response.mega_range && response.status == 200)) {
                 reason = "refused";
                 outcome = doujin::stats::Outcome::failed;
             } else {
@@ -1559,13 +1572,15 @@ private:
                         break;
                     }
                     if (first_body == PlaybackClock::time_point{}) first_body = PlaybackClock::now();
+                    Bytes got(piece.begin(), piece.begin() + count);
+                    if (response.mega_range) transport_.decode_mega_range(received, got);
                     {
                         std::lock_guard lock(cache_mutex_);
                         auto& chunks = stream.chunks;
                         if (!chunks.empty() && chunks.back().data.size() + count <= block_size)
-                            chunks.back().data.insert(chunks.back().data.end(), piece.begin(), piece.begin() + count);
+                            chunks.back().data.insert(chunks.back().data.end(), got.begin(), got.end());
                         else
-                            chunks.push_back({received, Bytes(piece.begin(), piece.begin() + count)});
+                            chunks.push_back({received, std::move(got)});
                         const auto again = seen_before(received, count);
                         seen.recent += again.recent;
                         seen.older += again.older;
@@ -1801,6 +1816,13 @@ private:
                         console::print(("DoujinStyle: slow " + key + " archive request " + elapsed_text(asked) +
                                         " (" + (fresh ? "new" : "reused") + " connection, " + response->protocol +
                                         ", " + std::to_string(bytes) + " bytes)" + phases).c_str());
+                    }
+                    if (response->headers_at != PlaybackClock::time_point{} && seconds > first_byte && bytes) {
+                        char transfer[96];
+                        const auto rate = static_cast<double>(bytes) / (seconds - first_byte);
+                        std::snprintf(transfer, sizeof transfer, " \xc2\xb7 transfer %s at %.2f MiB/s",
+                                      doujin::trace_duration(seconds - first_byte).c_str(), rate / 1048576.0);
+                        phases = transfer + phases;
                     }
                     if (g_stage_trace)
                         timeline_event(asked, Clock::now() - asked,
