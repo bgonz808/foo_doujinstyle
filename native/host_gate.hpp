@@ -42,10 +42,11 @@ public:
         for (auto& [key, host] : hosts_) host.limit = std::min(host.limit, settings_.connections);
     }
 
-    bool try_acquire(const std::string& key, double now) {
+    // `over_cap`: the caller has waited long enough to go past the cap (never past the host's delay).
+    bool try_acquire(const std::string& key, double now, bool over_cap = false) {
         std::lock_guard lock(mutex_);
         auto& host = state(key);
-        if (now < host.resume_at || host.open >= host.limit) return false;
+        if (now < host.resume_at || (host.open >= host.limit && !over_cap)) return false;
         ++host.open;
         return true;
     }
