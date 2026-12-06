@@ -1,8 +1,8 @@
 #pragma once
 // DoujinStyle preferences page layout in dialog units, with foobar2000-like compact metrics:
 // per location one title line, a tight break, then one row [path][Browse...][folder icon];
-// then the tracks hint; the Catalog Number source order row; the index-status row with the
-// Bangumi option beside it; and the session statistics: title and summary, filters, histogram. One
+// then the tracks hint; the Catalog Number source order row; the index-status row with HTTP versions…
+// and the Bangumi option beside it; and the session statistics: title and summary, filters, histogram. One
 // function places every control, for creation and for resizing alike.
 #include <algorithm>
 #include <array>
@@ -16,7 +16,7 @@ struct Box {
 enum Slot : int {
     catalog_title, catalog_path, catalog_browse, catalog_open,
     tracks_title, tracks_path, tracks_browse, tracks_open, tracks_hint,
-    order_title, order_edit, index_status, bangumi,
+    order_title, order_edit, index_status, http_versions, bangumi,
     // Session statistics (owner request 2026-12-04): title and summary on one line, a row of
     // filters, then the time histogram.
     stats_title, stats_summary, stats_kind, stats_host, stats_storage, stats_format, stats_window, stats_plot,
@@ -51,8 +51,10 @@ inline std::array<Box, slot_count> place(int width, int height) {
     b[order_edit] = {margin, y, right, y + row_height};
     y += row_height + section_gap;
     b[index_status] = {margin, y, margin + status_width, y + row_height};
+    b[http_versions] = {b[index_status].right + related_gap, y, b[index_status].right + related_gap + status_width, y + row_height};
     const int check_top = y + (row_height - check_height) / 2;
-    b[bangumi] = {b[index_status].right + section_gap, check_top, right, check_top + check_height};
+    b[bangumi] = {b[http_versions].right + section_gap, check_top, std::max(right, b[http_versions].right + section_gap),
+                  check_top + check_height};
     y += row_height + section_gap;
     b[stats_title] = {margin, y, margin + stats_title_width, y + title_height};
     b[stats_summary] = {b[stats_title].right + related_gap, y, right, y + title_height};
