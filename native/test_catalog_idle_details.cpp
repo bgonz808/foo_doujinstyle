@@ -1,6 +1,7 @@
 #include "catalog_idle_details.hpp"
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -8,9 +9,11 @@
 using doujin::Json;
 
 int main() {
-    const auto flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI;
-    auto db = doujin::connect("file:idle_details_contract?mode=memory&cache=shared", flags);
-    auto observer = doujin::connect("file:idle_details_contract?mode=memory&cache=shared", flags);
+    const auto path = (std::filesystem::temp_directory_path() / "doujin_idle_details_contract.sqlite").string();
+    for (const auto* suffix : {"", "-wal", "-shm", "-journal"}) std::filesystem::remove(path + suffix);
+    const auto flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+    auto db = doujin::connect(path, flags);
+    auto observer = doujin::connect(path, flags);
     doujin::execute(db.get(), R"SQL(
         CREATE TABLE releases(id INTEGER PRIMARY KEY,listing TEXT NOT NULL,seen INTEGER NOT NULL);
         INSERT INTO releases VALUES

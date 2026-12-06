@@ -5,6 +5,7 @@ import os
 import time
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,32 @@ from sqlite_source import prepare
 
 NATIVE = Path(__file__).resolve().parent
 CONFIG = NATIVE.parent / ".clang-tidy"
+NOT_OURS = ("third_party", "zlib", "build", "__pycache__")
+
+
+def first_party(path):
+    """Our own code: under native/ in any folder, except vendored libraries and build output."""
+    try:
+        parts = Path(path).resolve().relative_to(NATIVE).parts
+    except ValueError:
+        return False
+    return bool(parts) and parts[0] not in NOT_OURS
+
+
+def check_header_filter():
+    """Every first-party header is inside .clang-tidy's header filter; returns how many there are."""
+    config = CONFIG.read_text(encoding="utf-8")
+    def pattern(key):
+        found = re.search(rf"^{key}: '(.*)'$", config, re.M)
+        if found is None:
+            raise RuntimeError(f"{CONFIG} has no {key}")
+        return re.compile(found.group(1))
+    include, exclude = pattern("HeaderFilterRegex"), pattern("ExcludeHeaderFilterRegex")
+    headers = [p for p in NATIVE.rglob("*.hpp") if first_party(p)]
+    outside = sorted(str(p.relative_to(NATIVE)) for p in headers if not include.search(str(p)) or exclude.search(str(p)))
+    if outside:
+        raise RuntimeError("Headers outside the clang-tidy header filter: " + ", ".join(outside))
+    return len(headers)
 
 
 def write_database(output, entries, *, directory=None):
@@ -39,6 +66,7 @@ def run_analysis_group(databases, executable, *, strict=False, jobs=1):
         raise RuntimeError(f"clang-tidy was not found at {executable}. Use the matching LLVM toolchain.")
     if jobs < 1:
         raise ValueError("Analyzer jobs must be positive")
+    headers = check_header_filter()
     tasks = []
     labels = set()
     for label, database in databases:
@@ -46,7 +74,7 @@ def run_analysis_group(databases, executable, *, strict=False, jobs=1):
             raise ValueError("Duplicate analysis context: " + label)
         labels.add(label)
         files = {record["file"] for record in json.loads(database.read_text(encoding="utf-8"))
-                 if Path(record["file"]).parent == NATIVE and Path(record["file"]).suffix == ".cpp"}
+                 if first_party(record["file"]) and Path(record["file"]).suffix == ".cpp"}
         if not files:
             raise RuntimeError(f"No first-party C++ units in {database}")
         command = [binary, "-p", str(database.parent), f"--config-file={CONFIG}", "--removed-arg=/c"]
@@ -57,7 +85,8 @@ def run_analysis_group(databases, executable, *, strict=False, jobs=1):
         raise RuntimeError("No first-party C++ units")
     tasks.sort(key=lambda task: (-Path(task[1]).stat().st_size, task[0], task[1]))
     workers = min(jobs, len(tasks), os.cpu_count() or 1)
-    print(f"Analyzing {len(tasks)} C++ contexts with {workers} worker(s) across {len(labels)} database(s)", flush=True)
+    print(f"Analyzing {len(tasks)} C++ contexts with {workers} worker(s) across {len(labels)} database(s); "
+          f"{headers} first-party headers in the filter", flush=True)
 
     start = time.monotonic()
     def analyze(task):
@@ -108,7 +137,7 @@ def portable_database(output, compiler, optimization=None):
     from tools.build_identity import header, identify
     (generated / "doujinstyle_build_version.hpp").write_text(
         header(identify(NATIVE.parent)), encoding="utf-8")
-    units = [NATIVE / "descriptor.cpp", NATIVE / "publish_references.cpp", NATIVE / "worker_build_identity.cpp", *sorted(NATIVE.glob("test_*.cpp"))]
+    units = [NATIVE / "descriptor.cpp", NATIVE / "publish_references.cpp", NATIVE / "worker_build_identity.cpp", *sorted(p for p in NATIVE.rglob("test_*.cpp") if first_party(p))]
     flags = [compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(generated), "-pthread"]
     if optimization is not None:
         flags.append(f"-O{optimization}")

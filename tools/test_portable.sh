@@ -12,6 +12,18 @@ case "$PORTABLE_CPP_OPT" in
   *) echo 'PORTABLE_CPP_OPT must be 0 or 1' >&2; exit 2 ;;
 esac
 echo "PORTABLE-METRIC cpp_optimization=$PORTABLE_CPP_OPT"
+# Every C++ test is built and run by this script, in any folder.
+unlisted=()
+while IFS= read -r test; do
+  name=$(basename "$test" .cpp)
+  grep -qE "($test|^linked_test ${name#test_}( |$))" tools/test_portable.sh || unlisted+=("$test")
+done < <(find native -name 'test_*.cpp' -not -path 'native/fuzz/*' | LC_ALL=C sort)
+if (( ${#unlisted[@]} )); then
+  printf 'C++ tests this script does not build and run:\n' >&2
+  printf '  %s\n' "${unlisted[@]}" >&2
+  exit 1
+fi
+echo "PORTABLE-METRIC cpp_tests=$(find native -name 'test_*.cpp' -not -path 'native/fuzz/*' | wc -l)"
 mkdir -p build-linux/sqlite
 coverage_flags=()
 if [[ "${PORTABLE_COVERAGE:-0}" == 1 ]]; then
@@ -210,6 +222,54 @@ timed audio_bitrate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pth
 timed audio_bitrate_run build-linux/test_audio_bitrate
 timed release_date_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_release_date.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_release_date
 timed release_date_run build-linux/test_release_date
+# Tests linked against the catalog, descriptor and archive objects; every failure is listed, then the run fails.
+linked_failures=()
+linked_test() {
+  local name="$1"
+  shift
+  if ! timed "${name}_compile" "$CXX" "${coverage_flags[@]}" -std=c++20 "-O$PORTABLE_CPP_OPT" -g0 -Wall -Wextra -Werror -pthread \
+      -I native -I build-linux -I build-linux/sqlite "native/test_$name.cpp" build-linux/sqlite3.o build-linux/descriptor.o \
+      build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o "build-linux/test_$name"; then
+    linked_failures+=("$name (build)")
+    return 0
+  fi
+  timed "${name}_run" "build-linux/test_$name" "$@" || linked_failures+=("$name (run)")
+}
+rm -rf build-linux/catalog-tags-layout.sqlite build-linux/checkpoint-index
+mkdir -p build-linux/checkpoint-index
+linked_test archive_digest
+linked_test archive_job_plan
+linked_test catalog_archive_dispatch
+linked_test catalog_browse_step
+linked_test catalog_chart_frontend
+linked_test catalog_explicit_job_frontend
+linked_test catalog_idle_details
+linked_test catalog_idle_frontend
+linked_test catalog_index_dispatch
+linked_test catalog_legacy_links
+linked_test catalog_offer_executor
+linked_test catalog_robots_advisory
+linked_test catalog_search_frontend
+linked_test catalog_tags build-linux/catalog-tags-layout.sqlite layout-fixture
+linked_test catalog_zip_range
+linked_test checkpoint_index build-linux/checkpoint-index
+linked_test deflate_stream
+linked_test idle_gate
+linked_test mediafire_download_policy
+linked_test mega_filename
+linked_test mega_mac
+linked_test mega_public
+linked_test mega_transfer
+linked_test mega_zip_catalog
+linked_test post_attempt_ledger
+linked_test result_projection
+linked_test zip_inventory
+linked_test zip_name_resolution
+if (( ${#linked_failures[@]} )); then
+  printf 'Linked tests failed:\n' >&2
+  printf '  %s\n' "${linked_failures[@]}" >&2
+  exit 1
+fi
 # Hand matchers that replaced std::regex, checked against the former regexes (test-only oracles).
 timed hand_matchers_compile "$CXX" -std=c++20 -O1 -g0 -Wall -Wextra -Werror -I native native/test_hand_matchers.cpp -o build-linux/test_hand_matchers
 timed hand_matchers_run build-linux/test_hand_matchers
@@ -247,7 +307,7 @@ if [[ -n "$added_python" ]]; then
   printf 'New Python files are not allowed (write the test in C++):\n%s\n' "$added_python" >&2
   exit 1
 fi
-launch_sites=$(grep -l 'CreateProcess' native/*.cpp native/*.hpp | grep -v '^native/test_' || true)
+launch_sites=$(grep -rl --include='*.cpp' --include='*.hpp' 'CreateProcess' native | grep -vE '/test_[^/]*$|^native/(third_party|zlib|build)/' || true)
 if [[ "$launch_sites" != "native/search.cpp" || $(grep -c 'CreateProcessW(' native/search.cpp) -ne 1 ]]; then
   printf 'Shipped code may start only its own worker (one CreateProcessW in native/search.cpp): %s\n' "$launch_sites" >&2
   exit 1

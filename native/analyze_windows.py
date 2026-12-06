@@ -20,7 +20,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-from analyze_native import NATIVE, run_analysis_group, write_database
+from analyze_native import NATIVE, first_party, run_analysis_group, write_database
 
 PROJECTS = {
     "dll": ("foo_doujinstyle.vcxproj", "obj"),
@@ -38,7 +38,7 @@ def project_units(project: Path) -> set[Path]:
         if not name:
             continue
         source = project.parent / name.replace("\\", "/")
-        if source.suffix.lower() != ".cpp" or source.parent != NATIVE:
+        if source.suffix.lower() != ".cpp" or not first_party(source):
             continue
         condition = item.get("Condition")
         if (project.name == "foo_doujinstyle.vcxproj" and
