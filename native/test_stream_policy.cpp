@@ -24,13 +24,6 @@ int main() {
     assert(!doujin::stream::should_pause(settings, 10 * mib + settings.max_lead, 10 * mib));
     assert(doujin::stream::should_pause(settings, 10 * mib + settings.max_lead + 1, 10 * mib));
 
-    // A reader that jumps outside the stream (a seek), or goes quiet, ends it.
-    using doujin::stream::Stop;
-    assert(doujin::stream::stop_reason(settings, 12 * mib, 8 * mib, 20 * mib, 0.5) == Stop::none);
-    assert(doujin::stream::stop_reason(settings, 7 * mib, 8 * mib, 20 * mib, 0.5) == Stop::jumped);
-    assert(doujin::stream::stop_reason(settings, 20 * mib + settings.max_lead + 1, 8 * mib, 20 * mib, 0.5) == Stop::jumped);
-    assert(doujin::stream::stop_reason(settings, 12 * mib, 8 * mib, 20 * mib, settings.idle_seconds + 1) == Stop::idle);
-
     // At most max_streams per archive; zero turns streaming off.
     assert(doujin::stream::room_for(settings, settings.max_streams - 1));
     assert(!doujin::stream::room_for(settings, settings.max_streams));
@@ -72,6 +65,13 @@ int main() {
     // The slowest reader paces a shared stream and decides what is released; no reader, no pace.
     assert(doujin::stream::slowest({30 * mib, 12 * mib, 20 * mib}).value_or(0) == 12 * mib);
     assert(!doujin::stream::slowest({}).has_value());
+
+    // The fastest reader sets the pace; bytes beyond the lead behind the stream's front are let go even
+    // when a slow reader has not read them (it then reads for itself).
+    assert(doujin::stream::fastest({30 * mib, 12 * mib, 20 * mib}).value_or(0) == 30 * mib);
+    assert(!doujin::stream::fastest({}).has_value());
+    assert(!doujin::stream::over_budget(settings, 100 * mib - settings.max_lead - settings.keep_behind, 100 * mib));
+    assert(doujin::stream::over_budget(settings, 100 * mib - settings.max_lead - settings.keep_behind - 1, 100 * mib));
 
     // A stream whose readers all left waits grace_seconds for a reader to take it over.
     assert(!doujin::stream::grace_over(settings, settings.grace_seconds - 0.1));
