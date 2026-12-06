@@ -112,6 +112,37 @@ public:
         return !archive_range || advertised_.contains(key);
     }
 
+    void set_global(Version version) {
+        std::lock_guard lock(mutex_);
+        global_ = version;
+    }
+
+    Version global() const {
+        std::lock_guard lock(mutex_);
+        return global_;
+    }
+
+    // The global and per-site limits, for the catalog worker process.
+    std::string worker_limits_json() const {
+        std::lock_guard lock(mutex_);
+        auto sites = nlohmann::json::object();
+        for (const auto& [site, version] : limits_) sites[site] = label(version);
+        return nlohmann::json{{"global", label(global_)}, {"sites", std::move(sites)}}.dump();
+    }
+
+    void load_worker_limits(std::string_view text) {
+        const auto json = nlohmann::json::parse(text, nullptr, false);
+        std::lock_guard lock(mutex_);
+        global_ = Version::http3;
+        limits_.clear();
+        if (!json.is_object()) return;
+        if (const auto global = version_of(json.value("global", std::string()))) global_ = *global;
+        if (const auto sites = json.find("sites"); sites != json.end() && sites->is_object())
+            for (const auto& [site, version] : sites->items())
+                if (version.is_string())
+                    if (const auto parsed = version_of(version.get<std::string>())) limits_[site_of(site)] = *parsed;
+    }
+
     void set_limit(std::string_view site, std::optional<Version> version) {
         std::lock_guard lock(mutex_);
         if (version) limits_[site_of(site)] = *version;
@@ -195,6 +226,7 @@ public:
 private:
     mutable std::mutex mutex_;
     std::set<std::string> advertised_, stalled_;
+    Version global_ = Version::http3;
     std::map<std::string, Version> limits_;
     std::map<std::string, Seen> session_, ever_;
 };
