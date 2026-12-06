@@ -8,7 +8,6 @@ Checks: >
   bugprone-integer-division,
   performance-*,
   -performance-no-int-to-ptr,
-  -performance-enum-size,
-  -performance-no-automatic-move
+  -performance-enum-size
 HeaderFilterRegex: '(^|[\\/])native[\\/]([^\\/]+[\\/])*[^\\/]+[.]hpp$'
 ExcludeHeaderFilterRegex: '(^|[\\/])native[\\/](third_party|zlib|build)[\\/]'
