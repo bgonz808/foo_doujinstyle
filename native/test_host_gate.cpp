@@ -50,4 +50,14 @@ int main() {
     gate.succeeded("MediaFire");
     assert(gate.limit("MediaFire") == 4);
     assert(gate.limit("unknown.example") == 4);
+
+    // A reader that has waited long enough goes over the cap (paused streams can hold every slot and
+    // wait on that very reader), but never while the host's delay runs.
+    Gate soft(settings);
+    for (int i = 0; i < 4; ++i) assert(soft.try_acquire("direct.example", now));
+    assert(!soft.try_acquire("direct.example", now));
+    assert(soft.try_acquire("direct.example", now, true));
+    soft.rate_limited("direct.example", 10.0, now);
+    assert(!soft.try_acquire("direct.example", now + 5, true));
+    assert(soft.try_acquire("direct.example", now + 11, true));
 }
