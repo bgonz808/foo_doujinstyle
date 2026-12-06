@@ -240,6 +240,18 @@ int main() {
     assert(category_count(Kind::unused) == 4 && std::string_view(category_names(Kind::unused)[0]) == "Reader closed");
     assert(measures_bytes(Kind::unused));
 
+    // Bytes requested again (a recent duplicate is waste; an older re-read is the cache's budget),
+    // and bytes a reader got without a request of its own.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::refetched)]) == "Refetched bytes");
+    assert(category_count(Kind::refetched) == 2 &&
+           std::string_view(category_names(Kind::refetched)[0]) == "Recent duplicate" &&
+           std::string_view(category_names(Kind::refetched)[1]) == "Re-read after eviction");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::saved)]) == "Saved bytes");
+    assert(category_count(Kind::saved) == 2 &&
+           std::string_view(category_names(Kind::saved)[0]) == "From cache or a stream" &&
+           std::string_view(category_names(Kind::saved)[1]) == "Joined a read in flight");
+    assert(measures_bytes(Kind::refetched) && measures_bytes(Kind::saved));
+
     {
         // The whole log as tab-separated rows with raw values, for reading outside foobar2000.
         StartLog log;

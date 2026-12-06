@@ -155,6 +155,8 @@ timed stream_policy_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pth
 timed stream_policy_run build-linux/test_stream_policy
 timed http3_policy_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_http3_policy.cpp -o build-linux/test_http3_policy
 timed http3_policy_run build-linux/test_http3_policy
+timed fetched_ranges_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_fetched_ranges.cpp -o build-linux/test_fetched_ranges
+timed fetched_ranges_run build-linux/test_fetched_ranges
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
