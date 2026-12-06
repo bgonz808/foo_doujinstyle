@@ -124,6 +124,10 @@ int main() {
         mixed.insert(6000, bytes_at(6000, 1000));
         assert(mixed.copy(3000, out.data(), 1) == 0);
         assert(mixed.copy(0, out.data(), 1000) == 1000);
+        SpanCache keep(1000, 1 << 20);
+        keep.insert(100, bytes_at(100, 100));
+        keep.insert(600, bytes_at(600, 50), SpanCache::Retention::normal, true);  // never replaces unread bytes
+        assert(keep.copy(100, out.data(), 1) == 1 && keep.copy(600, out.data(), 1) == 0);
     }
     {
         // Where the cached bytes starting at a position end, across blocks.

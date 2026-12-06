@@ -1186,14 +1186,25 @@ private:
         return found;
     }
 
-    static void release(Stream& stream, const doujin::stream::Settings& settings) {
+    // Under cache_mutex_. Bytes a stream lets go go to the block cache: read ones to leave first.
+    void release(Stream& stream, const doujin::stream::Settings& settings) {
         const auto slowest = doujin::stream::slowest(positions(stream));
         while (!stream.chunks.empty()) {
-            const auto& chunk = stream.chunks.front();
+            auto& chunk = stream.chunks.front();
             const bool read = slowest && doujin::stream::releasable(settings, chunk.first + chunk.data.size(), *slowest);
             if (!read && !doujin::stream::over_budget(settings, chunk.first, stream.received)) break;
+            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, read);
             stream.chunks.pop_front();
         }
+    }
+
+    // Under cache_mutex_: what a stream still holds when it ends goes to the block cache.
+    void hand_over(Stream& stream) {
+        for (auto& chunk : stream.chunks) {
+            const bool read = chunk.first + chunk.data.size() <= stream.served_end;
+            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, read);
+        }
+        stream.chunks.clear();
     }
 
     // Readers wait for a stream only while it is moving.
@@ -1665,7 +1676,7 @@ private:
             unused = received - std::clamp(stream.served_end, start, received);
             if (stream.readers.empty()) category = static_cast<int>(stream.left);
             readers = stream.served_readers;
-            stream.chunks.clear();
+            hand_over(stream);
         }
         record_value(doujin::stats::Kind::unused, category, unused, received - start, readers);
         try {
