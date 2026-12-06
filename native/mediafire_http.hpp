@@ -170,8 +170,10 @@ class MediaFireHttp {
         DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof autologon))
             fail("credential policy");
-        // gzip/deflate for HTML and JSON only; the byte caps apply to the decoded body.
         auto sent = headers;
+        constexpr std::wstring_view document = L"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.1\r\n";
+        if (sent.starts_with(document)) sent.replace(0, document.size(), wide(navigation_request_headers(referring_url, url)));
+        // gzip/deflate for HTML and JSON only; the byte caps apply to the decoded body.
         constexpr std::wstring_view identity = L"Accept-Encoding: identity\r\n";
         const bool text = sent.find(L"Accept: text/html") != sent.npos || sent.find(L"Accept: application/json") != sent.npos;
         if (const auto at = sent.find(identity); at != sent.npos && text && sent.find(L"Range:") == sent.npos) {

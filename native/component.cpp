@@ -824,9 +824,13 @@ private:
         response.url = url_;
         auto referrer = referrer_;
         auto policy = policy_;
+        constexpr std::wstring_view document = L"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.1\r\n";
         for (unsigned redirects = 0; ; ++redirects) {
             referrer = as_io([&] { return doujin::navigation_referrer(referrer, response.url, policy); });
-            open(referrer, headers, abort, response, archive_range);
+            auto sent = headers;
+            if (sent.starts_with(document))
+                sent.replace(0, document.size(), http_wide(as_io([&] { return doujin::navigation_request_headers(referrer_, response.url); })));
+            open(referrer, sent, abort, response, archive_range);
             const auto status = response.status;
             if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) return;
             const auto location = query_header(response.request.value, WINHTTP_QUERY_LOCATION);

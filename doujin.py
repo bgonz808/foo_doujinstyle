@@ -448,8 +448,8 @@ def resolve_offer(http, row, fields):
     # http.client represents header bytes as Latin-1. Quote the original bytes
     # so that raw UTF-8 in Location is not encoded as UTF-8 a second time.
     target = url._replace(
-        path=quote(url.path, safe="/%:@!$&'()*+,;=", encoding="latin-1"),
-        query=quote(url.query, safe="/%:@!$&'()*+,;=?", encoding="latin-1"),
+        path=quote(url.path, safe="/%:@!$&'()*+,;=[]|^", encoding="latin-1"),
+        query=quote(url.query, safe="/%:@!$&'()*+,;=?[]|^{}`", encoding="latin-1"),
         fragment=quote(url.fragment, safe="/%:@!$&'()*+,;=?", encoding="latin-1"),
     ).geturl()
     return describe_offer(target), target
