@@ -254,6 +254,24 @@ int main() {
            std::string_view(category_names(Kind::saved)[1]) == "Joined a read in flight");
     assert(measures_bytes(Kind::refetched) && measures_bytes(Kind::saved));
 
+    // How every HTTP request ended (time until it ended), host-agnostic.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::outcome)]) == "Request outcomes");
+    assert(category_count(Kind::outcome) == 7);
+    assert(std::string_view(category_names(Kind::outcome)[0]) == "Succeeded");
+    assert(std::string_view(category_names(Kind::outcome)[1]) == "Rate limited");
+    assert(std::string_view(category_names(Kind::outcome)[2]) == "File gone");
+    assert(std::string_view(category_names(Kind::outcome)[3]) == "Access denied");
+    assert(std::string_view(category_names(Kind::outcome)[4]) == "Server error");
+    assert(std::string_view(category_names(Kind::outcome)[5]) == "Connection failed");
+    assert(std::string_view(category_names(Kind::outcome)[6]) == "Cancelled (seek/stop)");
+    assert(!measures_bytes(Kind::outcome) && !measures_rate(Kind::outcome));
+    using doujin::stats::outcome_of_status;
+    assert(outcome_of_status(206, false) == 0 && outcome_of_status(200, false) == 0);
+    assert(outcome_of_status(429, false) == 1 && outcome_of_status(503, true) == 1);
+    assert(outcome_of_status(503, false) == 4 && outcome_of_status(500, false) == 4);
+    assert(outcome_of_status(404, false) == 2 && outcome_of_status(410, false) == 2);
+    assert(outcome_of_status(403, false) == 3 && outcome_of_status(401, false) == 3);
+
     {
         // The whole log as tab-separated rows with raw values, for reading outside foobar2000.
         StartLog log;
