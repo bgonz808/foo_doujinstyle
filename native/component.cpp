@@ -29,6 +29,7 @@
 #include "link_estimate.hpp"
 #include "stream_policy.hpp"
 #include "http3_policy.hpp"
+#include "http_settings.hpp"
 #include "fetched_ranges.hpp"
 #include "release_selection.hpp"
 #include "host_gate.hpp"
@@ -136,8 +137,6 @@ constexpr GUID http_diagnostics_id = {0x1b44ad3b, 0x63a3, 0x4a65, {0xa0,0x1b,0xf
 advconfig_branch_factory http_diagnostics("DoujinStyle", http_diagnostics_id, advconfig_branch::guid_branch_tools, 0);
 advconfig_checkbox_factory_cached trace_archive_requests("Trace all archive HTTP requests", "doujinstyle.trace_archive_http",
     {0x61af9fd3, 0x7dad, 0x487d, {0x9e,0x44,0xce,0x0a,0xf7,0x15,0x4f,0xdd}}, http_diagnostics_id, 0, false);
-advconfig_checkbox_factory_cached disable_http3("Disable HTTP/3 for requests", "doujinstyle.disable_http3",
-    {0x6cae6ca1, 0xbd30, 0x42fb, {0x85,0xbe,0x62,0x3b,0x67,0xf6,0x32,0x9b}}, http_diagnostics_id, 1, false);
 advconfig_checkbox_factory_cached reuse_mediafire_link("Reuse recent MediaFire download links (experimental)",
     "doujinstyle.reuse_mediafire_link",
     {0xb293c23d, 0x3e76, 0x483d, {0x89,0xdf,0x32,0x49,0xa3,0x22,0xdb,0x27}}, http_diagnostics_id, 2, true);
@@ -454,22 +453,37 @@ std::string request_phases(const WINHTTP_REQUEST_TIMES& times) {
 
 struct HttpCapabilities {
     const char* label;
-    bool http3;
+    doujin::http3::Version highest;
 };
 
-HttpCapabilities configure_http_capabilities(HINTERNET session, bool allow_http3) {
-#if defined(WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL) && defined(WINHTTP_PROTOCOL_FLAG_HTTP2)
-    // WinHTTP's capability mask defaults to HTTP/1.x. Permit h2 and h3 so the stack can negotiate.
-    DWORD flags = WINHTTP_PROTOCOL_FLAG_HTTP2;
+DWORD protocol_flags(doujin::http3::Version version) {
+    DWORD flags = 0;
+#ifdef WINHTTP_PROTOCOL_FLAG_HTTP2
+    if (version >= doujin::http3::Version::http2) flags |= WINHTTP_PROTOCOL_FLAG_HTTP2;
+#endif
 #ifdef WINHTTP_PROTOCOL_FLAG_HTTP3
-    DWORD modern = flags | WINHTTP_PROTOCOL_FLAG_HTTP3;
-    if (allow_http3 && WinHttpSetOption(session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &modern, sizeof modern))
-        return {"HTTP/1.x, HTTP/2, HTTP/3", true};
+    if (version >= doujin::http3::Version::http3) flags |= WINHTTP_PROTOCOL_FLAG_HTTP3;
 #endif
-    if (WinHttpSetOption(session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &flags, sizeof flags))
-        return {"HTTP/1.x, HTTP/2", false};
+    return flags;
+}
+
+const char* protocols_label(doujin::http3::Version version) {
+    using doujin::http3::Version;
+    return version == Version::http3 ? "HTTP/1.x, HTTP/2, HTTP/3" : version == Version::http2 ? "HTTP/1.x, HTTP/2" : "HTTP/1.x";
+}
+
+// WinHTTP's capability mask defaults to HTTP/1.x. The session permits up to the highest version allowed (a limit
+// the server negotiates within, never forced), stepping down where this Windows lacks a protocol.
+HttpCapabilities configure_http_capabilities(HINTERNET session, doujin::http3::Version highest) {
+#ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+    for (auto version = highest;; version = static_cast<doujin::http3::Version>(static_cast<int>(version) - 1)) {
+        DWORD flags = protocol_flags(version);
+        if (WinHttpSetOption(session, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &flags, sizeof flags))
+            return {protocols_label(version), version};
+        if (version == doujin::http3::Version::http1_1) break;
+    }
 #endif
-    return {"WinHTTP defaults", false};
+    return {"WinHTTP defaults", doujin::http3::Version::http1_1};
 }
 
 const char* response_protocol(HINTERNET request) {
@@ -716,7 +730,9 @@ public:
             session_.value = WinHttpOpen(doujin::http_user_agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session_.value) range_error("session open");
-        capabilities_ = configure_http_capabilities(session_.value, !doujin::live_smoke_enabled() && !disable_http3.get());
+        const auto highest = doujin::http3::registry().global();
+        capabilities_ = configure_http_capabilities(
+            session_.value, doujin::live_smoke_enabled() ? std::min(highest, doujin::http3::Version::http2) : highest);
         if (!WinHttpSetTimeouts(session_.value, 6000, 7000, 7000, 7000))
             range_error("timeout configuration");
         if (!cached) {
@@ -937,14 +953,22 @@ private:
         }
         const char* protocols = capabilities_.label;
         const pfc::stringcvt::string_utf8_from_wide host_name(host.c_str());
-        bool http3 = capabilities_.http3;
-#if defined(WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL) && defined(WINHTTP_PROTOCOL_FLAG_HTTP2)
-        if (http3 && !doujin::http3::registry().allow(host_name.get_ptr(), archive_range)) {
-            DWORD allowed = WINHTTP_PROTOCOL_FLAG_HTTP2;
-            if (WinHttpSetOption(request, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &allowed, sizeof allowed)) {
-                http3 = false;
-                protocols = archive_range ? "HTTP/1.x, HTTP/2 (host has not offered HTTP/3)"
-                                          : "HTTP/1.x, HTTP/2 (HTTP/3 stalled on this host)";
+        auto& versions = doujin::http3::registry();
+        const auto site_limit = versions.limit(host_name.get_ptr());
+        const auto allowed = doujin::http3::highest(capabilities_.highest, site_limit,
+                                                    versions.allow(host_name.get_ptr(), archive_range));
+        bool http3 = capabilities_.highest == doujin::http3::Version::http3;
+#ifdef WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
+        if (allowed < capabilities_.highest) {
+            DWORD lowered = protocol_flags(allowed);
+            if (WinHttpSetOption(request, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &lowered, sizeof lowered)) {
+                http3 = allowed == doujin::http3::Version::http3;
+                if (site_limit && *site_limit == allowed)
+                    protocols = allowed == doujin::http3::Version::http2 ? "HTTP/1.x, HTTP/2 (site limit)"
+                                                                         : "HTTP/1.x (site limit)";
+                else
+                    protocols = archive_range ? "HTTP/1.x, HTTP/2 (host has not offered HTTP/3)"
+                                              : "HTTP/1.x, HTTP/2 (HTTP/3 stalled on this host)";
             }
         }
 #endif
@@ -996,8 +1020,12 @@ private:
             range_error("response status");
         settle_slot(response, request);
         response.protocol = response_protocol(request);
-        if (std::string_view(response.protocol) == "HTTP/3" || doujin::http3::offers_h3(alt_svc(request)))
-            doujin::http3::registry().advertised(host_name.get_ptr());
+        const bool offered_h3 = std::string_view(response.protocol) == "HTTP/3" || doujin::http3::offers_h3(alt_svc(request));
+        if (offered_h3) versions.advertised(host_name.get_ptr());
+        if (const auto used = doujin::http3::version_of(response.protocol))
+            versions.observed(host_name.get_ptr(), *used, offered_h3,
+                              std::chrono::duration_cast<std::chrono::seconds>(
+                                  std::chrono::system_clock::now().time_since_epoch()).count());
         if (http3 && std::string_view(response.protocol) != "HTTP/3")
             if (const auto server = server_seconds(request)) {
                 const auto waited = std::chrono::duration<double>(response.headers_at - send_at).count();
@@ -1111,7 +1139,7 @@ private:
     const unsigned session_id_ = ++next_session_id_;
     mutable std::atomic<unsigned> requests_{0};
     mutable std::mutex cipher_mutex_;
-    HttpCapabilities capabilities_{"WinHTTP defaults", false};
+    HttpCapabilities capabilities_{"WinHTTP defaults", doujin::http3::Version::http1_1};
     std::string url_, referrer_, policy_;
     std::unique_ptr<MegaCipher> mega_cipher_;
     std::uint64_t mega_size_ = 0;
@@ -2244,6 +2272,14 @@ public:
     }
 };
 initquit_factory_t<KeptSessionsQuit> kept_sessions_quit;
+
+// The highest HTTP version settings at start; the sites' latched observations kept at exit.
+class HttpVersionsLifetime : public initquit {
+public:
+    void on_init() override { doujin::http_settings::load(); }
+    void on_quit() override { doujin::http_settings::save_history(); }
+};
+initquit_factory_t<HttpVersionsLifetime> http_versions_lifetime;
 
 // Every statistics sample of this session as tab-separated rows in <profile>\DoujinStyle\Statistics,
 // one file per session (the last ten kept), rewritten while samples change.

@@ -1,5 +1,6 @@
 #pragma once
 #include "http_user_agent.hpp"
+#include "http3_policy.hpp"
 #include "live_provider_trace.hpp"
 
 #include "mediafire_page.hpp"
@@ -164,6 +165,10 @@ class MediaFireHttp {
             referer.empty() ? WINHTTP_NO_REFERER : referer.c_str(), WINHTTP_DEFAULT_ACCEPT_TYPES,
             flags));
         if (!request.value) fail("request");
+        if (const auto limit = limits().limit(utf8(host)); limit && *limit < session_highest_) {
+            DWORD lowered = *limit >= http3::Version::http2 ? WINHTTP_PROTOCOL_FLAG_HTTP2 : 0;
+            WinHttpSetOption(request.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &lowered, sizeof lowered);
+        }
         DWORD disabled = WINHTTP_DISABLE_REDIRECTS;
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof disabled))
             fail("redirect configuration");
@@ -243,6 +248,7 @@ class MediaFireHttp {
     }
 
     Handle session_;
+    http3::Version session_highest_ = http3::Version::http2;
 
 public:
     explicit MediaFireHttp(const wchar_t* agent = http_user_agent, int timeout = 7000) {
@@ -253,8 +259,24 @@ public:
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session_.value) fail("session");
         if (!WinHttpSetTimeouts(session_.value, 6000, timeout, timeout, timeout)) fail("timeout configuration");
-        DWORD http2 = WINHTTP_PROTOCOL_FLAG_HTTP2;
-        WinHttpSetOption(session_.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http2, sizeof http2);
+        // The plugin's limits (http_settings.hpp); this client stops at HTTP/2 until the two WinHTTP clients are one.
+        session_highest_ = std::min(limits().global(), http3::Version::http2);
+        DWORD flags = session_highest_ == http3::Version::http2 ? WINHTTP_PROTOCOL_FLAG_HTTP2 : 0;
+        WinHttpSetOption(session_.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &flags, sizeof flags);
+    }
+
+    static const http3::Registry& limits() {
+        static const bool loaded = [] {
+            std::wstring text(8192, L'\0');
+            const auto length = GetEnvironmentVariableW(L"DOUJINSTYLE_HTTP_LIMITS", text.data(), static_cast<DWORD>(text.size()));
+            if (length && length < text.size()) {
+                text.resize(length);
+                http3::registry().load_worker_limits(utf8(text));
+            }
+            return true;
+        }();
+        (void)loaded;
+        return http3::registry();
     }
 
     nlohmann::json resolve(const nlohmann::json& args) {

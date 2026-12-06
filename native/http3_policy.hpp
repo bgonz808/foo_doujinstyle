@@ -63,7 +63,7 @@ inline Version highest(Version global, std::optional<Version> site_limit, bool h
 
 // The site a host belongs to: its last two labels, or three under a two-part public suffix.
 inline std::string site_of(std::string_view host) {
-    const auto key = host_key(host);
+    auto key = host_key(host);
     if (!key.empty() && key.find_first_not_of("0123456789.") == std::string::npos) return key;
     const auto last = key.rfind('.');
     if (last == std::string::npos || last == 0) return key;
