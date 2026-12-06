@@ -135,7 +135,7 @@ int main() {
     // Up to eight categories a kind; starts, next chunks and requests use four.
     static_assert(categories == 8 && priors == categories);
     assert(category_count(Kind::file_start) == 4 && category_count(Kind::seek) == 4);
-    assert(category_count(Kind::chunk) == 4 && category_count(Kind::request) == 4);
+    assert(category_count(Kind::chunk) == 4);
 
     // Stages: one category each, skipped ones counted apart, the starts' own times as the total.
     assert(category_count(Kind::stage) == 8);
@@ -219,4 +219,91 @@ int main() {
                             Kind::stage, Kind::headroom, Kind::cursor})
         assert(from_playback(kind));
     assert(!from_playback(Kind::paint));
+
+    // Flow control: each request's first byte and throughput, and each read window with its reason.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::first_byte)]) == "First byte");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::throughput)]) == "Throughput");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::window)]) == "Window");
+    assert(category_count(Kind::first_byte) == 2);
+    // One long streamed request's speed, apart from windowed requests.
+    assert(category_count(Kind::throughput) == 3 && std::string_view(category_names(Kind::throughput)[2]) == "Streamed");
+    assert(std::string_view(category_names(Kind::throughput)[0]) == "New connection (cold)");
+    // A start or seek read that reached past what was asked (it beats another round trip).
+    assert(category_count(Kind::window) == 6 &&
+           std::string_view(category_names(Kind::window)[5]) == "Start or seek reach");
+    // A streamed read: one long request serving a sequential reader.
+    assert(category_count(Kind::request) == 5 && std::string_view(category_names(Kind::request)[4]) == "Streamed");
+    assert(std::string_view(category_names(Kind::window)[0]) == "Link-limited");
+    assert(std::string_view(category_names(Kind::window)[1]) == "Demand-limited");
+    assert(measures_bytes(Kind::window) && !measures_bytes(Kind::throughput));
+
+    // Bytes a stream received that no reader read, by why the stream stopped.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::unused)]) == "Unused stream bytes");
+    assert(category_count(Kind::unused) == 4 && std::string_view(category_names(Kind::unused)[0]) == "Reader closed");
+    assert(measures_bytes(Kind::unused));
+
+    // Bytes requested again (a recent duplicate is waste; an older re-read is the cache's budget),
+    // and bytes a reader got without a request of its own.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::refetched)]) == "Refetched bytes");
+    assert(category_count(Kind::refetched) == 2 &&
+           std::string_view(category_names(Kind::refetched)[0]) == "Recent duplicate" &&
+           std::string_view(category_names(Kind::refetched)[1]) == "Re-read after eviction");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::saved)]) == "Saved bytes");
+    assert(category_count(Kind::saved) == 2 &&
+           std::string_view(category_names(Kind::saved)[0]) == "From cache or a stream" &&
+           std::string_view(category_names(Kind::saved)[1]) == "Joined a read in flight");
+    assert(measures_bytes(Kind::refetched) && measures_bytes(Kind::saved));
+
+    // How every HTTP request ended (time until it ended), host-agnostic.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::outcome)]) == "Request outcomes");
+    assert(category_count(Kind::outcome) == 7);
+    assert(std::string_view(category_names(Kind::outcome)[0]) == "Succeeded");
+    assert(std::string_view(category_names(Kind::outcome)[1]) == "Rate limited");
+    assert(std::string_view(category_names(Kind::outcome)[2]) == "File gone");
+    assert(std::string_view(category_names(Kind::outcome)[3]) == "Access denied");
+    assert(std::string_view(category_names(Kind::outcome)[4]) == "Server error");
+    assert(std::string_view(category_names(Kind::outcome)[5]) == "Connection failed");
+    assert(std::string_view(category_names(Kind::outcome)[6]) == "Cancelled (seek/stop)");
+    assert(!measures_bytes(Kind::outcome) && !measures_rate(Kind::outcome));
+    using doujin::stats::outcome_of_status;
+    assert(outcome_of_status(206, false) == 0 && outcome_of_status(200, false) == 0);
+    assert(outcome_of_status(429, false) == 1 && outcome_of_status(503, true) == 1);
+    assert(outcome_of_status(503, false) == 4 && outcome_of_status(500, false) == 4);
+    assert(outcome_of_status(404, false) == 2 && outcome_of_status(410, false) == 2);
+    assert(outcome_of_status(403, false) == 3 && outcome_of_status(401, false) == 3);
+
+    {
+        // The whole log as tab-separated rows with raw values, for reading outside foobar2000.
+        StartLog log;
+        Start request{};
+        request.us = 1500;
+        request.prior = static_cast<Prior>(1);
+        request.host = Host::mediafire;
+        request.storage = Storage::rar;
+        request.format = Format::flac;
+        request.kind = Kind::request;
+        request.outcome = Outcome::cancelled;
+        request.track = log.track("file://a.djt");
+        request.requests = 1;
+        request.bytes = 4096;
+        log.record(request);
+        Start rate = request;
+        rate.kind = Kind::throughput;
+        rate.us = 5000000;
+        rate.prior = static_cast<Prior>(2);
+        rate.outcome = Outcome::completed;
+        rate.track = no_track;
+        log.record(rate);
+        Start file{};
+        file.us = 2000;
+        file.kind = Kind::file_start;
+        file.stages = {1, 2, 3, 0, 0, 0, 0, 0};
+        log.record(file);
+        assert(export_rows(log, "reads") ==
+               std::string(export_header) +
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\n");
+    }
+    assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 }

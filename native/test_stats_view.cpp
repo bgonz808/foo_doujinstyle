@@ -121,6 +121,13 @@ int main() {
     assert(has_mib && byte_plot.boxes[stats::priors]);
     assert(charts::zoom(all_bytes, 0.5, 10, bytes).low == 1024);  // clamped to the bytes axis
     assert(charts::full_view().low == 100);                         // time stays the default
+    // Throughput: the bytes grid, labelled per second.
+    const auto& rate = charts::rate_axis;
+    const auto rate_plot = charts::lay_out(bin_samples(windows), charts::full_view(rate), 0, 600, 0, 100, measure, 4,
+                                           false, rate);
+    bool has_rate = false;
+    for (const auto& mark : rate_plot.grid) has_rate |= mark.label == "1 MiB/s";
+    assert(has_rate);
 
     // Any of eight categories draws: a sample in the seventh is counted, stacked and boxed.
     const std::vector<Timed> seventh{{1'100'000, static_cast<Prior>(6)}, {1'200'000, Prior::cached}};
@@ -161,4 +168,15 @@ int main() {
         for (const auto count : bar.censored) hollow += count;
     assert(hollow == 2);  // the two cancellations, at their cancel time; the failure never
     assert(!plot.km_median);  // nothing cancelled: no corrected median
+
+    {
+        // Box-and-whisker rows pack: each box (whiskers included) joins the first row it clears by the
+        // gap, in series order; boxes that overlap take new rows; the pooled box comes last.
+        using doujin::charts::pack_rows;
+        assert((pack_rows({{10, 30}, {40, 60}, {25, 45}, {70, 90}, {0, 100}}, 4) == std::vector<int>{0, 0, 1, 0, 2}));
+        assert((pack_rows({{10, 30}, {33, 50}}, 4) == std::vector<int>{0, 1}));  // within the gap: apart
+        assert((pack_rows({{10, 30}, {35, 50}}, 4) == std::vector<int>{0, 0}));
+        assert((pack_rows({{50, 60}, {10, 20}}, 4) == std::vector<int>{0, 0}));  // order of x does not matter
+        assert(pack_rows({}, 4).empty());
+    }
 }

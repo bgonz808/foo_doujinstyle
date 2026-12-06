@@ -8,6 +8,7 @@
 // Thread-safe: decoders record, the preferences page reads.
 #include "sparse_histogram.hpp"
 #include "trace_time.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -33,7 +34,10 @@ enum class Host : std::uint8_t { mediafire, mega, direct };
 enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
-enum class Kind : std::uint8_t { file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint };
+enum class Kind : std::uint8_t {
+    file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window, unused,
+    refetched, saved, outcome
+};
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
@@ -45,7 +49,8 @@ inline constexpr std::array<const char*, priors> prior_names{"Nothing known", "W
 inline constexpr std::array<const char*, priors> chunk_category_names{"Joined a read in flight", "New request",
                                                                       "New connection", "Retried", "", "", "", ""};
 inline constexpr std::array<const char*, priors> request_category_names{"Reused connection", "New connection",
-                                                                        "Link resolution", "Retried", "", "", "", ""};
+                                                                        "Link resolution", "Retried", "Streamed",
+                                                                        "", "", ""};
 // A start's stages, in order; "Other" is the time between them.
 inline constexpr std::array<const char*, priors> stage_names{"Link resolution", "Archive directory", "Member open",
                                                              "Decoder open", "Decoder initialization",
@@ -58,13 +63,50 @@ inline constexpr std::array<const char*, priors> cursor_category_names{"Sequenti
 inline constexpr std::array<const char*, priors> paint_category_names{"Results list", "Album art", "Statistics chart",
                                                                       "Search updates", "", "", "", ""};
 
-// Cursor samples are bytes (the window asked for); every other kind is microseconds.
-inline bool measures_bytes(Kind kind) { return kind == Kind::cursor; }
+inline constexpr std::array<const char*, priors> first_byte_category_names{"New connection", "Reused connection",
+                                                                           "", "", "", "", "", ""};
+inline constexpr std::array<const char*, priors> throughput_category_names{"New connection (cold)",
+                                                                           "Reused connection (warm)", "Streamed",
+                                                                           "", "", "", "", ""};
+// Why a read window has its size.
+// Unused stream bytes: bytes = received, requests = readers that read from the stream.
+inline constexpr std::array<const char*, priors> unused_category_names{"Reader closed", "Reader moved away",
+                                                                       "Reader idle", "Stream ended", "", "", "", ""};
+// Refetched bytes: requested again recently (waste) or after eviction (the budget's cost).
+inline constexpr std::array<const char*, priors> refetched_category_names{"Recent duplicate", "Re-read after eviction",
+                                                                          "", "", "", "", "", ""};
+// Saved bytes: one sample per reader as it closes; bytes = all it read, requests = its reads.
+inline constexpr std::array<const char*, priors> saved_category_names{"From cache or a stream", "Joined a read in flight",
+                                                                      "", "", "", "", "", ""};
+// Request outcomes: how each HTTP request ended (status codes in the legend tooltips).
+inline constexpr std::array<const char*, priors> outcome_category_names{"Succeeded", "Rate limited", "File gone",
+                                                                        "Access denied", "Server error",
+                                                                        "Connection failed", "Cancelled (seek/stop)", ""};
+inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
+                                                                       "Maximum", "Reader's own",
+                                                                       "Start or seek reach", "", ""};
+
+// Cursor and Window samples are bytes; Throughput is bytes per second; every other kind is microseconds.
+inline bool measures_bytes(Kind kind) {
+    return kind == Kind::cursor || kind == Kind::window || kind == Kind::unused || kind == Kind::refetched ||
+           kind == Kind::saved;
+}
+inline bool measures_rate(Kind kind) { return kind == Kind::throughput; }
 
 inline bool from_playback(Kind kind) { return kind != Kind::paint; }
 
 // How many of the categories a kind uses (the legend shows these).
-inline std::size_t category_count(Kind kind) { return kind == Kind::stage ? 8 : 4; }
+inline std::size_t category_count(Kind kind) {
+    switch (kind) {
+    case Kind::stage: return 8;
+    case Kind::window: return 6;
+    case Kind::outcome: return 7;
+    case Kind::request: return 5;
+    case Kind::throughput: return 3;
+    case Kind::first_byte: case Kind::refetched: case Kind::saved: return 2;
+    default: return 4;
+    }
+}
 
 inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::chunk || kind == Kind::headroom) return chunk_category_names;
@@ -72,13 +114,31 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::stage) return stage_names;
     if (kind == Kind::cursor) return cursor_category_names;
     if (kind == Kind::paint) return paint_category_names;
+    if (kind == Kind::first_byte) return first_byte_category_names;
+    if (kind == Kind::throughput) return throughput_category_names;
+    if (kind == Kind::window) return window_category_names;
+    if (kind == Kind::unused) return unused_category_names;
+    if (kind == Kind::refetched) return refetched_category_names;
+    if (kind == Kind::saved) return saved_category_names;
+    if (kind == Kind::outcome) return outcome_category_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 9> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
-                                                       "Stage", "Headroom", "Cursor", "Paint"};
+inline constexpr std::array<const char*, 16> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+                                                        "Stage", "Headroom", "Cursor", "Paint", "First byte",
+                                                        "Throughput", "Window", "Unused stream bytes",
+                                                        "Refetched bytes", "Saved bytes", "Request outcomes"};
+
+// The outcome category of an HTTP status (Succeeded for 2xx); a 503 with Retry-After is a rate limit.
+inline int outcome_of_status(unsigned status, bool retry_after) {
+    if (status >= 200 && status < 300) return 0;
+    if (status == 429 || (status == 503 && retry_after)) return 1;
+    if (status == 404 || status == 410) return 2;
+    if (status == 401 || status == 403) return 3;
+    return 4;
+}
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();
@@ -324,6 +384,14 @@ public:
         ++generation_;
     }
 
+    // Every kept start with its track's path, in recording order.
+    template <class Visit>
+    void visit(Visit visit) const {
+        std::lock_guard lock(mutex_);
+        for (const auto& start : starts_)
+            visit(start, start.track < paths_.size() ? std::string_view(paths_[start.track]) : std::string_view{});
+    }
+
     // Counts every change; size() stops changing once the log holds its cap.
     std::uint64_t generation() const {
         std::lock_guard lock(mutex_);
@@ -373,4 +441,31 @@ private:
     std::vector<std::uint32_t> free_tracks_;                        // ids to reuse
     std::unordered_map<std::string_view, std::uint32_t> track_ids_; // views of paths_
 };
+
+inline constexpr const char* export_header =
+    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\n";
+
+// The whole log as tab-separated rows with raw values (UTF-8), one per start, in recording order.
+inline std::string export_rows(const StartLog& log, std::string_view name) {
+    static constexpr std::array<const char*, 3> outcomes{"completed", "cancelled", "failed"};
+    const auto named = [](const auto& names, auto value) { return std::string(names[static_cast<std::size_t>(value)]); };
+    std::string text = export_header;
+    std::size_t n = 0;
+    log.visit([&](const Start& start, std::string_view path) {
+        std::string stages;
+        if (start.outcome == Outcome::completed && (start.kind == Kind::file_start || start.kind == Kind::cue_track))
+            for (std::size_t at = 0; at < start.stages.size(); ++at)
+                stages += (at ? "," : "") + std::to_string(start.stages[at]);
+        std::string reference(path);
+        std::replace_if(reference.begin(), reference.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+        text += std::string(name) + '\t' + std::to_string(++n) + '\t' + named(kind_names, start.kind) + '\t' +
+                named(category_names(start.kind), start.prior) + '\t' + named(host_names, start.host) + '\t' +
+                named(storage_names, start.storage) + '\t' + named(format_names, start.format) + '\t' +
+                named(outcomes, start.outcome) + '\t' + std::to_string(start.us) + '\t' +
+                (measures_bytes(start.kind) ? "B" : measures_rate(start.kind) ? "B/s" : "us") + '\t' +
+                std::to_string(start.bytes) + '\t' + std::to_string(start.requests) + '\t' + stages + '\t' +
+                reference + '\n';
+    });
+    return text;
+}
 }  // namespace doujin::stats

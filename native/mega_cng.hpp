@@ -92,7 +92,7 @@ public:
             throw std::runtime_error("Windows MEGA AES block encryption failed");
     }
     template<class Buffer> void decrypt(std::uint64_t offset, Buffer& bytes) const {
-        decrypt_range(link_, offset, bytes, [this](std::string& blocks) { encrypt(blocks); });
+        decrypt_pieces(link_, offset, bytes, [this](std::string& blocks) { encrypt(blocks); });
     }
 private:
     MegaLink link_;

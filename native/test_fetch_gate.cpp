@@ -252,4 +252,15 @@ int main() {
         lanes.end(converting);
         static_assert(doujin::archive_lanes == 3);
     }
+    {
+        // Playback and conversion reads reach past what they ask, start and seek windows included
+        // (a stored member's start reads a fixed start window, not an exact read); metadata and
+        // background reads stay as asked.
+        using doujin::ReadClass;
+        assert(doujin::reaches(ReadClass::interactive));
+        assert(doujin::reaches(ReadClass::streaming));
+        assert(doujin::reaches(ReadClass::bulk));
+        assert(!doujin::reaches(ReadClass::metadata));
+        assert(!doujin::reaches(ReadClass::background));
+    }
 }

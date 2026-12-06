@@ -905,7 +905,10 @@ private:
 // contrast uses system colours and hatching, so a category never depends on colour alone.
 class StatsChart {
 public:
-    enum class What { first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint };
+    enum class What {
+        first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint,
+        first_byte, throughput, window, unused, refetched, saved, outcome
+    };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
     bool dark = false;
@@ -929,11 +932,14 @@ public:
 
     // Next chunks and requests live in the read log; starts and seeks in the start log.
     bool reads() const {
-        return what == What::next_chunk || what == What::requests || what == What::headroom || what == What::cursor;
+        return what == What::next_chunk || what == What::requests || what == What::headroom || what == What::cursor ||
+               what == What::first_byte || what == What::throughput || what == What::window || what == What::unused ||
+               what == What::refetched || what == What::saved || what == What::outcome;
     }
     // Cursors are bytes; everything else is time.
     const doujin::charts::Axis& axis() const {
-        return doujin::stats::measures_bytes(kind()) ? doujin::charts::bytes_axis : doujin::charts::time_axis;
+        return doujin::stats::measures_rate(kind()) ? doujin::charts::rate_axis
+             : doujin::stats::measures_bytes(kind()) ? doujin::charts::bytes_axis : doujin::charts::time_axis;
     }
     doujin::stats::StartLog& log() const {
         return what == What::paint ? doujin::paint_log : reads() ? doujin::read_log : doujin::start_log;
@@ -943,12 +949,19 @@ public:
         return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
              : what == What::requests ? Kind::request : what == What::headroom ? Kind::headroom
              : what == What::cursor ? Kind::cursor : what == What::paint ? Kind::paint
+             : what == What::first_byte ? Kind::first_byte : what == What::throughput ? Kind::throughput
+             : what == What::window ? Kind::window : what == What::unused ? Kind::unused
+             : what == What::refetched ? Kind::refetched : what == What::saved ? Kind::saved
+             : what == What::outcome ? Kind::outcome
              : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
         return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
              : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes"
-             : what == What::cursor ? L" fetches" : what == What::paint ? L" repaints" : L" starts";
+             : what == What::cursor || what == What::window ? L" fetches" : what == What::paint ? L" repaints"
+             : what == What::first_byte || what == What::throughput ? L" requests"
+             : what == What::unused ? L" streams" : what == What::refetched || what == What::outcome ? L" requests"
+             : what == What::saved ? L" reader samples" : L" starts";
     }
     // Paints count only while they are shown (the chart's own repaints are then not recorded).
     std::uint64_t generation() const {
@@ -1031,6 +1044,7 @@ private:
     using Series = std::array<doujin::stats::Bins, doujin::stats::priors + 1>;
     struct Row {
         int top, bottom, series;  // series: a prior, or priors for all shown
+        int low, high;            // its box, whiskers included
     };
     struct Colors {
         COLORREF surface, text, muted, grid;
@@ -1041,6 +1055,7 @@ private:
     static std::wstring time(double us) { return wide(doujin::trace_duration(us / 1e6)); }
     // A sample value as the kind measures it: a time, or bytes in IEC units.
     std::wstring value(double sample) const {
+        if (doujin::stats::measures_rate(kind())) return wide(doujin::charts::iec_label(sample) + "/s");
         return doujin::stats::measures_bytes(kind()) ? wide(doujin::charts::iec_label(sample)) : time(sample);
     }
 
@@ -1347,7 +1362,8 @@ private:
             }
             int row = -1;
             for (const auto& band : rows_)
-                if (y >= band.top - 1 && y <= band.bottom + 1) row = band.series;
+                if (y >= band.top - 1 && y <= band.bottom + 1 && x >= band.low - 3 && x <= band.high + 3)
+                    row = band.series;
             int bar = -1, end = 0;
             if (row < 0) {
                 for (std::size_t i = 0; i < plot_.bars.size(); ++i)
@@ -1458,9 +1474,24 @@ private:
         right_ = client.right - ends * (end_width + 4) - (ends ? 4 : 0);
         end_left_[0] = end_left_[1] = -1000;
         const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
+        const auto view = current();
+        const auto measure = [&](std::string_view label) { return extent(wide(label)).cx; };
+        const auto boxes = doujin::charts::lay_out(binned_, view, left_, right_, 0, 100, measure, 6,
+                                                   cancelled_at_time_, axis()).boxes;
+        std::vector<std::pair<int, int>> spans;
+        std::vector<std::size_t> spanned;
+        for (std::size_t series = 0; series < boxes.size(); ++series)
+            if (boxes[series]) {
+                spans.push_back({boxes[series]->low, boxes[series]->high});
+                spanned.push_back(series);
+            }
+        const auto packed = doujin::charts::pack_rows(spans, 4);
+        std::array<int, doujin::stats::priors + 1> box_row{};
         int rows = 0;
-        for (std::size_t prior = 0; prior < doujin::stats::priors; ++prior) rows += series_[prior].total() ? 1 : 0;
-        if (rows > 1) ++rows;  // all shown, only beside two or more categories
+        for (std::size_t i = 0; i < packed.size(); ++i) {
+            box_row[spanned[i]] = packed[i];
+            rows = std::max(rows, packed[i] + 1);
+        }
         const int band_top = legend_top + text_height + 4;
         const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
         rows_.clear();
@@ -1471,19 +1502,17 @@ private:
             return;
         }
         plot_bottom_ = bottom;
-        const auto view = current();
         const LayoutKey key{view.low, view.high, left_, right_, top, bottom, text_height, cancelled_at_time_};
         if (layout_key_ != key) {  // hover and focus repaints reuse the last layout
-            plot_ = doujin::charts::lay_out(binned_, view, left_, right_, top, bottom,
-                                            [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
+            plot_ = doujin::charts::lay_out(binned_, view, left_, right_, top, bottom, measure, 6,
                                             cancelled_at_time_, axis());
             layout_key_ = key;
         }
-        // Box and whiskers on the same axis: one row per category with data, then all shown.
-        int band = band_top;
+        // Box and whiskers on the same axis, packed into as few rows as their overlaps need.
         for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
             const auto& box = plot_.boxes[series];
             if (!box) continue;
+            const int band = band_top + box_row[series] * (row_height + 2);
             const bool category = series < doujin::stats::priors;
             const auto color = category ? palette.series[series] : palette.text;
             const int mid = band + row_height / 2;
@@ -1494,9 +1523,9 @@ private:
                                palette.hatch ? hatches[series] : -1);
             else outline(box->q1, band, std::max(box->q3, box->q1 + 2) + 1, band + row_height + 1, palette.text);
             fill({box->median - 1, band - 1, box->median + 1, band + row_height + 1}, palette.text);
-            if (static_cast<int>(series) == hover_row_) line(left_, band + row_height + 1, right_, band + row_height + 1, palette.grid);
-            rows_.push_back({band, band + row_height, static_cast<int>(series)});
-            band += row_height + 2;
+            if (static_cast<int>(series) == hover_row_)
+                line(box->low, band + row_height + 1, box->high, band + row_height + 1, palette.grid);
+            rows_.push_back({band, band + row_height, static_cast<int>(series), box->low, box->high});
         }
         for (const auto& mark : plot_.grid) {
             line(mark.x, top, mark.x, bottom, palette.grid);
@@ -1868,7 +1897,9 @@ private:
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
                                          L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
-                                         L"Buffer headroom", L"Cursor", L"Paint"});
+                                         L"Buffer headroom", L"Cursor", L"Paint", L"First byte", L"Throughput",
+                                         L"Window", L"Unused stream bytes", L"Refetched bytes",
+                                         L"Saved bytes", L"Request outcomes"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -1887,7 +1918,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 9));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 16));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
