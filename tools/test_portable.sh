@@ -12,6 +12,18 @@ case "$PORTABLE_CPP_OPT" in
   *) echo 'PORTABLE_CPP_OPT must be 0 or 1' >&2; exit 2 ;;
 esac
 echo "PORTABLE-METRIC cpp_optimization=$PORTABLE_CPP_OPT"
+# Every C++ test is built and run by this script, in any folder.
+unlisted=()
+while IFS= read -r test; do
+  name=$(basename "$test" .cpp)
+  grep -qE "($test|^linked_test ${name#test_}( |$))" tools/test_portable.sh || unlisted+=("$test")
+done < <(find native -name 'test_*.cpp' -not -path 'native/fuzz/*' | LC_ALL=C sort)
+if (( ${#unlisted[@]} )); then
+  printf 'C++ tests this script does not build and run:\n' >&2
+  printf '  %s\n' "${unlisted[@]}" >&2
+  exit 1
+fi
+echo "PORTABLE-METRIC cpp_tests=$(find native -name 'test_*.cpp' -not -path 'native/fuzz/*' | wc -l)"
 mkdir -p build-linux/sqlite
 coverage_flags=()
 if [[ "${PORTABLE_COVERAGE:-0}" == 1 ]]; then
