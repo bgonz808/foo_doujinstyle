@@ -680,12 +680,12 @@ std::string response_referrer_policy(HINTERNET request) {
 }
 
 std::string redirect_url(std::string_view base, const std::wstring& location) {
-    wchar_t combined[8193]{};
-    DWORD length = static_cast<DWORD>(std::size(combined));
+    std::vector<wchar_t> combined(8193);
+    DWORD length = static_cast<DWORD>(combined.size());
     const auto wide = http_wide(base);
-    if (FAILED(UrlCombineW(wide.c_str(), location.c_str(), combined, &length, URL_DONT_ESCAPE_EXTRA_INFO)))
+    if (FAILED(UrlCombineW(wide.c_str(), location.c_str(), combined.data(), &length, URL_DONT_ESCAPE_EXTRA_INFO)))
         throw exception_io_data("Invalid HTTP redirect location");
-    pfc::stringcvt::string_utf8_from_wide utf8(combined);
+    pfc::stringcvt::string_utf8_from_wide utf8(combined.data());
     std::string url(utf8.get_ptr());
     url.resize(url.find('#') == url.npos ? url.size() : url.find('#'));
     as_io([&] { doujin::validate_url(url); });
@@ -902,6 +902,7 @@ private:
         parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength = static_cast<DWORD>(-1);
         if (!WinHttpCrackUrl(wide.c_str(), static_cast<DWORD>(wide.size()), 0, &parts))
             range_error("URL parsing");
+        if (!parts.lpszHostName || !parts.dwHostNameLength) throw exception_io_data("The link has no host name");
         const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
         if (doujin::live_smoke_enabled()) {
             const pfc::stringcvt::string_utf8_from_wide host_utf8(host.c_str());
@@ -914,8 +915,8 @@ private:
             response.trace_label = "DoujinStyle: HTTP " + std::to_string(session_id_) + "." +
                 std::to_string(++requests_) + " " + response.trace_context + " host=" + host_utf8.get_ptr();
         }
-        std::wstring path = parts.dwUrlPathLength ? std::wstring(parts.lpszUrlPath, parts.dwUrlPathLength) : L"/";
-        if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+        std::wstring path = parts.lpszUrlPath && parts.dwUrlPathLength ? std::wstring(parts.lpszUrlPath, parts.dwUrlPathLength) : L"/";
+        if (parts.lpszExtraInfo && parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
         const DWORD flags = (parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) |
             WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY;
         if(response.live) response.live->failure_stage="connection_setup";
@@ -2643,6 +2644,7 @@ class DeflatedMember {
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
+        std::vector<unsigned char> output = std::vector<unsigned char>(64 * 1024);
     };
 
 public:
@@ -2670,7 +2672,7 @@ public:
 
     void build_checkpoints(threaded_process_status& progress, abort_callback& abort) {
         if (!checkpoints_.can_persist()) throw exception_io_data("Archive supplied no strong revision validator");
-        std::array<unsigned char, 64 * 1024> buffer{};
+        std::vector<unsigned char> buffer(64 * 1024);
         std::uint64_t checked = 0;
         for (;;) {
             abort.check();
@@ -2786,7 +2788,7 @@ private:
             lane.input_used = 0;
         }
         abort.check();
-        std::array<unsigned char, 64 * 1024> output;
+        auto& output = lane.output;
         const auto next = checkpoints_.next_after(lane.ready);
         if (api_.supports_checkpoints() && lane.ready + output.size() >= next && lane.next_checkpoint == 0)
             lane.next_checkpoint = next;

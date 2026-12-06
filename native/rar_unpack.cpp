@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <new>
 
 namespace {
@@ -127,8 +128,9 @@ std::optional<std::string> doujin::rar::unpack(std::string_view packed, unsigned
     output.reserve(static_cast<std::size_t>(size));
     Context context{packed, 0, &output, size, false};
     try {
-        ComprDataIO io;
-        Unpack unpacker(&io);
+        const auto io = std::make_unique<ComprDataIO>();
+        const auto unpacker_owner = std::make_unique<Unpack>(io.get());
+        auto& unpacker = *unpacker_owner;
         // A 4 MiB window covers every distance inside a non-solid member up to unpack_limit.
         unpacker.Init(unpack_limit, false);
         unpacker.SetDestSize(static_cast<int64>(size));

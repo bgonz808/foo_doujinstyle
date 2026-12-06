@@ -292,7 +292,7 @@ public:
         std::set<std::string> taken;
         for (const auto& path : sheets) {
             const auto& sheet = get(get(archive_, "cue_sheets"), path.c_str());
-            std::vector<std::pair<std::string, CueTrack>> tracks;
+            std::vector<std::pair<std::string, CueTrack>> sheet_tracks;
             for (const auto& file : get(sheet, "files")) {
                 const auto member = std::string(text(get(file, "member")));
                 if (member.empty() || !taken.insert(member).second) continue;
@@ -310,11 +310,11 @@ public:
                     track.album_performer = text(get(sheet, "performer"));
                     track.genre = text(get(sheet, "genre"));
                     track.date = text(get(sheet, "date"));
-                    tracks.emplace_back(member, std::move(track));
+                    sheet_tracks.emplace_back(member, std::move(track));
                 }
             }
-            if (tracks.empty()) continue;
-            claimed.push_back(std::move(tracks));
+            if (sheet_tracks.empty()) continue;
+            claimed.push_back(std::move(sheet_tracks));
             const auto& number = get(sheet, "disc_number");
             declared.push_back(number.is_number_unsigned() ? number.get<unsigned>() : 0);
         }
@@ -363,8 +363,8 @@ public:
         };
         std::map<std::string, Texts> tags;
         const auto source_tags = merge("tags");
-        for (const auto& [name, values] : source_tags.items())
-            tags[upper_ascii(name)] = unique_values(strings(values));
+        for (const auto& [label, values] : source_tags.items())
+            tags[upper_ascii(label)] = unique_values(strings(values));
         const auto stream = merge("metadata");
         const auto preferred = [&](std::initializer_list<const char*> names, Json fallback = nullptr) {
             for (const auto name : names) if (!tags[name].empty()) return Json(tags[name].front());

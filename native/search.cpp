@@ -2080,6 +2080,7 @@ void launch_process(const fs::path& launcher, const fs::path& profile, std::wstr
 
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    if (!size) throw std::runtime_error("Could not set up the search worker handles.");
     std::vector<unsigned char> attributes(size);
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
@@ -2788,7 +2789,8 @@ public:
             self->window_ = window;
         }
         if (!self) return FALSE;
-        const auto keep_alive = self->shared_from_this();
+        const auto keep_alive = self->weak_from_this().lock();
+        if (!keep_alive) return FALSE;
         try { return self->message(message, wp, lp); }
         catch (const std::exception& e) { self->report_error(e.what()); }
         catch (...) { self->report_error("Could not start or read the DoujinStyle search."); }
@@ -3730,8 +3732,8 @@ private:
             const auto list = GetDlgItem(window_, id_results), grid = GetDlgItem(window_, id_grid);
             const auto active = !index_visible_ ? (view_ == list_view ? list : grid) : nullptr;
             if (active) SendMessageW(active, WM_SETREDRAW, FALSE, 0);
-            SendMessageW(list, LB_RESETCONTENT, 0, 0);
-            ListView_SetItemCountEx(grid, 0, 0);
+            if (list) SendMessageW(list, LB_RESETCONTENT, 0, 0);
+            if (grid) ListView_SetItemCountEx(grid, 0, 0);
             visible_ = std::move(projection.indices);
             std::vector<int> selected;
             int focused = -1, top = -1;
@@ -3744,8 +3746,10 @@ private:
                 insert_result(index);
                 visible_row(index).changed = false;
             }
-            ListView_SetItemCountEx(grid, static_cast<int>(visible_.size()), 0);
-            ListView_Arrange(grid, LVA_DEFAULT);
+            if (grid) {
+                ListView_SetItemCountEx(grid, static_cast<int>(visible_.size()), 0);
+                ListView_Arrange(grid, LVA_DEFAULT);
+            }
             apply_selection(selected, focused, top);
             if (active) SendMessageW(active, WM_SETREDRAW, TRUE, 0);
             InvalidateRect(list, nullptr, TRUE);
@@ -3846,7 +3850,7 @@ private:
         const auto manager = playlist_manager::get();
         auto playlist = manager->get_active_playlist();
         if (playlist == pfc_infinite) {
-            playlist = manager->get_playlist_count() ? 0 : manager->create_playlist("Default", pfc_infinite, pfc_infinite);
+            playlist = manager->get_playlist_count() ? 0 : manager->create_playlist("Default", pfc::infinite_size, pfc::infinite_size);
             manager->set_active_playlist(playlist);
         }
         const auto first = manager->playlist_get_item_count(playlist);
@@ -3904,7 +3908,8 @@ private:
     static LRESULT CALLBACK result_input(HWND list, UINT msg, WPARAM wp, LPARAM lp,
                                           UINT_PTR subclass, DWORD_PTR reference) noexcept {
         auto self = reinterpret_cast<SearchDialog*>(reference);
-        const auto keep_alive = self->shared_from_this();
+        const auto keep_alive = self->weak_from_this().lock();
+        if (!keep_alive) return DefSubclassProc(list, msg, wp, lp);
         try {
             if (msg == WM_PAINT) {  // paint-time statistics
                 const auto began = std::chrono::steady_clock::now();
@@ -4244,7 +4249,7 @@ private:
         update_filter_options();
         project_results(entry.position);
         SetDlgItemTextW(window_, id_log, entry.log.c_str());
-        SendDlgItemMessageW(window_, id_log, EM_SETSEL, -1, -1);
+        SendDlgItemMessageW(window_, id_log, EM_SETSEL, static_cast<WPARAM>(-1), -1);
         SendDlgItemMessageW(window_, id_log, EM_SCROLLCARET, 0, 0);
         update_results_label();
         show_index(false);
@@ -4716,8 +4721,9 @@ private:
                 auto& item = reinterpret_cast<NMLVDISPINFOW*>(lp)->item;
                 if (item.iItem >= 0 && static_cast<std::size_t>(item.iItem) < visible_.size()) {
                     auto& row = visible_row(item.iItem);
-                    if ((item.mask & LVIF_TEXT) && item.pszText && item.cchTextMax > 0)
-                        lstrcpynW(item.pszText, tile_label(row).c_str(), item.cchTextMax);
+                    if ((item.mask & LVIF_TEXT) && item.pszText && item.cchTextMax > 0 &&
+                        !lstrcpynW(item.pszText, tile_label(row).c_str(), item.cchTextMax))
+                        item.pszText[0] = L'\0';
                     if (item.mask & LVIF_IMAGE) item.iImage = tile_slot(row);
                 }
             } else if (notice->code == LVN_ODFINDITEMW) {
@@ -4751,7 +4757,8 @@ private:
                         (row.rank.empty() ? L"" : L"\n" + row.rank) + (row.tags.empty() ? L"" : L"\n" + row.tags);
                     if (doujin::match_result(row, result_filter_, search_running_, compare_text) ==
                         doujin::FilterMatch::pending) text += L"\nChecking metadata or track availability";
-                    lstrcpynW(note->pszText, text.c_str(), note->cchTextMax);
+                    if (note->pszText && note->cchTextMax > 0 && !lstrcpynW(note->pszText, text.c_str(), note->cchTextMax))
+                        note->pszText[0] = L'\0';
                 }
             }
             break;

@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -11,6 +12,11 @@ inline std::string archive_suffix(std::string_view bytes) {
     if (bytes.starts_with("7z\xbc\xaf\x27\x1c")) return ".7z";
     if (bytes.starts_with("\x1f\x8b")) return ".gz";
     throw std::runtime_error("Archive has an unsupported or invalid signature");
+}
+
+inline std::string received_suffix(const std::optional<std::string>& suffix) {
+    if (!suffix) throw std::runtime_error("The MEGA file is empty");
+    return *suffix;
 }
 
 inline std::string safe_filename(std::string_view filename, std::string_view id, std::string_view extension) {
@@ -42,9 +48,9 @@ inline std::string safe_filename(std::string_view filename, std::string_view id,
         const auto cap = std::min<std::size_t>(150, base.size());
         std::size_t at = 0, safe = 0;
         while (at < cap) {
-            const auto first = static_cast<unsigned char>(base[at]);
-            const std::size_t width = first < 0x80 ? 1 : (first & 0xe0) == 0xc0 ? 2 :
-                (first & 0xf0) == 0xe0 ? 3 : (first & 0xf8) == 0xf0 ? 4 : 0;
+            const auto lead = static_cast<unsigned char>(base[at]);
+            const std::size_t width = lead < 0x80 ? 1 : (lead & 0xe0) == 0xc0 ? 2 :
+                (lead & 0xf0) == 0xe0 ? 3 : (lead & 0xf8) == 0xf0 ? 4 : 0;
             if (!width || width > cap - at) break;
             bool valid = true;
             for (std::size_t i = 1; i < width; ++i)

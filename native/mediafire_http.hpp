@@ -51,6 +51,7 @@ inline ContentRange check_mediafire_range(std::string_view range, std::string_vi
 #include <winhttp.h>
 #include <array>
 #include <type_traits>
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -148,6 +149,7 @@ class MediaFireHttp {
         parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength = static_cast<DWORD>(-1);
         if (!WinHttpCrackUrl(address.c_str(), static_cast<DWORD>(address.size()), 0, &parts))
             fail("URL parsing");
+        if (!parts.lpszHostName || !parts.dwHostNameLength) throw std::runtime_error("The link has no host name");
         const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
         live_smoke::Observation observation;
         live_smoke::Scope scope(live_smoke_enabled()?&observation:nullptr);
@@ -330,7 +332,7 @@ public:
                 if (!encoding.empty() && encoding != "identity")
                     throw std::runtime_error("MediaFire archive was unexpectedly encoded");
                 mediafire::LengthValidator length(utf8(header(request, WINHTTP_QUERY_CONTENT_LENGTH)));
-                std::array<char, 65536> chunk{};
+                std::vector<char> chunk(65536);
                 while (true) {
                     DWORD n = 0;
                     if (!live_smoke::read(request, chunk.data(), static_cast<DWORD>(chunk.size()), &n))
@@ -507,7 +509,7 @@ public:
             [cap](HINTERNET request, DWORD status) -> std::pair<unsigned, std::string> {
                 if (status != 200) return {status, {}};
                 const auto encoding = header(request, WINHTTP_QUERY_CONTENT_ENCODING);
-                if (!encoding.empty() && lstrcmpiW(encoding.c_str(), L"identity") != 0)
+                if (!encoding.empty() && lower_ascii(utf8(encoding)) != "identity")
                     throw std::runtime_error("Unexpected encoding in catalog JSON response");
                 return {status, read(request, cap)};
             });

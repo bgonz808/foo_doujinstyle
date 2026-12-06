@@ -189,8 +189,9 @@ inline std::string id3_text(std::string_view bytes, unsigned encoding) {
     } else {
         if (bytes.size() % 2) return {};
         auto little = encoding == 1;
-        if (encoding == 1 && (bytes.starts_with("\xfe\xff") || bytes.starts_with("\xff\xfe"))) {
-            little = bytes.starts_with("\xff\xfe");
+        const auto bom = encoding == 1 ? bytes.substr(0, 2) : std::string_view{};
+        if (bom == "\xff\xfe" || bom == "\xfe\xff") {
+            little = bom == "\xff\xfe";
             bytes.remove_prefix(2);
         }
         const auto read = [&] {

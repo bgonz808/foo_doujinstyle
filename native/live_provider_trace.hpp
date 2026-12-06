@@ -29,6 +29,7 @@ inline bool live_smoke_host(std::string_view host) {
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 namespace doujin {
 inline bool live_flag(const wchar_t* name) {
     wchar_t value[4]{};
@@ -142,13 +143,15 @@ struct Observation {
     }
     ~Observation() {
         if(!enabled) return;
-        const auto end_qpc=qpc();
+        try { write_line(qpc()); } catch (...) {}
+    }
+    void write_line(long long end_qpc) const {
         // Only validated host labels, numbers and hashes. No URL, path, headers or media.
         std::lock_guard lock(log_lock);
-        wchar_t path[32768]{};
-        const auto n=GetEnvironmentVariableW(L"DOUJIN_LIVE_HTTP_LOG",path,32768);
+        std::vector<wchar_t> path(32768);
+        const auto n=GetEnvironmentVariableW(L"DOUJIN_LIVE_HTTP_LOG",path.data(),static_cast<DWORD>(path.size()));
         std::FILE* target=nullptr;
-        if(!n || n>=32768 || _wfopen_s(&target,path,L"ab") || !target) return;
+        if(!n || n>=path.size() || _wfopen_s(&target,path.data(),L"ab") || !target) return;
         std::fprintf(target,
             "{\"id\":%u,\"pid\":%lu,\"tid\":%lu,\"qpc_frequency\":%lld,\"start_qpc\":%lld,\"headers_qpc\":%lld,\"first_body_qpc\":%lld,\"last_body_qpc\":%lld,\"end_qpc\":%lld,\"error_code\":%lu,\"failure_stage\":\"%s\",\"host\":\"%s\",\"method\":\"%s\",\"status\":%lu,\"headers_us\":%lld,\"first_body_us\":%lld,\"last_body_us\":%lld,\"read_calls\":%u,\"body_bytes\":%llu,\"elapsed_us\":%lld,\"complete\":%s,\"dns_us\":%lld,\"connect_us\":%lld,\"tls_us\":%lld,\"request_to_headers_us\":%lld,\"connection_request\":%lld,\"connection_first\":%lld,\"protocol\":%lld,\"range_first\":%llu,\"range_last\":%llu,\"resource_size\":%llu,\"range_sha256\":\"%s\"}\n",
             id,static_cast<unsigned long>(pid),static_cast<unsigned long>(tid),frequency(),start_qpc,headers_qpc,

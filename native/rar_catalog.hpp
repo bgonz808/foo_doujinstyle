@@ -45,10 +45,10 @@ using Read = std::function<std::string(std::uint64_t offset, std::size_t length)
 inline std::uint32_t crc32(std::string_view data, std::uint32_t crc = 0) {
     static const auto table = [] {
         std::array<std::uint32_t, 256> t{};
-        for (std::uint32_t i = 0; i < 256; ++i) {
-            std::uint32_t c = i;
+        for (std::uint32_t i = 0; auto& entry : t) {
+            std::uint32_t c = i++;
             for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            t[i] = c;
+            entry = c;
         }
         return t;
     }();

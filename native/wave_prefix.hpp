@@ -14,11 +14,10 @@ inline std::uint32_t wave_le(std::string_view bytes) {
 }
 
 inline nlohmann::json wave_prefix(std::string_view data, std::uint64_t file_size) {
-    using Json = nlohmann::json;
     if (data.size() < 12 || !data.starts_with("RIFF") || data.substr(8, 4) != "WAVE") return nullptr;
 
     constexpr std::string_view pcm_guid_tail("\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71", 14);
-    Json metadata;
+    nlohmann::json metadata;
     std::uint32_t rate = 0;
     std::uint32_t align = 0;
     std::size_t pos = 12;

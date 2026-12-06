@@ -123,8 +123,8 @@ inline sqlite3_int64 attach_copy(sqlite3* db, const Json& id, const Json& link, 
     const auto copy = sqlite3_column_int64(previous.get(), 0);
     auto merged = Json::parse(string_column(previous.get(), 1));
     previous.reset();
-    for (const auto& [key, value] : offer.items())
-        if (!value.is_null()) merged[key] = value;
+    for (const auto& [field, value] : offer.items())
+        if (!value.is_null()) merged[field] = value;
     write(db, "UPDATE copies SET share_url=?, offer=? WHERE id=?", {url, merged.dump(), copy});
     if (source == "doujinstyle" || source.starts_with("doujinstyle:"))
         write(db, "UPDATE release_copies SET current=0 "

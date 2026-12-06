@@ -323,7 +323,8 @@ public:
                 LASTINPUTINFO last{};
                 last.cbSize = sizeof last;
                 if (!GetLastInputInfo(&last)) throw std::runtime_error("Windows input idle query failed");
-                const DWORD idle = GetTickCount() - last.dwTime;
+                // dwTime is a 32-bit tick count; the low 32 bits of GetTickCount64 wrap with it.
+                const DWORD idle = static_cast<DWORD>(GetTickCount64()) - last.dwTime;
                 if (idle_gate_.ready(idle, std::chrono::steady_clock::now()))
                     return {{"ready", true}};
                 Sleep(1000);
