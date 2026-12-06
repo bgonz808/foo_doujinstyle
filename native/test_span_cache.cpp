@@ -108,6 +108,24 @@ int main() {
         assert(consumed.copy(2100, out.data(), 1) == 1);
     }
     {
+        // Bytes a stream lets go after its readers read them come in as already read: they leave before
+        // unread blocks, even newer ones; already-read bytes merged into an unread block keep it unread.
+        SpanCache handed(1000, 3000);
+        handed.insert(0, bytes_at(0, 1000));
+        handed.insert(1000, bytes_at(1000, 1000));
+        handed.insert(5000, bytes_at(5000, 1000), SpanCache::Retention::normal, true);
+        handed.insert(9000, bytes_at(9000, 1000));
+        assert(handed.copy(5000, out.data(), 1) == 0);
+        assert(handed.copy(0, out.data(), 1) == 1 && handed.copy(1000, out.data(), 1) == 1);
+        SpanCache mixed(1000, 2000);
+        mixed.insert(0, bytes_at(0, 500));
+        mixed.insert(500, bytes_at(500, 500), SpanCache::Retention::normal, true);
+        mixed.insert(3000, bytes_at(3000, 1000), SpanCache::Retention::normal, true);
+        mixed.insert(6000, bytes_at(6000, 1000));
+        assert(mixed.copy(3000, out.data(), 1) == 0);
+        assert(mixed.copy(0, out.data(), 1000) == 1000);
+    }
+    {
         // Where the cached bytes starting at a position end, across blocks.
         SpanCache runs(1000, 1 << 20);
         runs.insert(1000, bytes_at(1000, 500));
