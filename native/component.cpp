@@ -31,6 +31,7 @@
 #include "http3_policy.hpp"
 #include "fetched_ranges.hpp"
 #include "release_selection.hpp"
+#include "host_gate.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "start_timeline.hpp"
@@ -188,6 +189,8 @@ advconfig_integer_factory_cached cache_per_reader_mib("Archive cache per reader 
     {0x839422aa, 0x060c, 0x4e4c, {0xaa,0xc8,0x7d,0xb2,0x28,0x41,0x4f,0xdc}}, http_diagnostics_id, 24, 2, 1, 64);
 advconfig_integer_factory_cached cache_ceiling_mib("Archive cache at most (MiB)", "doujinstyle.cache_ceiling_mib",
     {0x58664ad1, 0x2836, 0x400a, {0xaa,0x33,0xea,0xa0,0xc8,0xa1,0x7a,0x35}}, http_diagnostics_id, 25, 128, 16, 1024);
+advconfig_integer_factory_cached connections_per_host("Connections per host", "doujinstyle.connections_per_host",
+    {0x0284ae26, 0xbc57, 0x4e2b, {0x95,0x43,0x52,0x5b,0x5f,0xf1,0xbb,0x3f}}, http_diagnostics_id, 26, 8, 1, 64);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -383,8 +386,25 @@ struct HttpHandle {
     }
 };
 
+// A connection slot for one host (host_gate.hpp), held while a response is open. When let go it
+// records how the request ended (Request outcomes).
+struct HostSlot {
+    std::string key;
+    doujin::stats::Host host = doujin::stats::Host::direct;
+    PlaybackClock::time_point started{};
+    int category = 5;  // Connection failed, until the headers say otherwise
+    const abort_callback* abort = nullptr;
+    int exceptions = 0;
+    bool held = false;
+    HostSlot() = default;
+    HostSlot(const HostSlot&) = delete;
+    HostSlot& operator=(const HostSlot&) = delete;
+    ~HostSlot();
+};
+
 struct HttpResponse {
     HttpHandle request;
+    HostSlot slot;
     std::unique_ptr<doujin::live_smoke::Observation> live;
     BOOL read(void* bytes,DWORD wanted,DWORD* got) const {
         return live?live->read(request.value,bytes,wanted,got):WinHttpReadData(request.value,bytes,wanted,got);
@@ -601,6 +621,18 @@ void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clo
                 failed ? doujin::stats::Outcome::failed : doujin::stats::Outcome::completed, bytes);
 }
 
+HostSlot::~HostSlot() {
+    if (!held) return;
+    try {
+        doujin::host::gate().release(key);
+        if (std::uncaught_exceptions() > exceptions)
+            category = abort && abort->is_aborting() ? 6 : category == 0 ? 5 : category;
+        record_read(doujin::stats::Kind::outcome, category, PlaybackClock::now() - started, host,
+                    doujin::stats::Storage::plain, doujin::stats::Format::other, doujin::stats::Outcome::completed, 0);
+    } catch (...) {
+    }
+}
+
 doujin::stats::Outcome outcome_of(bool thrown, const abort_callback& abort) {
     if (!thrown) return doujin::stats::Outcome::completed;
     return abort.is_aborting() ? doujin::stats::Outcome::cancelled : doujin::stats::Outcome::failed;
@@ -808,9 +840,61 @@ private:
         }
     }
 
+    // A slot for this host before the request goes out: waits while the host is at its cap or has asked
+    // us to slow down; after 5 s of waiting at the cap (not during the host's delay) it goes over it.
+    void acquire_slot(HttpResponse& response, abort_callback& abort) const {
+        if (response.slot.held) return;
+        const auto service = host_of(response.url);
+        response.slot.host = service;
+        response.slot.key = service != doujin::stats::Host::direct
+                                ? std::string(doujin::stats::host_names[static_cast<std::size_t>(service)])
+                                : lower_ascii(hostname(response.url));
+        doujin::host::Settings settings;
+        settings.connections = static_cast<std::size_t>(connections_per_host.get());
+        doujin::host::gate().configure(settings);
+        const auto began = std::chrono::steady_clock::now();
+        for (;;) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
+            const bool waited = now - began >= std::chrono::seconds(5);
+            if (doujin::host::gate().try_acquire(response.slot.key, seconds, waited)) break;
+            abort.check();
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        response.slot.held = true;
+        response.slot.started = PlaybackClock::now();
+        response.slot.abort = &abort;
+        response.slot.exceptions = std::uncaught_exceptions();
+        if (const auto waited = std::chrono::steady_clock::now() - began; waited >= std::chrono::milliseconds(250))
+            timeline_event(began, waited, "waited for a connection to " + response.slot.key);
+    }
+
+    static void settle_slot(HttpResponse& response, HINTERNET request) {
+        std::optional<double> retry_after;
+        if (response.status == 429 || response.status == 503) {
+            std::string ascii;
+            for (const wchar_t unit : query_header(request, WINHTTP_QUERY_RETRY_AFTER))
+                if (unit < 0x80) ascii.push_back(static_cast<char>(unit));
+            retry_after = doujin::host::retry_after_seconds(ascii);
+        }
+        response.slot.category = doujin::stats::outcome_of_status(response.status, retry_after.has_value());
+        auto& gate = doujin::host::gate();
+        if (response.slot.category == 1) {
+            const auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            gate.rate_limited(response.slot.key, retry_after, now);
+            console::print(("DoujinStyle: " + response.slot.key + " asked us to slow down (HTTP " +
+                            std::to_string(response.status) + "); waiting " +
+                            std::to_string(static_cast<int>(gate.waiting(response.slot.key, now) + 0.5)) +
+                            " s, then at most " + std::to_string(gate.limit(response.slot.key)) + " connections").c_str());
+        } else if (response.slot.category == 0) {
+            gate.succeeded(response.slot.key);
+        }
+    }
+
     void open(const std::string& referrer, const std::wstring& headers, abort_callback& abort,
               HttpResponse& response, bool archive_range = false, std::string_view body = {}) const {
         abort.check();
+        acquire_slot(response, abort);
         response.started = PlaybackClock::now();
         const auto wide = http_wide(response.url);
         URL_COMPONENTS parts{};
@@ -904,6 +988,7 @@ private:
         if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                  WINHTTP_HEADER_NAME_BY_INDEX, &response.status, &status_bytes, WINHTTP_NO_HEADER_INDEX))
             range_error("response status");
+        settle_slot(response, request);
         response.protocol = response_protocol(request);
         if (std::string_view(response.protocol) == "HTTP/3" || doujin::http3::offers_h3(alt_svc(request)))
             doujin::http3::registry().advertised(host_name.get_ptr());
