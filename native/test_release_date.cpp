@@ -4,6 +4,11 @@
 #include <string>
 
 int main() {
+    // Titles taken from file names are composed (NFC): macOS archives store ボ as ホ + U+3099.
+    // Full-width forms stay as they are (canonical composition only, not NFKC).
+    assert(doujin::projection::nfc("\xe3\x83\x9b\xe3\x82\x99\xe3\x83\xbc\xe3\x82\xab\xe3\x83\xab") ==
+           "\xe3\x83\x9c\xe3\x83\xbc\xe3\x82\xab\xe3\x83\xab");
+    assert(doujin::projection::nfc("\xef\xbc\x88MV Edit\xef\xbc\x89") == "\xef\xbc\x88MV Edit\xef\xbc\x89");
     using doujin::projection::release_date;
     const nlohmann::ordered_json listed{{"listed_at", "2019-08-03"}};
     const nlohmann::ordered_json none = nlohmann::ordered_json::object();
