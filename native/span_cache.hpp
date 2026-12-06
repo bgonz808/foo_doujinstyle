@@ -84,6 +84,12 @@ public:
         normal_bytes_ = 0;
     }
 
+    // Growing keeps what is held; shrinking evicts down to the new budget.
+    void set_budget(std::size_t max_bytes) {
+        max_bytes_ = std::max(max_bytes, start_budget_);
+        evict();
+    }
+
     std::size_t size() const { return blocks_.size(); }
     std::size_t bytes() const { return normal_bytes_ + start_bytes_; }
 

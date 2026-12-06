@@ -184,6 +184,10 @@ advconfig_integer_factory_cached stream_start_lead_s("Stream lead after a start 
     {0xd16b11ca, 0x69e4, 0x4a7e, {0x9a,0x81,0xb3,0x10,0xe5,0x0d,0x7d,0x65}}, http_diagnostics_id, 22, 10, 1, 600);
 advconfig_integer_factory_cached stream_steady_lead_s("Stream lead once listening (s)", "doujinstyle.stream_steady_lead_s",
     {0x447de649, 0xc024, 0x463f, {0xa8,0x01,0xe8,0x79,0x79,0x32,0x09,0xa2}}, http_diagnostics_id, 23, 30, 1, 3600);
+advconfig_integer_factory_cached cache_per_reader_mib("Archive cache per reader (MiB)", "doujinstyle.cache_per_reader_mib",
+    {0x839422aa, 0x060c, 0x4e4c, {0xaa,0xc8,0x7d,0xb2,0x28,0x41,0x4f,0xdc}}, http_diagnostics_id, 24, 2, 1, 64);
+advconfig_integer_factory_cached cache_ceiling_mib("Archive cache at most (MiB)", "doujinstyle.cache_ceiling_mib",
+    {0x58664ad1, 0x2836, 0x400a, {0xaa,0x33,0xea,0xa0,0xc8,0xa1,0x7a,0x35}}, http_diagnostics_id, 25, 128, 16, 1024);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -1341,6 +1345,18 @@ public:
 
     static std::uint64_t stream_window() { return static_cast<std::uint64_t>(window_max_kib.get()) * 1024; }
 
+    // Every reader of this archive counts toward its cache budget while it is open.
+    void reader_opened() noexcept { resize_cache(++readers_); }
+    void reader_closed() noexcept { resize_cache(--readers_); }
+    void resize_cache(std::size_t readers) noexcept {
+        constexpr std::uint64_t mib = 1024 * 1024;
+        const auto budget = doujin::stream::cache_budget(readers, 16 * mib,
+            static_cast<std::uint64_t>(cache_per_reader_mib.get()) * mib,
+            static_cast<std::uint64_t>(cache_ceiling_mib.get()) * mib);
+        std::lock_guard lock(cache_mutex_);
+        spans_.set_budget(static_cast<std::size_t>(budget));
+    }
+
     void record_saved(const ReadTally& tally) noexcept {
         if (!tally.total) return;
         const auto reads = static_cast<std::uint32_t>(std::min<std::uint64_t>(tally.reads, UINT32_MAX));
@@ -1492,7 +1508,16 @@ private:
             return;
         const auto downloading = static_cast<std::size_t>(
             std::count_if(streams_.begin(), streams_.end(), [](const Stream& stream) { return stream.downloading; }));
-        if (!doujin::stream::room_for(settings, downloading)) return;
+        const auto waiting = static_cast<std::size_t>(std::count_if(streams_.begin(), streams_.end(), [](const Stream& stream) {
+            return stream.downloading && stream.readers.empty() && !stream.abort.is_aborting();
+        }));
+        if (!doujin::stream::room_for(settings, downloading, waiting)) return;
+        if (!doujin::stream::room_for(settings, downloading))
+            for (auto& stream : streams_)
+                if (stream.downloading && stream.readers.empty() && !stream.abort.is_aborting()) {
+                    stream.abort.abort();  // a stream waiting for a next reader gives its slot to this one
+                    break;
+                }
         std::vector<std::uint64_t> origins;
         for (const auto& stream : streams_) origins.push_back(stream.start);
         const auto from = spans_.covered_until(at);
@@ -2047,6 +2072,7 @@ private:
     std::list<Stream> streams_;  // fields under cache_mutex_, except abort and thread
     std::atomic<unsigned> stream_failures_{0};
     doujin::FetchedRanges fetched_;  // under cache_mutex_
+    std::atomic<std::size_t> readers_{0};
 
     // Waits while another request is fetching `at`; true when it waited.
     bool await_in_flight(std::uint64_t at, abort_callback& abort) {
@@ -2378,9 +2404,11 @@ public:
         overlay_(std::move(overlay)), role_(role), observer_(std::move(observer)) {
         if (role_ == doujin::ReaderRole::playback)
             membership_.emplace(resource_->follow(), start_, start_ + length_);
+        if (resource_) resource_->reader_opened();
     }
     ~RangeCursor() {
         if (!resource_) return;
+        resource_->reader_closed();
         resource_->end_stream(this);
         resource_->record_saved(tally_);
     }
@@ -2539,8 +2567,11 @@ public:
         checkpoints_(entry, api, api.supports_checkpoints() ? resource_->checkpoint_directory(entry) : std::filesystem::path{},
                      "-" + std::to_string(GetCurrentProcessId()), &seek_cache_budget,
                      doujin::normalize_checkpoint_mib(checkpoint_spacing.get()) * doujin::checkpoint_mib),
-        prefix_(api, entry, nullptr, abort) {}
+        prefix_(api, entry, nullptr, abort) {
+        resource_->reader_opened();
+    }
     ~DeflatedMember() {
+        resource_->reader_closed();
         resource_->end_stream(&prefix_);
         if (resumed_) resource_->end_stream(resumed_.get());
         resource_->record_saved(tally_);

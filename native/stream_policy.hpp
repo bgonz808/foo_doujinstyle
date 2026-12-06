@@ -88,7 +88,16 @@ inline bool should_pause(const Settings& settings, std::uint64_t received_end, s
     return received_end > consumed_end && received_end - consumed_end > settings.max_lead;
 }
 
-inline bool room_for(const Settings& settings, std::size_t open) { return open < settings.max_streams; }
+// `yielding`: open streams waiting for a next reader, which give up their slot when one is needed.
+inline bool room_for(const Settings& settings, std::size_t open, std::size_t yielding = 0) {
+    return open - std::min(open, yielding) < settings.max_streams;
+}
+
+// The archive cache: room for each reader's windows, at least `base`, at most `ceiling`.
+inline std::uint64_t cache_budget(std::size_t readers, std::uint64_t base, std::uint64_t per_reader,
+                                  std::uint64_t ceiling) {
+    return std::clamp<std::uint64_t>(readers * per_reader, base, std::max(base, ceiling));
+}
 
 inline bool releasable(const Settings& settings, std::uint64_t chunk_end, std::uint64_t reader_at) {
     return chunk_end + settings.keep_behind <= reader_at;
