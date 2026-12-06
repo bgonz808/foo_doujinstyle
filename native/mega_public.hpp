@@ -7,9 +7,11 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace doujin::mega {
 
@@ -154,6 +156,19 @@ void decrypt_range(const MegaLink& link, std::uint64_t offset, Buffer& ciphertex
     }
     encrypt(counter);
     for (std::size_t i = 0; i < ciphertext.size(); ++i) ciphertext[i] ^= counter[i + skip];
+}
+
+
+// A range of any length, decrypted in pieces no longer than one decrypt_range call allows.
+template<class Buffer, class Encrypt>
+void decrypt_pieces(const MegaLink& link, std::uint64_t offset, Buffer& bytes, Encrypt&& encrypt,
+                    std::size_t piece = 2 * 1024 * 1024) {
+    piece = std::max<std::size_t>(piece, 1);
+    using Element = std::remove_pointer_t<decltype(bytes.data())>;
+    for (std::size_t at = 0; at < bytes.size(); at += piece) {
+        std::span<Element> part(bytes.data() + at, std::min(piece, bytes.size() - at));
+        decrypt_range(link, offset + at, part, encrypt);
+    }
 }
 
 } // namespace doujin::mega
