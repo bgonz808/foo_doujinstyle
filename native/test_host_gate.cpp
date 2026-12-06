@@ -1,0 +1,53 @@
+// Connections per host: a cap that halves when the host asks us to slow down and grows back on success.
+#include "host_gate.hpp"
+#include <cassert>
+
+int main() {
+    using doujin::host::Gate;
+    using doujin::host::retry_after_seconds;
+
+    // Retry-After as delay-seconds (RFC 9110 10.2.3); a date or junk falls back to our own backoff.
+    assert(retry_after_seconds("120").value_or(0) == 120);
+    assert(retry_after_seconds(" 5 ").value_or(0) == 5);
+    assert(!retry_after_seconds("Wed, 21 Oct 2026 07:28:00 GMT"));
+    assert(!retry_after_seconds(""));
+    assert(!retry_after_seconds("-3"));
+
+    doujin::host::Settings settings;
+    settings.connections = 4;
+    Gate gate(settings);
+    double now = 1000;
+
+    // Up to the cap per host; other hosts are separate; a release frees a slot.
+    for (int i = 0; i < 4; ++i) assert(gate.try_acquire("MediaFire", now));
+    assert(!gate.try_acquire("MediaFire", now));
+    assert(gate.try_acquire("MEGA", now));
+    gate.release("MediaFire");
+    assert(gate.try_acquire("MediaFire", now));
+
+    // Rate limited: the cap halves and nothing new starts until the host's delay has passed.
+    for (int i = 0; i < 4; ++i) gate.release("MediaFire");
+    gate.rate_limited("MediaFire", 30.0, now);
+    assert(gate.limit("MediaFire") == 2);
+    assert(!gate.try_acquire("MediaFire", now + 29));
+    assert(gate.try_acquire("MediaFire", now + 31));
+    // Without a Retry-After, our own backoff doubles from min_backoff, up to max_backoff.
+    gate.release("MediaFire");
+    gate.rate_limited("MediaFire", std::nullopt, now + 40);
+    assert(gate.limit("MediaFire") == 1);
+    assert(!gate.try_acquire("MediaFire", now + 40 + settings.min_backoff - 0.1));
+    assert(gate.try_acquire("MediaFire", now + 40 + settings.min_backoff + 0.1));
+    gate.release("MediaFire");
+    gate.rate_limited("MediaFire", std::nullopt, now + 50);
+    assert(!gate.try_acquire("MediaFire", now + 50 + 2 * settings.min_backoff - 0.1));
+
+    // Each success grows the cap back by one, up to the setting; a success also resets the backoff.
+    gate.succeeded("MediaFire");
+    gate.succeeded("MediaFire");
+    gate.succeeded("MediaFire");
+    gate.succeeded("MediaFire");
+    assert(gate.limit("MediaFire") == 4);
+    gate.succeeded("MediaFire");
+    assert(gate.limit("MediaFire") == 4);
+    assert(gate.limit("unknown.example") == 4);
+}

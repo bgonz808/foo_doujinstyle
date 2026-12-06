@@ -161,6 +161,8 @@ timed mega_pieces_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthre
 timed mega_pieces_run build-linux/test_mega_pieces
 timed release_selection_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_release_selection.cpp -o build-linux/test_release_selection
 timed release_selection_run build-linux/test_release_selection
+timed host_gate_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_host_gate.cpp -o build-linux/test_host_gate
+timed host_gate_run build-linux/test_host_gate
 timed art_sources_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
 timed flac_frames_compile "$CXX" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
