@@ -77,7 +77,7 @@ def run_analysis_group(databases, executable, *, strict=False, jobs=1):
                  if first_party(record["file"]) and Path(record["file"]).suffix == ".cpp"}
         if not files:
             raise RuntimeError(f"No first-party C++ units in {database}")
-        command = [binary, "-p", str(database.parent), f"--config-file={CONFIG}", "--removed-arg=/c"]
+        command = [binary, "-p", str(database.parent), f"--config-file={CONFIG}", "--removed-arg=/c", "--extra-arg=-Wshadow"]
         if strict:
             command.append("--warnings-as-errors=*")
         tasks.extend((label, source, command) for source in files)
