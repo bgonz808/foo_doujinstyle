@@ -6,7 +6,8 @@ Checks: >
   bugprone-suspicious-semicolon,
   bugprone-use-after-move,
   bugprone-integer-division,
-  performance-move-const-arg,
-  performance-unnecessary-copy-initialization
+  performance-*,
+  -performance-no-int-to-ptr,
+  -performance-enum-size
 HeaderFilterRegex: '(^|[\\/])native[\\/]([^\\/]+[\\/])*[^\\/]+[.]hpp$'
 ExcludeHeaderFilterRegex: '(^|[\\/])native[\\/](third_party|zlib|build)[\\/]'
