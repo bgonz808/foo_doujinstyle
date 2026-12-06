@@ -226,7 +226,7 @@ bool write_reference(const fs::path& path, std::string_view data) {
 struct Reference {
     std::string filename, descriptor, relative;
     bool changed = false;
-    std::vector<std::string> superseded;  // other file names this member was published under
+    std::vector<std::string> superseded{};  // other file names this member was published under
 };
 
 Json zip_rows(const std::vector<doujin::ZipCatalogMember>& rows) {
