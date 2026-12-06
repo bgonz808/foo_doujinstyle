@@ -1,10 +1,22 @@
 #include "mega_filename.hpp"
 #include <cassert>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
 int main() {
     using doujin::mega::archive_suffix;
+    using doujin::mega::received_suffix;
     using doujin::mega::safe_filename;
+    assert(received_suffix(std::optional<std::string>(".rar")) == ".rar");
+    bool empty = false;
+    try {
+        (void)received_suffix(std::nullopt);
+    } catch (const std::runtime_error& error) {
+        empty = std::string_view(error.what()).find("empty") != std::string_view::npos;
+    }
+    assert(empty);
     assert(archive_suffix("PK\x03\x04payload") == ".zip");
     assert(archive_suffix("7z\xbc\xaf\x27\x1c" "rest") == ".7z");
     assert(archive_suffix("Rar!\x1a\x07\x00") == ".rar");
