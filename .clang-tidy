@@ -8,4 +8,5 @@ Checks: >
   bugprone-integer-division,
   performance-move-const-arg,
   performance-unnecessary-copy-initialization
-HeaderFilterRegex: '(^|[\\/])native[\\/][^\\/]+[.]hpp$'
+HeaderFilterRegex: '(^|[\\/])native[\\/]([^\\/]+[\\/])*[^\\/]+[.]hpp$'
+ExcludeHeaderFilterRegex: '(^|[\\/])native[\\/](third_party|zlib|build)[\\/]'

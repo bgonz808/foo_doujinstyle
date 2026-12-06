@@ -307,7 +307,7 @@ if [[ -n "$added_python" ]]; then
   printf 'New Python files are not allowed (write the test in C++):\n%s\n' "$added_python" >&2
   exit 1
 fi
-launch_sites=$(grep -l 'CreateProcess' native/*.cpp native/*.hpp | grep -v '^native/test_' || true)
+launch_sites=$(grep -rl --include='*.cpp' --include='*.hpp' 'CreateProcess' native | grep -vE '/test_[^/]*$|^native/(third_party|zlib|build)/' || true)
 if [[ "$launch_sites" != "native/search.cpp" || $(grep -c 'CreateProcessW(' native/search.cpp) -ne 1 ]]; then
   printf 'Shipped code may start only its own worker (one CreateProcessW in native/search.cpp): %s\n' "$launch_sites" >&2
   exit 1
