@@ -2788,7 +2788,8 @@ public:
             self->window_ = window;
         }
         if (!self) return FALSE;
-        const auto keep_alive = self->shared_from_this();
+        const auto keep_alive = self->weak_from_this().lock();
+        if (!keep_alive) return FALSE;
         try { return self->message(message, wp, lp); }
         catch (const std::exception& e) { self->report_error(e.what()); }
         catch (...) { self->report_error("Could not start or read the DoujinStyle search."); }
@@ -3904,7 +3905,8 @@ private:
     static LRESULT CALLBACK result_input(HWND list, UINT msg, WPARAM wp, LPARAM lp,
                                           UINT_PTR subclass, DWORD_PTR reference) noexcept {
         auto self = reinterpret_cast<SearchDialog*>(reference);
-        const auto keep_alive = self->shared_from_this();
+        const auto keep_alive = self->weak_from_this().lock();
+        if (!keep_alive) return DefSubclassProc(list, msg, wp, lp);
         try {
             if (msg == WM_PAINT) {  // paint-time statistics
                 const auto began = std::chrono::steady_clock::now();
