@@ -102,7 +102,7 @@ int main() {
         };
         assert(at(fixture.output,"  11   Release details saved") <
                at(fixture.output,"  12   Download link saved"));
-        assert(at(fixture.output,"  11   native archive committed  •  7 audio members  •  123 B read") <
+        assert(at(fixture.output,"  11   archive committed  •  7 audio members  •  123 B read") <
                at(fixture.output,"\x19" "11\t2026/11/11.djt"));
         assert(at(fixture.output,"DoujinStyle's robots.txt excludes this crawler. Continuing the requested rate-limited backfill.") <
                at(fixture.output,"Idle backfill armed. Waiting for 30 seconds of Windows input idle."));

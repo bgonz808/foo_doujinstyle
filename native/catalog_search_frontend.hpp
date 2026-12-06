@@ -85,14 +85,14 @@ inline std::string text(const nlohmann::ordered_json& row, std::string_view key)
 
 inline std::string record(const nlohmann::ordered_json& release, std::string_view date = {}) {
     const auto id = release.at("id").get<std::int64_t>();
-    if (id <= 0) throw std::runtime_error("Invalid native release ID");
+    if (id <= 0) throw std::runtime_error("Invalid release ID");
     const auto album = safe_text(text(release, "album"));
-    if (album.empty()) throw std::runtime_error("Empty native release title");
+    if (album.empty()) throw std::runtime_error("Empty release title");
     std::vector<std::string> tags;
     if (auto field = release.find("tags"); field != release.end() && field->is_array()) {
-        if (field->size() > 256) throw std::runtime_error("Too many native release tags");
+        if (field->size() > 256) throw std::runtime_error("Too many release tags");
         for (const auto& value : *field) {
-            if (!value.is_string()) throw std::runtime_error("Malformed native release tag");
+            if (!value.is_string()) throw std::runtime_error("Malformed release tag");
             tags.push_back(safe_text(value.get_ref<const std::string&>(), 120));
         }
     }
@@ -127,7 +127,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                  Submit submit, Emit emit, ReadListing read_listing, WriteArtwork write_archive_art) {
     if (options.db.empty() || options.output.empty() ||
         options.workers < 1 || options.workers > 3)
-        throw std::runtime_error("Invalid native catalog index frontend configuration");
+        throw std::runtime_error("Invalid catalog index frontend configuration");
     // Same native index/publish path for Search, charts, and chart prefetch.
     // No nested IPC calls from committed event callbacks.
     auto request = [&](nlohmann::ordered_json value, const std::function<void(const nlohmann::ordered_json&)>& committed = {}) {
@@ -151,13 +151,13 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             result.at("references") != result.at("notifications").size() ||
             !result.contains("written") || !result.at("written").is_number_integer() ||
             result.at("written") < 0)
-            throw std::runtime_error("Incomplete native batch publication");
+            throw std::runtime_error("Incomplete batch publication");
         for (const auto& notice : result.at("notifications")) {
             if (!notice.is_array() || notice.size() != 3 ||
                 !notice.at(0).is_number_integer() || !notice.at(1).is_string() ||
                 !notice.at(2).is_boolean() ||
                 !found.contains(notice.at(0).template get<std::int64_t>()))
-                throw std::runtime_error("Invalid native publication identity");
+                throw std::runtime_error("Invalid publication identity");
             const auto id = notice.at(0).template get<std::int64_t>();
             const auto& filename = notice.at(1).template get_ref<const std::string&>();
             if (filename.empty() || filename.find_first_of("\n\r\t") != filename.npos ||
@@ -192,7 +192,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                 !event.contains("statuses") || !event.at("statuses").is_array() ||
                 event.at("offers").size() != event.at("statuses").size() ||
                 !event.contains("had_observation") || !event.at("had_observation").is_boolean())
-                throw std::runtime_error("Malformed native committed offer event");
+                throw std::runtime_error("Malformed committed offer event");
             offered.push_back(event);
             emit("  " + event.at("id").dump() + "   Offer response committed");
             if (!options.artwork.empty()) emit("\x1d" + event.at("id").dump());
@@ -205,7 +205,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
         !dispatch.at("initial_archives_count").is_number_integer() ||
         dispatch.at("offers_count") < offered.size() ||
         (!dispatch.value("rate_limited", false) && dispatch.at("offers_count") != offered.size()))
-        throw std::runtime_error("Incomplete native offer dispatch terminal response");
+        throw std::runtime_error("Incomplete offer dispatch terminal response");
     const auto offered_count = dispatch.at("offers_count").template get<std::size_t>();
     const auto archive_count = dispatch.at("initial_archives_count").template get<std::size_t>();
     if (offered_count || !dispatch.at("archives").empty()) {
@@ -215,11 +215,11 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             const auto id = event.at("id").template get<std::int64_t>();
             if (options.result_rows && event.at("had_observation") == true) {
                 const auto row = read_listing(id);
-                if (!row.is_object()) throw std::runtime_error("Missing native committed listing");
+                if (!row.is_object()) throw std::runtime_error("Missing committed listing");
                 emit(record(row));
             }
             for (const auto& status : event.at("statuses")) {
-                if (!status.is_string()) throw std::runtime_error("Malformed native offer status");
+                if (!status.is_string()) throw std::runtime_error("Malformed offer status");
                 emit("  " + std::to_string(id) + "   " +
                      safe_text(status.template get_ref<const std::string&>(), 256));
             }
@@ -245,7 +245,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                     !event.contains("ids") || !event.at("ids").is_array() ||
                     event.at("ids").empty() || !event.contains("ok") ||
                     !event.at("ok").is_boolean())
-                    throw std::runtime_error("Malformed native archive completion");
+                    throw std::runtime_error("Malformed archive completion");
                 std::string labels;
                 for (const auto& id : event.at("ids")) {
                     if (!id.is_number_integer() || !found.contains(id.template get<std::int64_t>()))
@@ -259,7 +259,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                         !event.at("archive_http").contains("body_bytes") ||
                         !event.at("archive_http").at("body_bytes").is_number_integer() ||
                         event.at("archive_http").at("body_bytes") < 0)
-                        throw std::runtime_error("Missing native archive HTTP accounting");
+                        throw std::runtime_error("Missing archive HTTP accounting");
                     const auto bytes = event.at("archive_http").at("body_bytes").template get<std::uint64_t>();
                     totals.archive_body_bytes += bytes;
                     ++totals.archives_indexed;
@@ -267,7 +267,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                     if (event.value("audio_members", nlohmann::ordered_json()).is_number_integer()) {
                         const auto members = event.at("audio_members").template get<std::int64_t>();
                         if (members < 0) throw std::runtime_error("Invalid archive member count");
-                        emit("  " + labels + "   native archive committed  •  " +
+                        emit("  " + labels + "   archive committed  •  " +
                              std::to_string(members) + " audio members  •  " +
                              printable_size(bytes) + " read");
                     } else {
@@ -279,7 +279,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                             write_archive_art(id.template get<std::int64_t>(), event.at("cover_payload").template get<std::string>());
                 } else {
                     if (!event.value("error", nlohmann::ordered_json()).is_string())
-                        throw std::runtime_error("Missing native archive error");
+                        throw std::runtime_error("Missing archive error");
                     emit("  " + labels + "   Archive unavailable (" +
                          safe_text(event.at("error").template get_ref<const std::string&>(), 200) + ")");
                 }
@@ -292,7 +292,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             complete.at("events") != streamed_archives ||
             complete.at("attempted") != streamed_archives.size() ||
             complete.at("selected") != dispatch.at("archives").size())
-            throw std::runtime_error("Incomplete native archive dispatch");
+            throw std::runtime_error("Incomplete archive dispatch");
     }
     (void)publish();
     totals.releases_with_tracks = published_ids.size();
@@ -305,7 +305,7 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
     if (options.db.empty() || options.output.empty() || options.query.empty() ||
         options.query.size() > 512 || !discovery::valid_page_count(options.pages) ||
         options.workers < 1 || options.workers > 3)
-        throw std::runtime_error("Invalid native foreground search configuration");
+        throw std::runtime_error("Invalid foreground search configuration");
     std::map<std::int64_t, nlohmann::ordered_json> found;
     auto streamed = nlohmann::ordered_json::array();
     auto pending_artwork = std::set<std::int64_t>{};
@@ -325,7 +325,7 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
                 streamed.size() >= static_cast<std::size_t>(options.pages) ||
                 !event.contains("batch") || !event.at("batch").is_object() ||
                 !event.contains("ui_dates") || !event.at("ui_dates").is_object())
-                throw std::runtime_error("Invalid committed native search page event");
+                throw std::runtime_error("Invalid committed search page event");
             const auto& batch = event.at("batch");
             if (!batch.contains("releases") || !batch.at("releases").is_array() ||
                 batch.at("releases").size() > 20 || !batch.contains("rows_on_page") ||
@@ -333,15 +333,15 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
                 batch.at("rows_on_page") < 0 || batch.at("rows_on_page") > 20 ||
                 !batch.contains("cache_hit") || !batch.at("cache_hit").is_boolean() ||
                 !batch.contains("more") || !batch.at("more").is_boolean())
-                throw std::runtime_error("Invalid committed native search page payload");
+                throw std::runtime_error("Invalid committed search page payload");
             const auto& total = batch.value("total_results", nlohmann::ordered_json());
             if (!total.is_null() && (!total.is_number_integer() || total < 0))
-                throw std::runtime_error("Invalid native search result count");
+                throw std::runtime_error("Invalid search result count");
             auto header = "Page " + std::to_string(streamed.size() + 1) +
                 "  •  " + std::to_string(batch.at("rows_on_page").template get<int>()) + " results";
             if (!total.is_null()) header += " of " + total.dump() + " matches";
             header += std::string("  •  ") + (batch.at("cache_hit") == true ? "cached" : "saved") +
-                " by native catalog";
+                " by catalog";
             emit(header);
             // Progress: page, tab, pages expected (0 when the site gave no match count).
             std::size_t expected = 0;
@@ -354,12 +354,12 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
             for (const auto& observed : batch.at("releases")) {
                 if (!observed.is_object() || !observed.contains("id") ||
                     !observed.at("id").is_number_integer())
-                    throw std::runtime_error("Invalid native search release");
+                    throw std::runtime_error("Invalid search release");
                 const auto id = observed.at("id").template get<std::int64_t>();
                 if (id <= 0 || !found.emplace(id, observed).second ||
                     !event.at("ui_dates").contains(std::to_string(id)) ||
                     !event.at("ui_dates").at(std::to_string(id)).is_string())
-                    throw std::runtime_error("Duplicate native search ID or invalid date");
+                    throw std::runtime_error("Duplicate search ID or invalid date");
                 const auto merged = read_listing(id);
                 const auto& row = merged.is_object() ? merged : observed;
                 if (options.result_rows) emit(record(row, event.at("ui_dates").at(std::to_string(id)).template get<std::string>()));
@@ -368,13 +368,13 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
                     schedule_artwork(id, {});
             }
             if (event.at("ui_dates").size() != batch.at("releases").size())
-                throw std::runtime_error("Unexpected native search date mapping");
+                throw std::runtime_error("Unexpected search date mapping");
             streamed.push_back(batch);
         });
     if (!search.is_object() || !search.contains("pages") || search.at("pages") != streamed ||
         !search.contains("late_error") || !search.at("late_error").is_string() ||
         streamed.empty())
-        throw std::runtime_error("Incomplete committed native search result");
+        throw std::runtime_error("Incomplete committed search result");
     if (!search.at("late_error").template get_ref<const std::string&>().empty()) {
         emit("Results page " + std::to_string(streamed.size() + 1) + " unavailable (" +
              safe_text(search.at("late_error").template get_ref<const std::string&>(), 200) +

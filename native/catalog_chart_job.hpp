@@ -19,7 +19,7 @@ inline std::int64_t ttl(const std::string& period) {
     if (period == "month") return month_ttl;
     if (period == "all") return all_ttl;
     if (period == "prefetch") return month_ttl;
-    throw std::runtime_error("Invalid native chart period");
+    throw std::runtime_error("Invalid chart period");
 }
 inline bool valid_snapshot(const nlohmann::ordered_json& snapshot) {
     if (!snapshot.is_object() || !snapshot.contains("charts") || !snapshot["charts"].is_object())

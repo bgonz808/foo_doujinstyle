@@ -132,7 +132,7 @@ nlohmann::ordered_json search_job(sqlite3* db, sqlite3_int64 now, const nlohmann
     const auto& original = request.at("query").get_ref<const std::string&>();
     const auto pages = request.at("pages").get<int>();
     if (original.empty() || original.size() > 2048 || pages < 1 || pages > static_cast<int>(search_page_limit))
-        throw std::runtime_error("Invalid native foreground search request");
+        throw std::runtime_error("Invalid foreground search request");
     auto query = original;
     std::string kind = "blanket";
     if (query.size() >= 4 && lower_ascii(query.substr(0, 4)) == "tag:") {

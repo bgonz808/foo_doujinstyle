@@ -57,7 +57,7 @@ inline std::string format_bytes(std::uint64_t amount) {
 template<class Submit, class Emit, class WriteArt>
 void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
     if (options.db.empty() || options.output.empty() || options.layers < 1 || options.layers > 63)
-        throw std::runtime_error("Invalid native idle job configuration");
+        throw std::runtime_error("Invalid idle job configuration");
     using std::to_string;
     const auto request = [&](nlohmann::json data, const std::function<void(const nlohmann::json&)>& callback = {}) -> nlohmann::json {
         if (!data.contains("db")) data["db"] = options.db;
@@ -79,10 +79,10 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
             [&](const nlohmann::json& event) {
                 if (!event.is_object() || event.value("kind", "") != "idle_detail" ||
                     !event.contains("id") || !event.at("id").is_number_integer())
-                    throw std::runtime_error("Malformed native idle detail event");
+                    throw std::runtime_error("Malformed idle detail event");
                 auto id = event.at("id").template get<std::int64_t>();
                 if (id <= 0 || seen.size() >= idle_plan::max_jobs || !seen.insert(id).second)
-                    throw std::runtime_error("Unexpected or duplicate native idle detail event");
+                    throw std::runtime_error("Unexpected or duplicate idle detail event");
                 streamed.push_back(event);
                 emit("  " + to_string(id) + "   Release details saved");
             });
@@ -109,7 +109,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
             const auto& entries = result.at("results");
             if (result.value("cancelled", true) || result.value("rate_limited", false) ||
                 !entries.is_array() || entries.size() != ids.size())
-                throw std::runtime_error("Incomplete or rate-limited native idle offer batch");
+                throw std::runtime_error("Incomplete or rate-limited idle offer batch");
             std::set<std::int64_t> seen;
             for (const auto& event : entries) {
                 const auto id = event.at("id").template get<std::int64_t>();
@@ -170,7 +170,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                         if (event.value("audio_members", nlohmann::json()).is_number_integer()) {
                             const auto members = event.at("audio_members").template get<std::int64_t>();
                             if (members < 0) throw std::runtime_error("Invalid idle archive audio count");
-                            emit("  " + labels + "   native archive committed  •  " +
+                            emit("  " + labels + "   archive committed  •  " +
                                  to_string(members) + " audio members  •  " + format_bytes(bytes) + " read");
                         } else {
                             emit("  " + labels + "   " + safe_status(format) + " archive  •  " +
@@ -189,7 +189,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                 stages.at("events") != streamed || committed.size() != expected.size() ||
                 stages.at("attempted") != streamed.size() ||
                 stages.at("selected") != expected.size())
-                throw std::runtime_error("Incomplete native idle archive dispatch");
+                throw std::runtime_error("Incomplete idle archive dispatch");
             if (!committed_releases_.empty()) {
                 nlohmann::json ids = nlohmann::json::array();
                 for (auto id : committed_releases_) ids.push_back(id);
@@ -248,7 +248,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                 break;
             }
             if (!step.contains("state") || step.at("state").is_null())
-                throw std::runtime_error("Native idle browse job returned no continuation");
+                throw std::runtime_error("Idle browse job returned no continuation");
             state = step.at("state");
             if (page == 999999) throw std::runtime_error("Idle browse continuation limit exceeded");
         }

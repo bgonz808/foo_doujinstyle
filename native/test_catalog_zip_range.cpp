@@ -59,7 +59,7 @@ int main() {
             static_cast<void>(reader.member(0, 4096));
             assert(false && "Local header must match the central record");
         } catch (const std::runtime_error& error) {
-            assert(std::string_view(error.what()) == "ZIP local header failed native validation");
+            assert(std::string_view(error.what()) == "ZIP local header failed validation");
         }
     }
 

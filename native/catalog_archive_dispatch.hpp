@@ -40,24 +40,24 @@ struct Completed { Task task; nlohmann::json reply; };
 inline std::vector<Task> select(sqlite3* db, const nlohmann::json& jobs, const nlohmann::json& allowed_ids,
                                 bool default_headers, bool default_cover) {
     if (!jobs.is_array() || jobs.size() > max_jobs)
-        throw std::runtime_error("Invalid native archive job list");
+        throw std::runtime_error("Invalid archive job list");
     std::set<std::int64_t> allowed;
     if (!allowed_ids.is_null()) {
         if (!allowed_ids.is_array() || allowed_ids.empty() || allowed_ids.size() > 512)
-            throw std::runtime_error("Invalid native archive release filter");
+            throw std::runtime_error("Invalid archive release filter");
         for (const auto& id : allowed_ids) {
             if (!id.is_number_integer() || id <= 0 || !allowed.insert(id.get<std::int64_t>()).second)
-                throw std::runtime_error("Duplicate or invalid native archive release filter");
+                throw std::runtime_error("Duplicate or invalid archive release filter");
         }
     }
     std::set<std::int64_t> unique;
     std::vector<Task> selected;
     for (const auto& input : jobs) {
         if (!input.is_object() || !input.contains("id") || !input.at("id").is_number_integer())
-            throw std::runtime_error("Malformed native archive task");
+            throw std::runtime_error("Malformed archive task");
         const auto copy = input.at("id").get<std::int64_t>();
         if (copy <= 0 || !unique.insert(copy).second)
-            throw std::runtime_error("Duplicate or invalid native archive copy ID");
+            throw std::runtime_error("Duplicate or invalid archive copy ID");
         auto row = query(db, "SELECT share_url,host,offer FROM copies WHERE id=?", {copy});
         if (!next(row.get())) throw std::runtime_error("Archive copy missing from catalog");
         const auto url = string_column(row.get(), 0);
@@ -104,18 +104,18 @@ inline std::vector<Task> select(sqlite3* db, const nlohmann::json& jobs, const n
 inline nlohmann::json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
     const auto& reply = finished.reply;
     if (!reply.is_object() || !reply.contains("archive") || !reply.contains("error"))
-        throw std::runtime_error("Malformed native archive response");
+        throw std::runtime_error("Malformed archive response");
     auto archive = reply.at("archive");
     const auto& error = reply.at("error");
     if ((!error.is_null() && (!error.is_string() || error.get_ref<const std::string&>().size() > 2048)) ||
         (!archive.is_null() && !archive.is_object()) ||
         (archive.is_object() && archive.dump().size() > max_archive_record) ||
         (archive.is_null() == error.is_null()))
-        throw std::runtime_error("Invalid native archive response evidence");
+        throw std::runtime_error("Invalid archive response evidence");
     auto cover = reply.value("cover_payload", nlohmann::json());
     if (!cover.is_null() && (!cover.is_string() || cover.get_ref<const std::string&>().size() > max_cover_hex ||
         cover.get_ref<const std::string&>().size() % 2))
-        throw std::runtime_error("Invalid native archive cover evidence");
+        throw std::runtime_error("Invalid archive cover evidence");
     if (!error.is_null() && !cover.is_null())
         throw std::runtime_error("Archive error cannot publish artwork");
     if (!finished.task.cover && !cover.is_null())
@@ -134,7 +134,7 @@ inline nlohmann::json commit(sqlite3* db, const Completed& finished, std::int64_
             http.at("body_bytes") < 0 ||
             ((kind == "zip" || archive.contains("audio_members")) &&
                 (!archive.value("audio_members", nlohmann::json()).is_number_integer() || archive.at("audio_members") < 0)))
-            throw std::runtime_error("Malformed native archive inspection statistics");
+            throw std::runtime_error("Malformed archive inspection statistics");
     }
     // A current URL must still match the network snapshot. Never attach the
     // bytes of an old provider URL to a replaced copy identity.
@@ -173,7 +173,7 @@ nlohmann::json run(sqlite3* db, const nlohmann::json& jobs, const nlohmann::json
          Fetch fetch, const Report& report, std::stop_token stop = {},
          bool headers = true, bool cover = false) {
     if (workers < 1 || workers > max_parallel || now < 0)
-        throw std::runtime_error("Invalid native archive execution budget");
+        throw std::runtime_error("Invalid archive execution budget");
     auto tasks = select(db, jobs, ids, headers, cover);
     std::atomic<std::size_t> next{0};
     std::atomic<bool> halt{false};

@@ -300,7 +300,7 @@ public:
         // No alternate unjournaled POST RPC, on any platform. Journaled
         // catalog offer batch is the sole production network POST path.
         if (operation == "site_release_offers")
-            throw std::runtime_error("Unjournaled single-release POST disabled; use native catalog offer batch");
+            throw std::runtime_error("Unjournaled single-release POST disabled; use catalog offer batch");
         if (operation == "ui_date")
             return doujin::ui_date::choose(request.at("release"));
         if (operation == "provider_capability") {
@@ -339,7 +339,7 @@ public:
             const auto cap = request.value("cap", std::size_t{64 * 1024});
             if (!doujin::discovery::site_url(url) || cap == 0 || cap > doujin::art_queue::art_ceiling ||
                 (kind != "art" && kind != "robots"))
-                throw std::runtime_error("Invalid bounded native site resource request");
+                throw std::runtime_error("Invalid bounded site resource request");
             if (kind == "robots" && url != "https://doujinstyle.com/robots.txt")
                 throw std::runtime_error("Invalid robots.txt origin");
             if (kind == "art" && (url.find('?') != url.npos || url.find('#') != url.npos ||
@@ -355,7 +355,7 @@ public:
                 if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
                 document = site_http_->catalog_document(url, cap, doujin::discovery::site_url);
 #else
-                throw std::runtime_error("Native site HTTPS requires Windows");
+                throw std::runtime_error("Site HTTPS requires Windows");
 #endif
             }
             if (document.url != url) return {{"status", 302}, {"body", ""}};
@@ -455,14 +455,14 @@ public:
             const bool all_forms = request.value("all_forms", false);
             const auto artwork = request.value("artwork", std::string{});
             if (!artwork.empty() && !fs::path(std::u8string(artwork.begin(), artwork.end())).is_absolute())
-                throw std::runtime_error("Invalid native artwork folder");
+                throw std::runtime_error("Invalid artwork folder");
             const auto fetch = [all_forms, db_path, artwork](const doujin::offer_executor::Task& task, std::stop_token stop) -> nlohmann::ordered_json {
                 nlohmann::ordered_json trace = nlohmann::ordered_json::array();
                 doujin::CatalogHttpTraceScope trace_scope(trace);
                 std::string stage = "post-ledger";
                 try {
                 if (stop.stop_requested())
-                    throw std::runtime_error("Native offer job cancelled");
+                    throw std::runtime_error("Offer job cancelled");
                 // Refuse to replay a POST from an earlier interrupted worker.
                 // The SQLite read connection is released before network I/O.
                 {
@@ -509,13 +509,13 @@ public:
                 auto result = release.resolve(all_forms, doujin::discovery::site_url,
                     [&](const auto& action, const auto& source, const auto& policy, const auto& body) {
                         if (stop.stop_requested())
-                            throw std::runtime_error("Native offer job cancelled before POST");
+                            throw std::runtime_error("Offer job cancelled before POST");
                         const auto started = std::chrono::duration_cast<std::chrono::seconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();
                         // Durable marker MUST commit before bytes can leave the host.
                         doujin::post_attempt::before_post(db_path, task.id, owner, started);
                         if (stop.stop_requested())
-                            throw std::runtime_error("Native offer job cancelled after POST intent");
+                            throw std::runtime_error("Offer job cancelled after POST intent");
                         return session.catalog_post(action, source, policy, body);
                     });
                 if (result.at("error").is_string() &&
@@ -566,7 +566,7 @@ public:
             const auto size = request.at("budget").get<std::size_t>();
             const auto ranges = request.at("requests").get<unsigned>();
             if (!size || size > 2 * 1024 * 1024 || !ranges || ranges > 64)
-                throw std::runtime_error("Invalid native archive inspection budget");
+                throw std::runtime_error("Invalid archive inspection budget");
             nlohmann::ordered_json args = {{"url", url}, {"budget", size}, {"requests", ranges},
                          {"suffix", request.value("suffix", std::size_t{65557})},
                          {"host_zlib", request.at("host_zlib")},
@@ -591,7 +591,7 @@ public:
                 }
                 opened = open_mediafire_zip(args);
             }
-            if (opened.is_null()) throw std::runtime_error("Native archive reader unavailable");
+            if (opened.is_null()) throw std::runtime_error("Archive reader unavailable");
             nlohmann::ordered_json report;
             if (!zip_ || opened.value("format", "") != "zip") {
                 if (!opened.contains("inventory")) {
@@ -655,7 +655,7 @@ public:
                 saved = doujin::mega::download(*mediafire_, copy.at("url").get<std::string>(),
                     request.at("output").get<std::string>(), static_cast<std::uint64_t>(id));
             } else {
-                throw std::runtime_error("Native archive job selected an unsupported provider");
+                throw std::runtime_error("Archive job selected an unsupported provider");
             }
             return nlohmann::ordered_json::parse(nlohmann::json{{"status", "saved"}, {"archive", std::move(saved)}}.dump());
         }
@@ -682,12 +682,12 @@ public:
         if (operation == "mediafire_zip_member" || operation == "mega_zip_member") {
             if (active_zip_ != (operation == "mega_zip_member" ? ZipProvider::mega : ZipProvider::mediafire))
                 throw std::runtime_error("ZIP provider changed during member read");
-            if (!zip_) throw std::runtime_error("No open native MediaFire ZIP");
+            if (!zip_) throw std::runtime_error("No open MediaFire ZIP");
             const auto limit = request.at("limit").get<std::size_t>();
             const auto budget = request.at("budget").get<std::size_t>();
             const auto requests = request.at("requests").get<unsigned>();
             if (!limit || limit > 96 * 1024 + 1 || budget > 2 * 1024 * 1024 || requests > 64)
-                throw std::runtime_error("Invalid native ZIP member read limit");
+                throw std::runtime_error("Invalid ZIP member read limit");
             zip_->begin_probe(budget, requests);
             nlohmann::ordered_json result = nlohmann::ordered_json::object();
             try {
@@ -718,7 +718,7 @@ public:
 #else
                 (void)referrer;
                 (void)policy;
-                throw std::runtime_error("Native idle browse HTTPS requires Windows");
+                throw std::runtime_error("Idle browse HTTPS requires Windows");
 #endif
             };
             return doujin::browse_step::run(db.get(), now, request.value("state", nlohmann::ordered_json()), fetch);
@@ -733,7 +733,7 @@ public:
                 std::chrono::system_clock::now().time_since_epoch()).count();
 #ifndef _WIN32
             if (!jobs.empty())
-                throw std::runtime_error("Native WinHTTP archive probing requires Windows");
+                throw std::runtime_error("WinHTTP archive probing requires Windows");
 #endif
             const auto fetch = [&, idle](const doujin::archive_dispatch::Task& task,
                                          const std::stop_token& stop) -> nlohmann::ordered_json {
@@ -765,7 +765,7 @@ public:
 #else
                 (void)task;
                 (void)idle;
-                throw std::runtime_error("Native WinHTTP archive probing requires Windows");
+                throw std::runtime_error("WinHTTP archive probing requires Windows");
 #endif
             };
             return doujin::archive_dispatch::run(db.get(), jobs, ids,
@@ -785,7 +785,7 @@ public:
                     if (!pages.is_object() || pages.size() > doujin::idle_plan::max_jobs ||
                         !pages.contains(std::to_string(id)) ||
                         !pages.at(std::to_string(id)).is_string())
-                        throw std::runtime_error("Invalid native idle detail fixture");
+                        throw std::runtime_error("Invalid idle detail fixture");
                     const auto body = doujin::decode_hex(
                         pages.at(std::to_string(id)).get_ref<const std::string&>(),
                         doujin::catalog_html_limit);
@@ -801,7 +801,7 @@ public:
                         std::to_string(parsed.at("status").get<unsigned>()));
                 return parsed;
 #else
-                throw std::runtime_error("Native idle detail HTTPS requires Windows");
+                throw std::runtime_error("Idle detail HTTPS requires Windows");
 #endif
             };
             return doujin::idle_detail::run(db.get(), now, fetch,
@@ -833,11 +833,11 @@ public:
             // helper. Live offer GET/POST requires the Windows WinHTTP backend.
             auto plan = doujin::index_plan::select(db.get(), request.at("ids"), now, true);
             if (!plan.at("offers").empty())
-                throw std::runtime_error("Native WinHTTP offer discovery is required");
+                throw std::runtime_error("WinHTTP offer discovery is required");
             return doujin::index_dispatch::run(db.get(), request.at("ids"),
                 request.value("workers", 3), now,
                 [](const doujin::offer_executor::Task&, const std::stop_token&) -> nlohmann::ordered_json {
-                    throw std::runtime_error("Native WinHTTP offer discovery is required");
+                    throw std::runtime_error("WinHTTP offer discovery is required");
                 }, request.value("stream_events", false) ? on_event :
                         std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}});
         }
@@ -1005,7 +1005,7 @@ private:
                 body.is_null() ? std::string{} : body.dump(), doujin::bangumi::body_limit);
             return {status, std::move(content)};
 #else
-            throw std::runtime_error("Native Bangumi HTTPS is available on Windows");
+            throw std::runtime_error("Bangumi HTTPS is available on Windows");
 #endif
         };
         doujin::bangumi::enrich(db.get(), ids, fetch, [&](auto line) { log.push_back(std::move(line)); });
@@ -1029,7 +1029,7 @@ private:
         return site_http_->catalog_page_fetch(url, doujin::catalog_html_limit, doujin::discovery::site_url,
                                               referrer, policy);
 #else
-        throw std::runtime_error("Native DoujinStyle HTTPS is available on Windows");
+        throw std::runtime_error("DoujinStyle HTTPS is available on Windows");
 #endif
     }
 
@@ -1037,7 +1037,7 @@ private:
         if (request.contains("fixture_pages")) {
             const auto& pages = request.at("fixture_pages");
             if (!pages.is_object() || pages.size() > 3)
-                throw std::runtime_error("Invalid native search fixture pages");
+                throw std::runtime_error("Invalid search fixture pages");
             const auto found = pages.find(url);
             if (found == pages.end()) throw std::runtime_error("Fixture page unavailable");
             return doujin::decode_hex(found->get<std::string>(), doujin::catalog_html_limit);
@@ -1047,7 +1047,7 @@ private:
         if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
         return site_http_->catalog_page(url, doujin::catalog_html_limit, doujin::discovery::site_url);
 #else
-        throw std::runtime_error("Native DoujinStyle HTTPS is available on Windows");
+        throw std::runtime_error("DoujinStyle HTTPS is available on Windows");
 #endif
     }
 
@@ -1063,13 +1063,13 @@ private:
     nlohmann::ordered_json open_remote_zip(const nlohmann::ordered_json& args, doujin::CatalogFetch fetch, std::string filename = {}) {
         zip_.reset();
         active_zip_ = ZipProvider::none;
-        if (!zlib_.load(args.at("host_zlib").get<std::string>())) throw std::runtime_error("Native archive zlib unavailable");
+        if (!zlib_.load(args.at("host_zlib").get<std::string>())) throw std::runtime_error("Archive zlib unavailable");
         const auto budget = args.at("budget").get<std::size_t>();
         const auto requests = args.at("requests").get<unsigned>();
         const auto suffix = args.at("suffix").get<std::size_t>();
         if (!budget || budget > 2 * 1024 * 1024 || !requests || requests > 64 ||
             !suffix || suffix > doujin::zip_catalog_max_tail)
-            throw std::runtime_error("Invalid native ZIP inspection budget");
+            throw std::runtime_error("Invalid ZIP inspection budget");
         auto reader = std::make_unique<doujin::CatalogZipRange>(std::move(fetch), zlib_.api, budget, requests);
         if (!reader->open(suffix)) {
             // No ZIP directory: classify by head bytes and walk RAR headers within this budget.
@@ -1082,7 +1082,7 @@ private:
             return result;
         }
         for (const auto& row : reader->rows)
-            if (row.method == 8 && (row.size > UINT32_MAX || row.packed > UINT32_MAX)) throw std::runtime_error("Native archive ZIP member exceeds 32-bit inflate limit");
+            if (row.method == 8 && (row.size > UINT32_MAX || row.packed > UINT32_MAX)) throw std::runtime_error("Archive ZIP member exceeds 32-bit inflate limit");
         auto result = archive_counts(*reader);
         result["members"] = zip_rows(reader->rows);
         result["format"] = "zip";
@@ -1140,11 +1140,11 @@ private:
     }
 
     nlohmann::ordered_json probe_mediafire_zip(const nlohmann::ordered_json& args) {
-        if (!zip_) throw std::runtime_error("No open native MediaFire ZIP");
+        if (!zip_) throw std::runtime_error("No open MediaFire ZIP");
         const auto& members = args.at("members");
         const auto requests = args.at("requests").get<unsigned>();
         if (!members.is_array() || members.size() > 32 || !requests || requests > 64)
-            throw std::runtime_error("Invalid native ZIP probe batch");
+            throw std::runtime_error("Invalid ZIP probe batch");
         auto observations = nlohmann::ordered_json::array();
         for (const auto& target : members) {
             const auto offset = target.at(0).get<std::uint64_t>();
@@ -1363,7 +1363,7 @@ private:
             if (files.is_null()) { ++skipped; continue; }
             for (const auto& entry : files) {
                 if (!entry.is_array() || entry.size() != 2 || !entry.at(0).is_string() || !entry.at(1).is_boolean())
-                    throw std::runtime_error("Native publisher returned a malformed reference notification");
+                    throw std::runtime_error("Publisher returned a malformed reference notification");
                 const bool changed = entry.at(1).get<bool>();
                 ++total;
                 if (changed) ++written;
@@ -1476,7 +1476,7 @@ public:
     ~ForegroundArtworkPool() { finish(); }
 
     void enqueue(std::int64_t id, std::string url) {
-        if (id < 0) throw std::runtime_error("Invalid native artwork identity");
+        if (id < 0) throw std::runtime_error("Invalid artwork identity");
         {
             std::lock_guard lock(lock_);
             if (closing_ || !queue_.push(id, std::move(url))) return;
@@ -1602,21 +1602,21 @@ int native_foreground(const std::vector<std::string>& args) {
         for (std::size_t i = 2; i < args.size(); ++i) {
             const auto& name = args[i];
             if (name.starts_with("--query=")) {
-                if (!keys.insert("--query").second || !chart_period.empty()) throw std::runtime_error("Conflicting native search mode");
+                if (!keys.insert("--query").second || !chart_period.empty()) throw std::runtime_error("Conflicting search mode");
                 options.query = name.substr(8);
                 continue;
             }
-            if (!keys.insert(name).second) throw std::runtime_error("Duplicate native search argument");
+            if (!keys.insert(name).second) throw std::runtime_error("Duplicate search argument");
             if (name == "--refresh") { options.refresh = true; continue; }
             if (name == "--cached-only") { cached_only = true; continue; }
             if (name == "--result-rows") { options.result_rows = true; continue; }
             if (name == "--prefetch-charts") {
-                if (!options.query.empty() || !chart_period.empty()) throw std::runtime_error("Conflicting native prefetch mode");
+                if (!options.query.empty() || !chart_period.empty()) throw std::runtime_error("Conflicting prefetch mode");
                 chart_period = "prefetch";
                 options.workers = 1;
                 continue;
             }
-            if (i + 1 == args.size()) throw std::runtime_error("Missing native search argument value");
+            if (i + 1 == args.size()) throw std::runtime_error("Missing search argument value");
             const auto& value = args[++i];
             if (name == "--cache") options.db = value;
             else if (name == "--popular") {
@@ -1635,16 +1635,16 @@ int native_foreground(const std::vector<std::string>& args) {
                 const auto parse = std::from_chars(value.data(), value.data() + value.size(), options.pages);
                 if (parse.ec != std::errc{} || parse.ptr != value.data() + value.size() ||
                     !doujin::discovery::valid_page_count(options.pages))
-                    throw std::runtime_error("Invalid native page count");
-            } else throw std::runtime_error("Unsupported native search argument");
+                    throw std::runtime_error("Invalid page count");
+            } else throw std::runtime_error("Unsupported search argument");
         }
         if (options.db.empty() || options.output.empty() ||
             (options.query.empty() == chart_period.empty()))
-            throw std::runtime_error("Exactly one native search or chart mode is required");
+            throw std::runtime_error("Exactly one search or chart mode is required");
         auto cache = fs::path(std::u8string(options.db.begin(), options.db.end()));
-        if (!cache.is_absolute()) throw std::runtime_error("Native search catalog must be absolute");
+        if (!cache.is_absolute()) throw std::runtime_error("Search catalog must be absolute");
         const auto output = fs::path(std::u8string(options.output.begin(), options.output.end()));
-        if (!output.is_absolute()) throw std::runtime_error("Native search output must be absolute");
+        if (!output.is_absolute()) throw std::runtime_error("Search output must be absolute");
         if (cached_only && ((chart_period != "month" && chart_period != "all") || options.refresh))
             throw std::runtime_error("Cached-only requires a saved chart period without refresh");
         const auto display_cached = [&]() {
@@ -1670,7 +1670,7 @@ int native_foreground(const std::vector<std::string>& args) {
                 for (const auto& row : stage.at("releases"))
                     emit(doujin::search_frontend::record(row, doujin::search_frontend::text(row, "_native_ui_date")));
             }
-            emit("Showing saved rankings. Indexing unavailable (native read-only mode).");
+            emit("Showing saved rankings. Indexing unavailable (read-only mode).");
             return 0;
         };
         if (cached_only) return display_cached();
@@ -1743,7 +1743,7 @@ int native_foreground(const std::vector<std::string>& args) {
     } catch (const std::exception& exc) {
         // Provider exceptions may include URLs, secrets or arbitrary HTML.
         // Redact the diagnostic in the UI; immutable ETW evidence remains local.
-        std::fputs("Search stopped: Native foreground operation failed; inspect local diagnostics.\n", stdout);
+        std::fputs("Search stopped: Foreground operation failed; inspect local diagnostics.\n", stdout);
         (void)exc;
         return 2;
     }
@@ -1819,15 +1819,15 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         bool have_action = false;
         for (std::size_t i = 2; i < args.size(); ++i) {
             const auto& key = args[i];
-            if (!used.insert(key).second) throw std::runtime_error("Duplicate native archive argument");
-            if (i + 1 == args.size()) throw std::runtime_error("Missing native archive argument");
+            if (!used.insert(key).second) throw std::runtime_error("Duplicate archive argument");
+            if (i + 1 == args.size()) throw std::runtime_error("Missing archive argument");
             const auto& value = args[++i];
             if (key == "--cache") options.db = value;
             else if (key == "--output") options.output = value;
             else if (key == "--host-zlib") options.host_zlib = value;
             else if (key == "--art-cache") options.artwork = value;
             else if (key == "--download-archive" || key == "--repair-release") {
-                if (have_action) throw std::runtime_error("Ambiguous native archive action");
+                if (have_action) throw std::runtime_error("Ambiguous archive action");
                 have_action = true;
                 options.action = key == "--download-archive"
                     ? doujin::explicit_job::Action::download
@@ -1835,17 +1835,17 @@ int native_explicit_archive(const std::vector<std::string>& args) {
                 const auto parsed = std::from_chars(value.data(), value.data() + value.size(), options.release_id);
                 if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
                     options.release_id <= 0)
-                    throw std::runtime_error("Invalid native archive release identity");
-            } else throw std::runtime_error("Unsupported native archive argument");
+                    throw std::runtime_error("Invalid archive release identity");
+            } else throw std::runtime_error("Unsupported archive argument");
         }
-        if (!have_action) throw std::runtime_error("Missing native archive action");
+        if (!have_action) throw std::runtime_error("Missing archive action");
         doujin::explicit_job::check_options(options);
         const auto cache = fs::path(std::u8string(options.db.begin(), options.db.end()));
         const auto output = fs::path(std::u8string(options.output.begin(), options.output.end()));
         if (!cache.is_absolute() || !output.is_absolute() ||
             (!options.artwork.empty() &&
              !fs::path(std::u8string(options.artwork.begin(), options.artwork.end())).is_absolute()))
-            throw std::runtime_error("Native archive paths must be absolute");
+            throw std::runtime_error("Archive paths must be absolute");
         fs::create_directories(cache.parent_path());
         const auto [canonical, root] = canonical_output_and_key(options.output);
         options.output = canonical;
@@ -1868,7 +1868,7 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         const auto emit = [](const std::string& line) {
             if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() ||
                 std::fputc('\n', stdout) == EOF || std::fflush(stdout) != 0)
-                throw std::runtime_error("Native archive progress pipe closed");
+                throw std::runtime_error("Archive progress pipe closed");
         };
         const auto submit = [&](const nlohmann::ordered_json& request, const std::function<void(const nlohmann::ordered_json&)>& event) {
             return worker.run(request, event);
@@ -1885,7 +1885,7 @@ int native_explicit_archive(const std::vector<std::string>& args) {
     } catch (const std::exception&) {
         // Provider exception text can include MEGA keys or signed MediaFire
         // URLs. Never put it into the Search dialog / exported diagnostics.
-        std::fputs("Archive action stopped: native operation failed; see local diagnostics.\n", stdout);
+        std::fputs("Archive action stopped: operation failed; see local diagnostics.\n", stdout);
         return 2;
     }
 }
@@ -1909,9 +1909,9 @@ int worker_main(const std::vector<std::string>& args) {
             std::set<std::string> used;
             for (std::size_t i = 2; i < args.size(); ++i) {
                 const auto& key = args[i];
-                if (!used.insert(key).second) throw std::runtime_error("Duplicate native idle argument");
+                if (!used.insert(key).second) throw std::runtime_error("Duplicate idle argument");
                 if (key == "--idle-catalog-signals") { options.catalog_signals = true; continue; }
-                if (i + 1 == args.size()) throw std::runtime_error("Missing native idle argument value");
+                if (i + 1 == args.size()) throw std::runtime_error("Missing idle argument value");
                 const auto& value = args[++i];
                 if (key == "--cache") options.db = value;
                 else if (key == "--output") options.output = value;
@@ -1921,9 +1921,9 @@ int worker_main(const std::vector<std::string>& args) {
                     int layers = 0;
                     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), layers);
                     if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
-                        throw std::runtime_error("Invalid native idle layer mask");
+                        throw std::runtime_error("Invalid idle layer mask");
                     options.layers = layers;
-                } else throw std::runtime_error("Unsupported native idle argument");
+                } else throw std::runtime_error("Unsupported idle argument");
             }
             const auto [output, root] = canonical_output_and_key(options.output);
             options.output = output;
@@ -1932,7 +1932,7 @@ int worker_main(const std::vector<std::string>& args) {
             const auto emit = [](const std::string& line) {
                 if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() ||
                     std::fputc('\n', stdout) == EOF || std::fflush(stdout) != 0)
-                    throw std::runtime_error("Native idle stdout closed");
+                    throw std::runtime_error("Idle stdout closed");
             };
             doujin::idle_frontend::run(options,
                 [&](const nlohmann::ordered_json& command, const std::function<void(const nlohmann::ordered_json&)>& event) {

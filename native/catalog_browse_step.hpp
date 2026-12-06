@@ -59,7 +59,7 @@ inline nlohmann::ordered_json state(const std::string& target, std::string refer
 template<class Fetch>
 nlohmann::ordered_json run(sqlite3* db, std::int64_t now, const nlohmann::ordered_json& requested, Fetch fetch,
          const std::stop_token& stop = {}) {
-    if (stop.stop_requested()) throw std::runtime_error("Native browse cancelled");
+    if (stop.stop_requested()) throw std::runtime_error("Browse cancelled");
     if (now < 0) throw std::runtime_error("Invalid browse observation timestamp");
     nlohmann::ordered_json current;
     if (requested.is_null()) {
@@ -85,7 +85,7 @@ nlohmann::ordered_json run(sqlite3* db, std::int64_t now, const nlohmann::ordere
             const auto page = discovery::listing(body.first, 20, true);
             auto ids = nlohmann::ordered_json::array();
             for (const auto& row : page.at("releases")) ids.push_back(row.at("id"));
-            if (stop.stop_requested()) throw std::runtime_error("Native browse cancelled before commit");
+            if (stop.stop_requested()) throw std::runtime_error("Browse cancelled before commit");
             ingest(db, "page", {{"url", std::string(home)}, {"page", page}, {"now", now},
                 {"checkpoint", {{"url", std::string(home)}, {"referrer", ""}, {"ids", ids},
                     {"referrer_policy", body.second}, {"complete", true}}}, {"seeds", nlohmann::ordered_json::array()}});
@@ -147,7 +147,7 @@ nlohmann::ordered_json run(sqlite3* db, std::int64_t now, const nlohmann::ordere
     if (!complete && !links.contains(std::to_string(page_offset - 1)))
         throw std::runtime_error("Observed navigation does not include the next newer page");
     const auto next = complete ? nlohmann::ordered_json() : links.at(std::to_string(page_offset - 1));
-    if (stop.stop_requested()) throw std::runtime_error("Native browse cancelled before commit");
+    if (stop.stop_requested()) throw std::runtime_error("Browse cancelled before commit");
     ingest(db, "page", {{"url", target}, {"page", page}, {"now", now},
         {"checkpoint", {{"url", target}, {"referrer", referrer}, {"ids", ids},
             {"referrer_policy", policy}, {"complete", complete}}}, {"seeds", nlohmann::ordered_json::array()}});

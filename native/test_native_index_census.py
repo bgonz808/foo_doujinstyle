@@ -273,7 +273,7 @@ class NativeCensusPauseTests(unittest.TestCase):
     def test_diagnostics(self):
         self.assertEqual(failure_detail("MediaFire archive range returned HTTP 416; response body skipped","archives")["http_status"],416)
         self.assertEqual(failure_detail("MEGA download quota reached","archives")["reason"],"quota")
-        self.assertEqual(failure_detail("Native archive ZIP member exceeds 32-bit inflate limit","archives")["reason"],"zip-member-size-limit")
+        self.assertEqual(failure_detail("Archive ZIP member exceeds 32-bit inflate limit","archives")["reason"],"zip-member-size-limit")
         self.assertEqual(url_subtype("https://mega.nz/folder/abc#secret","mega.nz"),"mega-folder")
         self.assertEqual(url_subtype("https://artist.bandcamp.com/album/secret","artist.bandcamp.com"),"bandcamp-album")
         value=safe_form_diagnostics({"offer_diagnostics":[{"slot":1,"stage":"redirect","http_status":302,"redirect_shape":"http","location":"https://secret"}]})
@@ -284,7 +284,7 @@ class NativeCensusPauseTests(unittest.TestCase):
         denied={"events":[{"error":"MediaFire archive link resolution failed: HTTP 403"}]}
         self.assertTrue(provider_stop(denied))
         self.assertTrue(provider_stop({"events":[{"error":"MEGA download quota reached"}]}))
-        self.assertFalse(provider_stop({"events":[{"error":"Native archive ZIP member exceeds 32-bit inflate limit"}]}))
+        self.assertFalse(provider_stop({"events":[{"error":"Archive ZIP member exceeds 32-bit inflate limit"}]}))
         self.assertEqual(archive_defer_reason("mediafire.com","a",{"mediafire.com":{}},set()),"provider-paused")
         self.assertIsNone(archive_defer_reason("mega.nz","b",{"mediafire.com":{}},set()))
         self.assertEqual(archive_defer_reason("mega.nz","b",{},{"b"}),"prior-copy-no-replay")

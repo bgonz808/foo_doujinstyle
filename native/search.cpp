@@ -2036,7 +2036,7 @@ fs::path install_worker(const fs::path& profile) {
     // worker itself, not a zipapp or a Python interpreter bootstrap.
     std::array<wchar_t, MAX_PATH> name{};
     if (!GetTempFileNameW(profile.c_str(), L"djs", 0, name.data()))
-        throw std::runtime_error("Could not reserve the native catalog worker.");
+        throw std::runtime_error("Could not reserve the catalog worker.");
     fs::path reserved(name.data());
     auto worker = reserved;
     worker += L".exe";
@@ -2046,7 +2046,7 @@ fs::path install_worker(const fs::path& profile) {
                                     CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         DeleteFileW(reserved.c_str());
-        throw std::runtime_error("Could not create the native catalog worker.");
+        throw std::runtime_error("Could not create the catalog worker.");
     }
     static_assert(sizeof(native_worker_payload) <= 64ull * 1024 * 1024);
     DWORD written = 0;
@@ -2056,7 +2056,7 @@ fs::path install_worker(const fs::path& profile) {
     DeleteFileW(reserved.c_str());
     if (!ok || !closed) {
         DeleteFileW(worker.c_str());
-        throw std::runtime_error("Could not write the native catalog worker.");
+        throw std::runtime_error("Could not write the catalog worker.");
     }
     return worker;
 }
@@ -2153,7 +2153,7 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
     const bool native_archive = arguments.starts_with(L" --download-archive ") ||
         arguments.starts_with(L" --repair-release ");
     const bool native = native_idle || native_foreground || native_archive;
-    if (!native) throw std::runtime_error("Unsupported native catalog job");
+    if (!native) throw std::runtime_error("Unsupported catalog job");
     const auto profile = profile_directory();
     worker = install_worker(profile);
     auto command = native_idle

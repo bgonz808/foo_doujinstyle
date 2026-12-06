@@ -76,7 +76,7 @@ int main() {
         return line.starts_with("\x1e" "52\tFixture album");
     }));
     assert(std::find(output.begin(), output.end(),
-        "Page 1  •  1 results of 1 matches  •  saved by native catalog") != output.end());
+        "Page 1  •  1 results of 1 matches  •  saved by catalog") != output.end());
     // Progress: "\x16" page, tab, pages expected (0 unknown).
     assert(std::find(output.begin(), output.end(), std::string("\x16") + "1\t1") != output.end());
     assert(std::find(output.begin(), output.end(),

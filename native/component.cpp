@@ -135,7 +135,7 @@ constexpr GUID http_diagnostics_id = {0x1b44ad3b, 0x63a3, 0x4a65, {0xa0,0x1b,0xf
 advconfig_branch_factory http_diagnostics("DoujinStyle", http_diagnostics_id, advconfig_branch::guid_branch_tools, 0);
 advconfig_checkbox_factory_cached trace_archive_requests("Trace all archive HTTP requests", "doujinstyle.trace_archive_http",
     {0x61af9fd3, 0x7dad, 0x487d, {0x9e,0x44,0xce,0x0a,0xf7,0x15,0x4f,0xdd}}, http_diagnostics_id, 0, false);
-advconfig_checkbox_factory_cached disable_http3("Disable HTTP/3 for native requests", "doujinstyle.disable_http3",
+advconfig_checkbox_factory_cached disable_http3("Disable HTTP/3 for requests", "doujinstyle.disable_http3",
     {0x6cae6ca1, 0xbd30, 0x42fb, {0x85,0xbe,0x62,0x3b,0x67,0xf6,0x32,0x9b}}, http_diagnostics_id, 1, false);
 advconfig_checkbox_factory_cached reuse_mediafire_link("Reuse recent MediaFire download links (experimental)",
     "doujinstyle.reuse_mediafire_link",
@@ -4306,7 +4306,7 @@ public:
                 config_object::g_get_data_int32(standard_config_objects::int32_dynamic_bitrate_display_rate, rate);
                 console::print(("DoujinStyle: foobar2000 VBR updates/sec = " + std::to_string(rate)).c_str());
             } catch (const std::exception&) {
-                console::print("DoujinStyle: native VBR update-rate readback unavailable");
+                console::print("DoujinStyle: VBR update-rate readback unavailable");
             }
         }
     }

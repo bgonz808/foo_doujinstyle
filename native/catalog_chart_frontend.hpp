@@ -17,9 +17,9 @@ search_frontend::Totals run(const search_frontend::Options& options,
          std::string period, Submit submit, Emit emit, ReadListing read_listing,
          Artwork schedule_artwork, WriteArtwork write_archive_art) {
     if (period != "month" && period != "all" && period != "prefetch")
-        throw std::runtime_error("Invalid native chart frontend period");
+        throw std::runtime_error("Invalid chart frontend period");
     if (options.db.empty() || options.output.empty() || options.workers < 1 || options.workers > 3)
-        throw std::runtime_error("Invalid native chart frontend paths");
+        throw std::runtime_error("Invalid chart frontend paths");
     const bool prefetch = period == "prefetch";
     nlohmann::ordered_json stages = nlohmann::ordered_json::array();
     std::map<std::int64_t, nlohmann::ordered_json> found;
@@ -34,15 +34,15 @@ search_frontend::Totals run(const search_frontend::Options& options,
                 !stage.contains("ranks") || !stage.at("ranks").is_array() ||
                 !stage.contains("releases") || !stage.at("releases").is_array() ||
                 stage.at("releases").size() > 8192)
-                throw std::runtime_error("Malformed committed native chart stage");
+                throw std::runtime_error("Malformed committed chart stage");
             if (!prefetch && stage.at("ranks").size() != stage.at("releases").size())
-                throw std::runtime_error("Incomplete native chart ranking stage");
+                throw std::runtime_error("Incomplete chart ranking stage");
             std::map<std::int64_t, nlohmann::ordered_json> fresh;
             std::string rank_ids;
             for (const auto& rank : stage.at("ranks")) {
                 if (!rank.is_object() || !rank.contains("id") ||
                     !rank.at("id").is_number_integer() || rank.at("id") <= 0)
-                    throw std::runtime_error("Invalid native chart rank");
+                    throw std::runtime_error("Invalid chart rank");
                 if (!rank_ids.empty()) rank_ids += '\t';
                 rank_ids += std::to_string(rank.at("id").get<std::int64_t>());
             }
@@ -50,7 +50,7 @@ search_frontend::Totals run(const search_frontend::Options& options,
                 if (!row.is_object() || !row.contains("id") ||
                     !row.at("id").is_number_integer() || row.at("id") <= 0 ||
                     !row.contains("_native_ui_date") || !row.at("_native_ui_date").is_string())
-                    throw std::runtime_error("Invalid native chart release row");
+                    throw std::runtime_error("Invalid chart release row");
                 const auto id = row.at("id").get<std::int64_t>();
                 if (!fresh.emplace(id, row).second)
                     throw std::runtime_error("Duplicate committed chart release");
@@ -82,14 +82,14 @@ search_frontend::Totals run(const search_frontend::Options& options,
     if (!reply.is_object() || !reply.contains("stages") ||
         reply.at("stages") != stages || !reply.contains("warnings") ||
         !reply.at("warnings").is_array())
-        throw std::runtime_error("Invalid native chart job terminal response");
+        throw std::runtime_error("Invalid chart job terminal response");
     for (const auto& warning : reply.at("warnings")) {
         if (!warning.is_string())
-            throw std::runtime_error("Malformed native chart warning");
+            throw std::runtime_error("Malformed chart warning");
         emit(search_frontend::safe_text(warning.template get_ref<const std::string&>(), 250));
     }
     if (found.empty())
-        throw std::runtime_error("Native chart job returned no committed rankings");
+        throw std::runtime_error("Chart job returned no committed rankings");
     return search_frontend::run_index(options, found, submit, emit, read_listing, write_archive_art);
 }
 

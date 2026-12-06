@@ -56,7 +56,7 @@ class NativeForegroundCLI(unittest.TestCase):
         response = self.run_frontend()
         self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
         text = response.stdout.decode("utf-8", "strict")
-        self.assertIn("Page 1  •  1 results of 1 matches  •  cached by native catalog", text)
+        self.assertIn("Page 1  •  1 results of 1 matches  •  cached by catalog", text)
         self.assertIn("\x1e52\tFixture Catalog\t", text)
         self.assertIn("Done. 1 listings, 0/0 archives inspected, 0 references written.", text)
         self.assertIn("Coverage: 0/1 releases have published tracks.", text)
