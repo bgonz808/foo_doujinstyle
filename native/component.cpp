@@ -165,6 +165,12 @@ advconfig_integer_factory_cached stream_idle_seconds("Stop a stream whose reader
     {0xda3cf96e, 0x73de, 0x4dab, {0xb9,0xd1,0x9d,0xbd,0x1c,0xa4,0x05,0x4d}}, http_diagnostics_id, 15, 60, 1, 3600);
 advconfig_integer_factory_cached stream_max("Streams per archive", "doujinstyle.stream_max",
     {0xdd6edcc3, 0xedd3, 0x4d6b, {0x88,0x17,0x99,0xe4,0x94,0xf2,0xdf,0x5d}}, http_diagnostics_id, 16, 3, 0, 8);
+advconfig_checkbox_factory_cached stream_bulk_at_once("Stream conversions from their first read", "doujinstyle.stream_bulk_at_once",
+    {0x2d0eeeff, 0xdaf6, 0x4a87, {0x8b,0xf0,0x64,0xcc,0xdd,0x16,0x2b,0x4c}}, http_diagnostics_id, 17, true);
+advconfig_integer_factory_cached stream_grace_ms("Keep a stream for the next reader (ms)", "doujinstyle.stream_grace_ms",
+    {0x6ece03f1, 0x243c, 0x4b34, {0xbc,0x85,0x01,0x4c,0x09,0xe6,0x1b,0x2d}}, http_diagnostics_id, 18, 3000, 0, 60000);
+advconfig_integer_factory_cached statistics_file_seconds("Write the statistics file every (s; 0 = off)", "doujinstyle.statistics_file_s",
+    {0xd80799ba, 0xcf52, 0x438b, {0x8a,0x69,0xef,0xe5,0xc6,0x05,0xea,0x4d}}, http_diagnostics_id, 19, 60, 0, 3600);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -512,15 +518,26 @@ std::uint32_t reading_track() {
 // One sample in the read log: a next chunk or a request, on this archive's host, storage and format.
 void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clock::duration took,
                  doujin::stats::Host host, doujin::stats::Storage storage, doujin::stats::Format format,
-                 bool failed, std::uint64_t bytes) noexcept {
+                 doujin::stats::Outcome outcome, std::uint64_t bytes) noexcept {
     try {
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(took).count();
         doujin::read_log.record({static_cast<std::uint64_t>(std::max<std::int64_t>(us, 0)),
                                  static_cast<doujin::stats::Prior>(category), host, storage, format, kind,
-                                 failed ? doujin::stats::Outcome::failed : doujin::stats::Outcome::completed,
-                                 reading_track(), 1, bytes});
+                                 outcome, reading_track(), 1, bytes});
     } catch (...) {
     }
+}
+
+void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clock::duration took,
+                 doujin::stats::Host host, doujin::stats::Storage storage, doujin::stats::Format format,
+                 bool failed, std::uint64_t bytes) noexcept {
+    record_read(kind, category, took, host, storage, format,
+                failed ? doujin::stats::Outcome::failed : doujin::stats::Outcome::completed, bytes);
+}
+
+doujin::stats::Outcome outcome_of(bool thrown, const abort_callback& abort) {
+    if (!thrown) return doujin::stats::Outcome::completed;
+    return abort.is_aborting() ? doujin::stats::Outcome::cancelled : doujin::stats::Outcome::failed;
 }
 
 
@@ -1051,16 +1068,83 @@ public:
     }
 
 private:
+    struct StreamReader {
+        const void* token;
+        std::uint64_t at;
+        std::chrono::steady_clock::time_point touched;
+    };
+    // Why a stream's last reader left, in unused_category_names order.
+    enum class Left : int { closed, moved_away, idle };
     struct Stream {
-        const void* reader = nullptr;
-        std::uint64_t origin = 0, start = 0, received = 0, end = 0, reader_at = 0;
-        std::chrono::steady_clock::time_point touched{};
+        std::vector<StreamReader> readers;  // empty while the stream waits for a reader to take it over
+        std::chrono::steady_clock::time_point orphaned{};
+        Left left = Left::closed;
+        std::uint64_t origin = 0, start = 0, received = 0;
+        std::uint64_t end = 0;         // shrinks when another stream starts inside it
+        std::uint64_t served_end = 0;  // past the furthest byte a reader copied
+        std::uint32_t served_readers = 0;
         std::deque<Span> chunks;  // [chunks.front().first, received)
         std::pair<std::uint64_t, std::uint64_t> zone{1, 0};
-        bool ending = false, finished = false;
+        bool downloading = true, finished = false;
         abort_callback_impl abort;
         std::thread thread;
+        std::uint64_t front() const { return std::min(origin, chunks.empty() ? received : chunks.front().first); }
     };
+
+    static void detach(Stream& stream, const void* token, Left why) {
+        const auto found = std::find_if(stream.readers.begin(), stream.readers.end(),
+                                        [&](const StreamReader& reader) { return reader.token == token; });
+        if (found == stream.readers.end()) return;
+        stream.readers.erase(found);
+        if (stream.readers.empty()) {
+            stream.orphaned = std::chrono::steady_clock::now();
+            stream.left = why;
+        }
+    }
+
+    static void drop_idle(Stream& stream, const doujin::stream::Settings& settings) {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = stream.readers.begin(); it != stream.readers.end();) {
+            if (std::chrono::duration<double>(now - it->touched).count() <= settings.idle_seconds) {
+                ++it;
+                continue;
+            }
+            it = stream.readers.erase(it);
+            if (stream.readers.empty()) {
+                stream.orphaned = now;
+                stream.left = Left::idle;
+            }
+        }
+    }
+
+    static std::vector<std::uint64_t> positions(const Stream& stream) {
+        std::vector<std::uint64_t> found;
+        for (const auto& reader : stream.readers) found.push_back(reader.at);
+        return found;
+    }
+
+    static void release(Stream& stream, const doujin::stream::Settings& settings) {
+        const auto slowest = doujin::stream::slowest(positions(stream));
+        while (!stream.chunks.empty()) {
+            const auto& chunk = stream.chunks.front();
+            const bool read = slowest && doujin::stream::releasable(settings, chunk.first + chunk.data.size(), *slowest);
+            if (!read && !doujin::stream::over_budget(settings, chunk.first, stream.received)) break;
+            stream.chunks.pop_front();
+        }
+    }
+
+    // Readers wait for a stream only while it is moving.
+    void set_zone(Stream& stream, std::pair<std::uint64_t, std::uint64_t> zone) {
+        const auto found = std::find(in_flight_.begin(), in_flight_.end(), stream.zone);
+        stream.zone = zone;
+        if (found != in_flight_.end()) *found = zone;
+    }
+
+    static bool grace_over(const Stream& stream, const doujin::stream::Settings& settings) {
+        return stream.readers.empty() &&
+               doujin::stream::grace_over(settings, std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                                                  stream.orphaned).count());
+    }
 
 public:
     ~RangeObject() {
@@ -1074,67 +1158,59 @@ public:
             if (stream.thread.joinable()) stream.thread.join();
     }
 
-    // A sequential reader that has read far enough in order gets one long request (hosts that close
-    // every connection make each window pay connect, TLS and slow start). Every read reports here.
-    void stream_reader(const void* reader, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
+    // Sequential readers share one long request per run of bytes (hosts that close every connection
+    // make each window pay connect, TLS and slow start). Every read reports here.
+    void stream_reader(const void* token, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
                        std::uint64_t end) {
         const auto settings = stream_settings();
-        std::list<Stream> finished;
+        const auto window = stream_window();
+        const auto now = std::chrono::steady_clock::now();
+        std::list<Stream> done;
         {
             std::lock_guard lock(cache_mutex_);
             for (auto it = streams_.begin(); it != streams_.end();) {
                 const auto next = std::next(it);
-                if (it->finished && (it->ending || it->chunks.empty())) finished.splice(finished.end(), streams_, it);
+                if (it->finished) done.splice(done.end(), streams_, it);
                 it = next;
             }
-            const auto found = std::find_if(streams_.begin(), streams_.end(),
-                                            [&](const Stream& stream) { return stream.reader == reader && !stream.ending; });
-            if (found != streams_.end()) {
-                found->reader_at = at;
-                found->touched = std::chrono::steady_clock::now();
-                if (found->finished) {
-                    if (doujin::stream::stop_reason(settings, at, found->origin, found->received, 0) !=
-                        doujin::stream::Stop::none)
-                        found->chunks.clear();
-                    while (!found->chunks.empty() &&
-                           doujin::stream::releasable(settings, found->chunks.front().first + found->chunks.front().data.size(), at))
-                        found->chunks.pop_front();
-                }
-            } else if (size_ && stats_host_ != doujin::stats::Host::mega && stream_failures_ < 3 &&
-                       doujin::stream::should_start(settings, klass, sequential) &&
-                       doujin::stream::room_for(settings, streams_.size())) {
-                end = std::min(end, size_);
-                const auto from = spans_.covered_until(at);
-                if (from < end) {
-                    auto& stream = streams_.emplace_back();
-                    stream.reader = reader;
-                    stream.origin = stream.reader_at = at;
-                    stream.start = stream.received = from;
-                    stream.end = end;
-                    stream.touched = std::chrono::steady_clock::now();
-                    stream.zone = doujin::stream::wait_zone(from, end, stream_window());
-                    in_flight_.push_back(stream.zone);
-                    try {
-                        stream.thread = std::thread([this, &stream, settings] { run_stream(stream, settings); });
-                    } catch (...) {
-                        in_flight_.pop_back();
-                        streams_.pop_back();
+            const auto holds = [&](const Stream& stream) {
+                return doujin::stream::joins(at, stream.front(), stream.received, window) &&
+                       (stream.downloading || at < stream.received);
+            };
+            Stream* mine = nullptr;
+            for (auto& stream : streams_)
+                for (const auto& reader : stream.readers)
+                    if (reader.token == token) mine = &stream;
+            if (mine && !holds(*mine)) {
+                detach(*mine, token, Left::moved_away);
+                mine = nullptr;
+            }
+            if (!mine)
+                for (auto& stream : streams_)
+                    if (!stream.abort.is_aborting() && holds(stream)) {
+                        stream.readers.push_back({token, at, now});
+                        ++stream.served_readers;
+                        mine = &stream;
+                        break;
                     }
-                }
+            if (mine) {
+                for (auto& reader : mine->readers)
+                    if (reader.token == token) {
+                        reader.at = at;
+                        reader.touched = now;
+                    }
+                release(*mine, settings);
+            } else {
+                start_stream(token, at, sequential, klass, end, settings, window);
             }
         }
-        for (auto& stream : finished) stream.thread.join();
+        for (auto& stream : done) stream.thread.join();
     }
 
-    // The reader is gone or has moved on; its stream stops after the read in progress.
-    void end_stream(const void* reader) noexcept {
+    // The reader is gone; its stream waits a moment for the next reader (the next track) to take it over.
+    void end_stream(const void* token) noexcept {
         std::lock_guard lock(cache_mutex_);
-        for (auto& stream : streams_)
-            if (stream.reader == reader && !stream.ending) {
-                stream.ending = true;
-                stream.chunks.clear();
-                stream.abort.abort();
-            }
+        for (auto& stream : streams_) detach(stream, token, Left::closed);
     }
 
     static doujin::stream::Settings stream_settings() {
@@ -1144,6 +1220,8 @@ public:
         settings.max_lead = static_cast<std::uint64_t>(stream_lead_mib.get()) * 1024 * 1024;
         settings.idle_seconds = static_cast<double>(stream_idle_seconds.get());
         settings.max_streams = static_cast<std::size_t>(stream_max.get());
+        settings.bulk_at_once = stream_bulk_at_once.get();
+        settings.grace_seconds = static_cast<double>(stream_grace_ms.get()) / 1000.0;
         settings.max_lead = std::max(settings.max_lead, 2 * stream_window());  // a read never waits on its own stream's pause
         return settings;
     }
@@ -1188,15 +1266,17 @@ public:
         g_read_effort = 0;
         struct ChunkSample {
             RangeObject& owner;
+            const abort_callback& abort;
             Clock::time_point asked;
             bool steady;
             int exceptions = std::uncaught_exceptions();
             ~ChunkSample() {
                 g_decode_effort = std::max(g_decode_effort, g_read_effort);
-                if (steady && g_read_effort > 0) owner.record(doujin::stats::Kind::chunk, g_read_effort - 1, asked,
-                                                              std::uncaught_exceptions() > exceptions, 0);
+                if (steady && g_read_effort > 0)
+                    owner.record(doujin::stats::Kind::chunk, g_read_effort - 1, asked,
+                                 outcome_of(std::uncaught_exceptions() > exceptions, abort), 0);
             }
-        } chunk{*this, asked, klass == doujin::ReadClass::streaming};
+        } chunk{*this, abort, asked, klass == doujin::ReadClass::streaming};
         used_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
         const auto limit = std::min(size_, end_limit);
         if (at >= limit) return 0;
@@ -1274,14 +1354,51 @@ private:
         return range;
     }
 
+    // Under cache_mutex_.
+    void start_stream(const void* token, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
+                      std::uint64_t end, const doujin::stream::Settings& settings, std::uint64_t window) {
+        if (!size_ || stats_host_ == doujin::stats::Host::mega || stream_failures_ >= 3 ||
+            !doujin::stream::should_start(settings, klass, sequential))
+            return;
+        const auto downloading = static_cast<std::size_t>(
+            std::count_if(streams_.begin(), streams_.end(), [](const Stream& stream) { return stream.downloading; }));
+        if (!doujin::stream::room_for(settings, downloading)) return;
+        std::vector<std::uint64_t> origins;
+        for (const auto& stream : streams_) origins.push_back(stream.start);
+        const auto from = spans_.covered_until(at);
+        end = doujin::stream::end_before(from, std::min(end, size_), origins);
+        if (from >= end) return;
+        // A stream behind this one stops where this one begins.
+        for (auto& stream : streams_)
+            if (stream.downloading && stream.received <= from && from < stream.end) stream.end = from;
+        auto& stream = streams_.emplace_back();
+        stream.readers.push_back({token, at, std::chrono::steady_clock::now()});
+        stream.served_readers = 1;
+        stream.origin = at;
+        stream.start = stream.received = stream.served_end = from;
+        stream.end = end;
+        stream.zone = doujin::stream::wait_zone(from, end, window);
+        in_flight_.push_back(stream.zone);
+        try {
+            stream.thread = std::thread([this, &stream, settings] { run_stream(stream, settings); });
+        } catch (...) {
+            in_flight_.pop_back();
+            streams_.pop_back();
+        }
+    }
+
     void run_stream(Stream& stream, doujin::stream::Settings settings) noexcept {
         using SteadyClock = std::chrono::steady_clock;
         const auto began = SteadyClock::now();
-        const auto start = stream.start, end = stream.end, origin = stream.origin;
         const auto window = stream_window();
-        std::uint64_t received = start;
+        std::uint64_t start = 0, received = 0, end = 0;
+        {
+            std::lock_guard lock(cache_mutex_);
+            start = received = stream.start;
+            end = stream.end;
+        }
         const char* reason = "finished";
-        bool failed = false;
+        auto outcome = doujin::stats::Outcome::completed;
         try {
             timeline_event(began, {}, reuse_key() + " stream from byte " + std::to_string(start));
             HttpResponse response;
@@ -1291,7 +1408,7 @@ private:
                              stream.abort, response);
             if (response.status != 206) {
                 reason = "refused";
-                failed = true;
+                outcome = doujin::stats::Outcome::failed;
             } else {
                 const auto range = checked_range(response, end - start);
                 if (range.first != start || range.last != end - 1)
@@ -1305,33 +1422,39 @@ private:
                 constexpr std::uint64_t sample_bytes = 4 * 1024 * 1024;  // one Throughput sample per 4 MiB read
                 std::uint64_t sample_received = 0;
                 SteadyClock::duration sample_time{};
-                while (received < end) {
+                for (;;) {
+                    // Paced by the slowest reader; with none, it waits for one to take over.
+                    bool stop = false;
                     for (;;) {
-                        std::uint64_t reader_at;
-                        SteadyClock::time_point touched;
+                        bool pause = false;
                         {
                             std::lock_guard lock(cache_mutex_);
-                            reader_at = stream.reader_at;
-                            touched = stream.touched;
+                            end = stream.end;
+                            drop_idle(stream, settings);
+                            if (received >= end) {
+                                stop = true;
+                            } else if (grace_over(stream, settings)) {
+                                reason = "no reader";
+                                stop = true;
+                            } else {
+                                const auto fastest = doujin::stream::fastest(positions(stream));
+                                pause = !fastest || doujin::stream::should_pause(settings, received, *fastest);
+                            }
+                            set_zone(stream, pause ? std::pair<std::uint64_t, std::uint64_t>{1, 0}
+                                                   : doujin::stream::wait_zone(received, end, window));
                         }
-                        const auto idle = std::chrono::duration<double>(SteadyClock::now() - touched).count();
-                        const auto stop = doujin::stream::stop_reason(settings, reader_at, origin, received, idle);
-                        if (stop != doujin::stream::Stop::none) {
-                            reason = stop == doujin::stream::Stop::jumped ? "reader moved away" : "reader idle";
-                            break;
-                        }
-                        if (!doujin::stream::should_pause(settings, received, reader_at)) break;
+                        if (stop || !pause) break;
                         stream.abort.check();
                         std::this_thread::sleep_for(std::chrono::milliseconds(25));
                     }
-                    if (std::string_view(reason) != "finished") break;
+                    if (stop) break;
                     stream.abort.check();
                     const auto asked = SteadyClock::now();
                     DWORD count = 0;
                     const auto wanted = static_cast<DWORD>(std::min<std::uint64_t>(piece.size(), end - received));
                     if (!response.read(piece.data(), wanted, &count) || !count) {
                         reason = "connection ended";
-                        failed = received - start < window;
+                        if (received - start < window) outcome = doujin::stats::Outcome::failed;
                         break;
                     }
                     if (first_body == PlaybackClock::time_point{}) first_body = PlaybackClock::now();
@@ -1344,20 +1467,16 @@ private:
                             chunks.push_back({received, Bytes(piece.begin(), piece.begin() + count)});
                         received += count;
                         stream.received = received;
-                        while (!chunks.empty() && doujin::stream::releasable(
-                                   settings, chunks.front().first + chunks.front().data.size(), stream.reader_at))
-                            chunks.pop_front();
-                        const auto zone = std::find(in_flight_.begin(), in_flight_.end(), stream.zone);
-                        stream.zone = doujin::stream::wait_zone(received, end, window);
-                        if (zone != in_flight_.end()) *zone = stream.zone;
+                        release(stream, settings);
+                        set_zone(stream, doujin::stream::wait_zone(received, stream.end, window));
                     }
                     in_flight_done_.notify_all();
                     body_bytes_.fetch_add(count, std::memory_order_relaxed);
                     sample_received += count;
                     sample_time += SteadyClock::now() - asked;
-                    if (sample_received >= sample_bytes || received == end) {
+                    if (sample_received >= sample_bytes) {
                         const auto seconds = std::chrono::duration<double>(sample_time).count();
-                        if (sample_received >= doujin::link::Estimate::throughput_floor && seconds > 0)
+                        if (seconds > 0)
                             record_value(doujin::stats::Kind::throughput, 2,
                                          static_cast<std::uint64_t>(static_cast<double>(sample_received) / seconds),
                                          sample_received);
@@ -1369,34 +1488,65 @@ private:
             }
         } catch (const exception_aborted&) {
             reason = "stopped";
+            outcome = doujin::stats::Outcome::cancelled;
         } catch (const std::exception& error) {
             reason = "failed";
-            failed = true;
+            outcome = doujin::stats::Outcome::failed;
             try {
                 console::print(("DoujinStyle: " + reuse_key() + " stream failed: " + error.what()).c_str());
             } catch (...) {
             }
         } catch (...) {
             reason = "failed";
-            failed = true;
+            outcome = doujin::stats::Outcome::failed;
         }
-        if (failed) ++stream_failures_;
+        // The connection is closed; readers keep reading what the stream holds.
+        {
+            std::lock_guard lock(cache_mutex_);
+            stream.downloading = false;
+            const auto zone = std::find(in_flight_.begin(), in_flight_.end(), stream.zone);
+            if (zone != in_flight_.end()) in_flight_.erase(zone);
+            stream.zone = {1, 0};
+        }
+        in_flight_done_.notify_all();
+        if (outcome == doujin::stats::Outcome::failed) ++stream_failures_;
         const auto took = SteadyClock::now() - began;
-        const auto bytes = received - start;
+        record(doujin::stats::Kind::request, 4, began, outcome, received - start);
         try {
-            timeline_event(began, took, reuse_key() + " stream " + std::to_string(bytes / 1024) + " KiB (" + reason + ")");
-            if (!core_api::is_shutting_down())
-                console::print(("DoujinStyle: " + reuse_key() + " streamed " + std::to_string(bytes / 1024) + " KiB from byte " +
-                                std::to_string(start) + " in " + elapsed_text(began) + " (" + reason + ")").c_str());
-            record(doujin::stats::Kind::request, 4, began, failed, bytes);
+            for (;;) {
+                {
+                    std::lock_guard lock(cache_mutex_);
+                    drop_idle(stream, settings);
+                    release(stream, settings);
+                    if (stream.chunks.empty() || grace_over(stream, settings)) break;
+                }
+                stream.abort.check();
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+        } catch (...) {
+        }
+        std::uint64_t unused = 0;
+        int category = 3;
+        std::uint32_t readers = 0;
+        {
+            std::lock_guard lock(cache_mutex_);
+            unused = received - std::clamp(stream.served_end, start, received);
+            if (stream.readers.empty()) category = static_cast<int>(stream.left);
+            readers = stream.served_readers;
+            stream.chunks.clear();
+        }
+        record_value(doujin::stats::Kind::unused, category, unused, received - start, readers);
+        try {
+            const auto summary = " stream " + std::to_string((received - start) / 1024) + " KiB from byte " +
+                                 std::to_string(start) + " in " + elapsed_text(began, began + took) + " (" + reason +
+                                 "); " + std::to_string(unused / 1024) + " KiB unused, " + std::to_string(readers) +
+                                 (readers == 1 ? " reader" : " readers");
+            timeline_event(began, took, reuse_key() + summary);
+            if (!core_api::is_shutting_down()) console::print(("DoujinStyle: " + reuse_key() + summary).c_str());
         } catch (...) {
         }
         std::lock_guard lock(cache_mutex_);
-        if (std::string_view(reason) != "finished" && std::string_view(reason) != "connection ended") stream.chunks.clear();
-        const auto zone = std::find(in_flight_.begin(), in_flight_.end(), stream.zone);
-        if (zone != in_flight_.end()) in_flight_.erase(zone);
         stream.finished = true;
-        in_flight_done_.notify_all();
     }
 
     std::size_t copy_cached(std::uint64_t at, unsigned char* out, std::size_t wanted, bool consumed = false) {
@@ -1411,9 +1561,12 @@ private:
         if (const auto count = copy(tail_)) return count;
         std::lock_guard lock(cache_mutex_);
         if (const auto count = spans_.copy(at, out, wanted, consumed)) return count;
-        for (const auto& stream : streams_)
+        for (auto& stream : streams_)
             for (const auto& chunk : stream.chunks)
-                if (const auto count = copy(chunk)) return count;
+                if (const auto count = copy(chunk)) {
+                    stream.served_end = std::max(stream.served_end, at + count);
+                    return count;
+                }
         return 0;
     }
 
@@ -1488,6 +1641,7 @@ private:
         response.reuse_key = reuse_key();
         struct RequestSample {
             RangeObject& owner;
+            const abort_callback& abort;
             Clock::time_point asked = Clock::now();
             const HttpResponse* response = nullptr;
             const std::string* range = nullptr;
@@ -1498,7 +1652,7 @@ private:
                 const bool fresh = response && response->new_connection;
                 g_read_effort = std::max(g_read_effort, retried ? 4 : fresh ? 3 : 2);
                 owner.record(doujin::stats::Kind::request, retried ? 3 : fresh ? 1 : 0, asked,
-                             std::uncaught_exceptions() > exceptions, bytes);
+                             outcome_of(std::uncaught_exceptions() > exceptions, abort), bytes);
                 if (!response) return;
                 try {
                     const auto seconds = std::chrono::duration<double>(Clock::now() - asked).count();
@@ -1548,7 +1702,7 @@ private:
                                        (std::uncaught_exceptions() > exceptions ? " \xc2\xb7 failed" : "") + phases);
                 } catch (...) {}
             }
-        } sample{*this};
+        } sample{*this, abort};
         sample.response = &response;
         sample.range = &header;
         transport_.begin(header, validator, responses_.load() < 4, abort, response);
@@ -1645,21 +1799,23 @@ private:
 
     using Clock = std::chrono::steady_clock;
     // A sample whose value is not a duration (a rate, a size).
-    void record_value(doujin::stats::Kind kind, int category, std::uint64_t value, std::uint64_t bytes) noexcept {
+    void record_value(doujin::stats::Kind kind, int category, std::uint64_t value, std::uint64_t bytes,
+                      std::uint32_t requests = 1) noexcept {
         try {
             doujin::read_log.record({std::max<std::uint64_t>(value, 1), static_cast<doujin::stats::Prior>(category),
                                      stats_host_,
                                      static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
                                      static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)), kind,
-                                     doujin::stats::Outcome::completed, reading_track(), 1, bytes});
+                                     doujin::stats::Outcome::completed, reading_track(), requests, bytes});
         } catch (...) {
         }
     }
 
-    void record(doujin::stats::Kind kind, int category, Clock::time_point asked, bool failed, std::uint64_t bytes) noexcept {
+    void record(doujin::stats::Kind kind, int category, Clock::time_point asked, doujin::stats::Outcome outcome,
+                std::uint64_t bytes) noexcept {
         record_read(kind, category, Clock::now() - asked, stats_host_,
                     static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
-                    static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)), failed, bytes);
+                    static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)), outcome, bytes);
     }
     const doujin::stats::Host stats_host_;
     std::atomic<std::uint8_t> stats_storage_{static_cast<std::uint8_t>(doujin::stats::Storage::plain)};
@@ -1765,6 +1921,106 @@ public:
     }
 };
 initquit_factory_t<KeptSessionsQuit> kept_sessions_quit;
+
+// Every statistics sample of this session as tab-separated rows in <profile>\DoujinStyle\Statistics,
+// one file per session (the last ten kept), rewritten while samples change.
+class StatisticsFile {
+public:
+    void start() {
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        wchar_t name[64];
+        swprintf_s(name, L"session-%04u%02u%02u-%02u%02u%02u.tsv", now.wYear, now.wMonth, now.wDay, now.wHour,
+                   now.wMinute, now.wSecond);
+        name_ = name;
+        thread_ = std::thread([this] { run(); });
+    }
+
+    void stop() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        if (thread_.joinable()) thread_.join();
+        write();
+    }
+
+private:
+    void run() {
+        std::unique_lock lock(mutex_);
+        while (!stopping_) {
+            const auto seconds = statistics_file_seconds.get();
+            wake_.wait_for(lock, std::chrono::seconds(seconds > 0 ? seconds : 60));
+            if (stopping_) break;
+            lock.unlock();
+            write();
+            lock.lock();
+        }
+    }
+
+    void write() noexcept {
+        try {
+            if (statistics_file_seconds.get() <= 0) return;
+            const auto generation = doujin::start_log.generation() + doujin::read_log.generation() +
+                                    doujin::paint_log.generation();
+            if (generation == written_) return;
+            const auto profile = filesystem::g_get_native_path(core_api::get_profile_path());
+            const auto parent = http_wide(profile.c_str()) + L"\\DoujinStyle";
+            const auto folder = parent + L"\\Statistics";
+            CreateDirectoryW(parent.c_str(), nullptr);
+            CreateDirectoryW(folder.c_str(), nullptr);
+            const auto header = std::strlen(doujin::stats::export_header);
+            const auto text = doujin::stats::export_rows(doujin::start_log, "starts") +
+                              doujin::stats::export_rows(doujin::read_log, "reads").substr(header) +
+                              doujin::stats::export_rows(doujin::paint_log, "paints").substr(header);
+            const auto path = folder + L"\\" + name_;
+            const auto temporary = path + L".tmp";
+            {
+                std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+                file.write(text.data(), static_cast<std::streamsize>(text.size()));
+                if (!file) return;
+            }
+            if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                DeleteFileW(temporary.c_str());
+                return;
+            }
+            written_ = generation;
+            prune(folder);
+        } catch (...) {
+        }
+    }
+
+    static void prune(const std::wstring& folder) {
+        WIN32_FIND_DATAW found{};
+        const auto search = FindFirstFileW((folder + L"\\session-*.tsv").c_str(), &found);
+        if (search == INVALID_HANDLE_VALUE) return;
+        std::vector<std::wstring> names;
+        do {
+            names.emplace_back(found.cFileName);
+        } while (FindNextFileW(search, &found));
+        FindClose(search);
+        std::sort(names.begin(), names.end());
+        constexpr std::size_t kept = 10;
+        for (std::size_t at = 0; at + kept < names.size(); ++at) DeleteFileW((folder + L"\\" + names[at]).c_str());
+    }
+
+    std::wstring name_;
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool stopping_ = false;
+    std::uint64_t written_ = 0;
+};
+
+StatisticsFile statistics_file;
+
+class StatisticsFileLifetime : public initquit {
+public:
+    void on_init() override { statistics_file.start(); }
+    void on_quit() override { statistics_file.stop(); }
+};
+initquit_factory_t<StatisticsFileLifetime> statistics_file_lifetime;
 
 // Per-host circuit breaker for reused resolved links (link_reuse.hpp), shared by every open.
 struct LinkBreakers {
