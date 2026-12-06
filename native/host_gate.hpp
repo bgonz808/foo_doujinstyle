@@ -1,0 +1,111 @@
+#pragma once
+
+// Connections per host: a cap per host key that halves when the host asks us to slow down (429, or 503
+// with Retry-After) and grows back by one per success. Times are seconds on one steady clock.
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace doujin::host {
+
+struct Settings {
+    std::size_t connections = 8;  // per host key
+    double min_backoff = 2;       // seconds, when the host gave no Retry-After
+    double max_backoff = 120;
+};
+
+// Retry-After as delay-seconds (RFC 9110 10.2.3); none for an HTTP-date or anything else.
+inline std::optional<double> retry_after_seconds(std::string_view value) {
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) value.remove_prefix(1);
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.remove_suffix(1);
+    if (value.empty() || value.size() > 9) return std::nullopt;
+    double seconds = 0;
+    for (const char c : value) {
+        if (c < '0' || c > '9') return std::nullopt;
+        seconds = seconds * 10 + (c - '0');
+    }
+    return seconds;
+}
+
+class Gate {
+public:
+    explicit Gate(Settings settings = {}) : settings_(settings) {}
+
+    void configure(const Settings& settings) {
+        std::lock_guard lock(mutex_);
+        settings_ = settings;
+        for (auto& [key, host] : hosts_) host.limit = std::min(host.limit, settings_.connections);
+    }
+
+    bool try_acquire(const std::string& key, double now) {
+        std::lock_guard lock(mutex_);
+        auto& host = state(key);
+        if (now < host.resume_at || host.open >= host.limit) return false;
+        ++host.open;
+        return true;
+    }
+
+    void release(const std::string& key) {
+        std::lock_guard lock(mutex_);
+        auto& host = state(key);
+        if (host.open) --host.open;
+    }
+
+    void rate_limited(const std::string& key, std::optional<double> retry_after, double now) {
+        std::lock_guard lock(mutex_);
+        auto& host = state(key);
+        host.limit = std::max<std::size_t>(1, host.limit / 2);
+        if (retry_after) {
+            host.resume_at = now + std::min(*retry_after, settings_.max_backoff);
+            return;
+        }
+        host.backoff = host.backoff ? std::min(host.backoff * 2, settings_.max_backoff) : settings_.min_backoff;
+        host.resume_at = now + host.backoff;
+    }
+
+    void succeeded(const std::string& key) {
+        std::lock_guard lock(mutex_);
+        auto& host = state(key);
+        host.limit = std::min(host.limit + 1, settings_.connections);
+        host.backoff = 0;
+    }
+
+    std::size_t limit(const std::string& key) {
+        std::lock_guard lock(mutex_);
+        return state(key).limit;
+    }
+
+    // Seconds until the host takes new requests again (0 when it does).
+    double waiting(const std::string& key, double now) {
+        std::lock_guard lock(mutex_);
+        return std::max(0.0, state(key).resume_at - now);
+    }
+
+private:
+    struct Host {
+        std::size_t limit = 0, open = 0;
+        double backoff = 0, resume_at = 0;
+    };
+
+    Host& state(const std::string& key) {
+        auto [found, added] = hosts_.try_emplace(key);
+        if (added) found->second.limit = settings_.connections;
+        return found->second;
+    }
+
+    std::mutex mutex_;
+    Settings settings_;
+    std::map<std::string, Host> hosts_;
+};
+
+inline Gate& gate() {
+    static Gate shared;
+    return shared;
+}
+
+}  // namespace doujin::host
