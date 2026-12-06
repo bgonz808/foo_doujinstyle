@@ -130,6 +130,21 @@ int main() {
         assert(keep.copy(100, out.data(), 1) == 1 && keep.copy(600, out.data(), 1) == 0);
     }
     {
+        // The budget can change while bytes are held: growing keeps them, shrinking evicts (already-read
+        // blocks first) down to the new budget.
+        SpanCache budget(1000, 3000);
+        budget.insert(0, bytes_at(0, 3000));
+        budget.set_budget(6000);
+        budget.insert(5000, bytes_at(5000, 3000));
+        assert(budget.bytes() == 6000);
+        assert(budget.copy(0, out.data(), 6000) == 1000);
+        (void)budget.copy(1500, out.data(), 10, true);
+        (void)budget.copy(1000, out.data(), 1000, true);  // block 1 read to its end
+        budget.set_budget(4000);
+        assert(budget.bytes() <= 4000);
+        assert(budget.copy(1000, out.data(), 1) == 0);  // the read block left first
+    }
+    {
         // Where the cached bytes starting at a position end, across blocks.
         SpanCache runs(1000, 1 << 20);
         runs.insert(1000, bytes_at(1000, 500));

@@ -107,6 +107,17 @@ int main() {
         assert(doujin::stream::lead_bytes(settings, playback, 0, floor, true) == settings.max_lead);
     }
 
+    // The archive cache grows with the readers on it, so each has room for its windows: a base, plus a
+    // share per reader past the first few, up to a ceiling.
+    assert(doujin::stream::cache_budget(1, 16 * mib, 2 * mib, 128 * mib) == 16 * mib);
+    assert(doujin::stream::cache_budget(8, 16 * mib, 2 * mib, 128 * mib) == 16 * mib);
+    assert(doujin::stream::cache_budget(24, 16 * mib, 2 * mib, 128 * mib) == 48 * mib);
+    assert(doujin::stream::cache_budget(200, 16 * mib, 2 * mib, 128 * mib) == 128 * mib);
+
+    // A stream waiting for a next reader gives up its slot when another reader needs one.
+    assert(doujin::stream::room_for(settings, settings.max_streams, 1));
+    assert(!doujin::stream::room_for(settings, settings.max_streams, 0));
+
     // A stream whose readers all left waits grace_seconds for a reader to take it over.
     assert(!doujin::stream::grace_over(settings, settings.grace_seconds - 0.1));
     assert(doujin::stream::grace_over(settings, settings.grace_seconds + 0.1));
