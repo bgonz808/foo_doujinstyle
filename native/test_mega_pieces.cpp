@@ -23,7 +23,7 @@ int main() {
     // Any slice of it decrypts on its own at its offset.
     for (const std::size_t first : {std::size_t{0}, std::size_t{1}, std::size_t{2097151}, std::size_t{2097152},
                                     std::size_t{3145733}}) {
-        auto slice = encrypted.substr(first, units::MiB{1});
+        auto slice = encrypted.substr(first, units::mebi{1});
         doujin::mega::decrypt_range(link, 7 + first, slice, transform);
         assert(slice == clear.substr(first, slice.size()));
     }

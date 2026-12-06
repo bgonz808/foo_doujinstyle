@@ -11,7 +11,7 @@
 namespace doujin::rar {
 
 // Largest member this decoder will materialize (CUE sheets, logs, covers, small sidecars).
-inline constexpr std::uint64_t unpack_limit = units::MiB{4};
+inline constexpr std::uint64_t unpack_limit = units::mebi{4};
 
 // UnRAR algorithm for a member: RAR4 unpack version (15, 20, 26, 29, 36) or RAR5 algorithm
 // version (0 = RAR 5.0, 1 = RAR 7.0). 0 when unsupported.

@@ -60,7 +60,7 @@ inline std::uint32_t crc32(std::string_view data, std::uint32_t crc = 0) {
 
 namespace detail {
 inline constexpr std::size_t first_read = 4096;
-inline constexpr std::uint64_t max_rar5_header = units::MiB{2};
+inline constexpr std::uint64_t max_rar5_header = units::mebi{2};
 
 [[noreturn]] inline void fail(const char* message) { throw std::runtime_error(message); }
 

@@ -10,8 +10,8 @@ namespace doujin {
 // select a different position ceiling and independent byte allowances.
 class DecoderIoBudget {
 public:
-    static constexpr std::uint64_t byte_limit = units::MiB{4};
-    static constexpr std::uint64_t compressed_limit = units::MiB{5};
+    static constexpr std::uint64_t byte_limit = units::mebi{4};
+    static constexpr std::uint64_t compressed_limit = units::mebi{5};
 
     struct Limits {
         std::uint64_t max_position;

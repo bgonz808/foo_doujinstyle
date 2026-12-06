@@ -4,7 +4,7 @@
 #include "units.hpp"
 
 int main() {
-    std::string audio(units::KiB{512}, '\0');
+    std::string audio(units::kibi{512}, '\0');
     unsigned state = 17;
     for (char& byte : audio) {
         state = state * 1664525u + 1013904223u;
@@ -39,13 +39,13 @@ int main() {
             return doujin::CatalogRangeReply{{start, start + body.size() - 1, file.size()}, std::move(body),
                                             change ? "\"edition-b\"" : etag, "", ""};
         };
-        doujin::CatalogZipRange reader(fetch, api, units::MiB{2}, 12);
+        doujin::CatalogZipRange reader(fetch, api, units::mebi{2}, 12);
         assert(reader.open(8192));
         assert(reader.rows.size() == 1 && reader.rows[0].header == 0 && reader.rows[0].crc == crc);
         reader.begin_probe(4096 + 128 * 1024, 12);
         assert(reader.member(0, 4096) == audio.substr(0, 4096));
         assert(reader.fetched < file.size() / 8);
-        reader.begin_probe(units::MiB{1}, 128);
+        reader.begin_probe(units::mebi{1}, 128);
         assert(reader.member(0, audio.size()) == audio);
         change = true;
         reader.begin_probe(4096 + 128 * 1024, 12);
@@ -94,14 +94,14 @@ int main() {
             return doujin::CatalogRangeReply{{start,start+body.size()-1,file.size()},
                 std::move(body),"\"mixed-v1\"","",""};
         };
-        doujin::CatalogZipRange reader(fetch,api,units::MiB{2},32);
+        doujin::CatalogZipRange reader(fetch,api,units::mebi{2},32);
         assert(reader.open(8192)==supported);
         if (!supported) return;
         assert(reader.rows.size()==2);
         assert(reader.rows[0].method==0 && reader.rows[1].method==8);
         assert(reader.rows[0].header==0 && reader.rows[1].header==first.size());
         for (auto header : {std::uint64_t(0),std::uint64_t(first.size()),std::uint64_t(0)}) {
-            reader.begin_probe(units::MiB{2},256);
+            reader.begin_probe(units::mebi{2},256);
             assert(reader.member(header,audio.size())==audio);
         }
     };

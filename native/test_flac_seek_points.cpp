@@ -64,8 +64,8 @@ int main() {
         // Sparse grid points use at most half the seek table; a member of 2 GiB or more must not wrap.
         using doujin::flac::grid_spacing;
         assert(grid_spacing(3'000'000'000u, 100) == 60'000'000u);
-        assert(grid_spacing(10'000'000u, 100) == units::MiB{1});
-        assert(grid_spacing(10'000'000u, 0) == units::MiB{1});
+        assert(grid_spacing(10'000'000u, 100) == units::mebi{1});
+        assert(grid_spacing(10'000'000u, 0) == units::mebi{1});
     }
     using namespace doujin::flac;
     const auto image = make_image(700, 8192);
@@ -179,7 +179,7 @@ int main() {
         std::copy(forged.begin(), forged.end(),
                   noisy.bytes.begin() + static_cast<std::ptrdiff_t>(noisy.frame_offsets[10] + 200));
         const std::uint64_t target = 300ull * 4096 + 17;  // inside frame 300
-        constexpr std::uint64_t spacing = units::KiB{64};
+        constexpr std::uint64_t spacing = units::kibi{64};
         PassiveLearner learner(*metadata, spacing, {target});
         std::uint64_t at = noisy.frame_offsets[5];  // a CUE track start
         const std::uint64_t stop = noisy.frame_offsets[320];

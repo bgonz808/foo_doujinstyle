@@ -7,9 +7,9 @@
 #include "units.hpp"
 
 namespace doujin {
-inline constexpr std::uint64_t deflate_startup_window = units::KiB{64};
-inline constexpr std::uint64_t deflate_sequential_window = units::KiB{256};
-inline constexpr std::uint64_t archive_range_window = units::MiB{1};
+inline constexpr std::uint64_t deflate_startup_window = units::kibi{64};
+inline constexpr std::uint64_t deflate_sequential_window = units::kibi{256};
+inline constexpr std::uint64_t archive_range_window = units::mebi{1};
 inline constexpr std::uint64_t coalesced_range_window = 2 * archive_range_window;
 
 // Stored members (RAR/ZIP STORE): request exactly the decoder's demand at startup and right
@@ -17,8 +17,8 @@ inline constexpr std::uint64_t coalesced_range_window = 2 * archive_range_window
 // so far (256 KiB minimum), capped at the coalesced window: fewer round trips while playback
 // flows, and a skip or seek wastes at most one window (memory stays in the span cache bound).
 inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
-    if (sequential_bytes < units::KiB{128}) return 0;
-    return std::clamp<std::uint64_t>(sequential_bytes, units::KiB{256}, coalesced_range_window);
+    if (sequential_bytes < units::kibi{128}) return 0;
+    return std::clamp<std::uint64_t>(sequential_bytes, units::kibi{256}, coalesced_range_window);
 }
 
 // Opening request of a session for a stored member addressed by published member data (RAR):
@@ -27,7 +27,7 @@ inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
 inline std::optional<std::pair<std::uint64_t, std::uint64_t>> member_opening_window(std::uint64_t offset,
                                                                                     std::uint64_t packed) {
     if (packed == 0) return std::nullopt;
-    return std::pair{offset, std::min<std::uint64_t>(packed, units::KiB{128})};
+    return std::pair{offset, std::min<std::uint64_t>(packed, units::kibi{128})};
 }
 
 // Contiguity tracker for one cursor: any non-contiguous read (seek, bisection probe) restarts it.

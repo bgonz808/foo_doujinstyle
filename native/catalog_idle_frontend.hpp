@@ -156,7 +156,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                         const auto cover = event.value("cover_payload", nlohmann::json());
                         if (!options.artwork.empty() && cover.is_string()) {
                             const auto& bytes = cover.template get_ref<const std::string&>();
-                            if (bytes.size() > units::KiB{256} || bytes.size() % 2 != 0 ||
+                            if (bytes.size() > units::kibi{256} || bytes.size() % 2 != 0 ||
                                 bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
                                 throw std::runtime_error("Malformed committed archive artwork");
                             for (const auto& id : ids)

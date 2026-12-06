@@ -91,7 +91,7 @@ inline PublicFile parse_public_file(std::string_view body) {
 
 inline std::string range_url(const PublicFile& file, std::uint64_t first, std::uint64_t length) {
     if (!storage_endpoint(file.endpoint) || !length || first >= file.size || length > file.size - first ||
-        length > units::MiB{2}) throw std::runtime_error("Invalid MEGA storage byte range");
+        length > units::mebi{2}) throw std::runtime_error("Invalid MEGA storage byte range");
     // Keep the original path/query intact: some MEGA endpoints are tokenized.
     const auto query = file.endpoint.find('?');
     auto base = file.endpoint.substr(0, query);
@@ -163,7 +163,7 @@ void decrypt_range(const MegaLink& link, std::uint64_t offset, Buffer& ciphertex
 // A range of any length, decrypted in pieces no longer than one decrypt_range call allows.
 template<class Buffer, class Encrypt>
 void decrypt_pieces(const MegaLink& link, std::uint64_t offset, Buffer& bytes, Encrypt&& encrypt,
-                    std::size_t piece = units::MiB{2}) {
+                    std::size_t piece = units::mebi{2}) {
     piece = std::max<std::size_t>(piece, 1);
     using Element = std::remove_pointer_t<decltype(bytes.data())>;
     for (std::size_t at = 0; at < bytes.size(); at += piece) {

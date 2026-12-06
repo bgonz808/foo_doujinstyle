@@ -151,7 +151,7 @@ inline std::string utc_now() {
 // Appends "<UTC time>\t<job>\t<kind>\t<masked reason>"; past the limit the log moves to <name>.1 first.
 // Returns the kind. Never throws: a log that cannot be written still leaves the kind for the message.
 inline std::string_view record(const std::filesystem::path& log, std::string_view job, std::string_view reason,
-                               std::uintmax_t limit = units::MiB{1}) {
+                               std::uintmax_t limit = units::mebi{1}) {
     const auto found = kind(reason);
     try {
         auto masked = mask(reason);
