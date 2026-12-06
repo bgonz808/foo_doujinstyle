@@ -156,6 +156,25 @@ struct ViewPlot {
     std::optional<double> km_median;  // when anything was cancelled
 };
 
+// The row of each box (low..high, whiskers included): the first row it clears by `gap`, in order.
+inline std::vector<int> pack_rows(const std::vector<std::pair<int, int>>& spans, int gap) {
+    std::vector<int> rows;
+    std::vector<std::vector<std::pair<int, int>>> placed;
+    for (const auto& span : spans) {
+        const auto clears = [&](const std::vector<std::pair<int, int>>& row) {
+            return std::all_of(row.begin(), row.end(), [&](const auto& other) {
+                return span.first > other.second + gap || other.first > span.second + gap;
+            });
+        };
+        std::size_t row = 0;
+        while (row < placed.size() && !clears(placed[row])) ++row;
+        if (row == placed.size()) placed.emplace_back();
+        placed[row].push_back(span);
+        rows.push_back(static_cast<int>(row));
+    }
+    return rows;
+}
+
 inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left, int right, int top, int bottom,
                         const std::function<int(std::string_view)>& measure, int label_gap,
                         bool cancelled_at_time = false, const Axis& axis = time_axis) {

@@ -1043,6 +1043,7 @@ private:
     using Series = std::array<doujin::stats::Bins, doujin::stats::priors + 1>;
     struct Row {
         int top, bottom, series;  // series: a prior, or priors for all shown
+        int low, high;            // its box, whiskers included
     };
     struct Colors {
         COLORREF surface, text, muted, grid;
@@ -1360,7 +1361,8 @@ private:
             }
             int row = -1;
             for (const auto& band : rows_)
-                if (y >= band.top - 1 && y <= band.bottom + 1) row = band.series;
+                if (y >= band.top - 1 && y <= band.bottom + 1 && x >= band.low - 3 && x <= band.high + 3)
+                    row = band.series;
             int bar = -1, end = 0;
             if (row < 0) {
                 for (std::size_t i = 0; i < plot_.bars.size(); ++i)
@@ -1471,9 +1473,24 @@ private:
         right_ = client.right - ends * (end_width + 4) - (ends ? 4 : 0);
         end_left_[0] = end_left_[1] = -1000;
         const int row_height = std::max(text_height / 4, 3);  // a slim box (owner request)
+        const auto view = current();
+        const auto measure = [&](std::string_view label) { return extent(wide(label)).cx; };
+        const auto boxes = doujin::charts::lay_out(binned_, view, left_, right_, 0, 100, measure, 6,
+                                                   cancelled_at_time_, axis()).boxes;
+        std::vector<std::pair<int, int>> spans;
+        std::vector<std::size_t> spanned;
+        for (std::size_t series = 0; series < boxes.size(); ++series)
+            if (boxes[series]) {
+                spans.push_back({boxes[series]->low, boxes[series]->high});
+                spanned.push_back(series);
+            }
+        const auto packed = doujin::charts::pack_rows(spans, 4);
+        std::array<int, doujin::stats::priors + 1> box_row{};
         int rows = 0;
-        for (std::size_t prior = 0; prior < doujin::stats::priors; ++prior) rows += series_[prior].total() ? 1 : 0;
-        if (rows > 1) ++rows;  // all shown, only beside two or more categories
+        for (std::size_t i = 0; i < packed.size(); ++i) {
+            box_row[spanned[i]] = packed[i];
+            rows = std::max(rows, packed[i] + 1);
+        }
         const int band_top = legend_top + text_height + 4;
         const int top = band_top + rows * (row_height + 2) + 2, bottom = client.bottom - text_height - 3;
         rows_.clear();
@@ -1484,19 +1501,17 @@ private:
             return;
         }
         plot_bottom_ = bottom;
-        const auto view = current();
         const LayoutKey key{view.low, view.high, left_, right_, top, bottom, text_height, cancelled_at_time_};
         if (layout_key_ != key) {  // hover and focus repaints reuse the last layout
-            plot_ = doujin::charts::lay_out(binned_, view, left_, right_, top, bottom,
-                                            [&](std::string_view label) { return extent(wide(label)).cx; }, 6,
+            plot_ = doujin::charts::lay_out(binned_, view, left_, right_, top, bottom, measure, 6,
                                             cancelled_at_time_, axis());
             layout_key_ = key;
         }
-        // Box and whiskers on the same axis: one row per category with data, then all shown.
-        int band = band_top;
+        // Box and whiskers on the same axis, packed into as few rows as their overlaps need.
         for (std::size_t series = 0; series < plot_.boxes.size(); ++series) {
             const auto& box = plot_.boxes[series];
             if (!box) continue;
+            const int band = band_top + box_row[series] * (row_height + 2);
             const bool category = series < doujin::stats::priors;
             const auto color = category ? palette.series[series] : palette.text;
             const int mid = band + row_height / 2;
@@ -1507,9 +1522,9 @@ private:
                                palette.hatch ? hatches[series] : -1);
             else outline(box->q1, band, std::max(box->q3, box->q1 + 2) + 1, band + row_height + 1, palette.text);
             fill({box->median - 1, band - 1, box->median + 1, band + row_height + 1}, palette.text);
-            if (static_cast<int>(series) == hover_row_) line(left_, band + row_height + 1, right_, band + row_height + 1, palette.grid);
-            rows_.push_back({band, band + row_height, static_cast<int>(series)});
-            band += row_height + 2;
+            if (static_cast<int>(series) == hover_row_)
+                line(box->low, band + row_height + 1, box->high, band + row_height + 1, palette.grid);
+            rows_.push_back({band, band + row_height, static_cast<int>(series), box->low, box->high});
         }
         for (const auto& mark : plot_.grid) {
             line(mark.x, top, mark.x, bottom, palette.grid);
