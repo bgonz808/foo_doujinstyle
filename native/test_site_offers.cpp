@@ -52,9 +52,29 @@ static int wire_contract() {
     return 0;
 }
 
+// Cloudflare answers MediaFire's ?action=check page with a challenge (403) unless the request carries
+// the headers a browser sends on navigation; our honest User-Agent is accepted with them.
+static void navigation_contract() {
+    const auto headers = [](std::string_view from, std::string_view to) { return doujin::navigation_request_headers(from, to); };
+    const auto has = [](const std::string& block, std::string_view line) { return block.find(line) != std::string::npos; };
+    const auto first = headers("", "https://doujinstyle.com/?p=search&result=x");
+    assert(has(first, "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n"));
+    assert(has(first, "Accept-Language: en-US,en;q=0.9,ja;q=0.8\r\n"));
+    assert(has(first, "Sec-Fetch-Site: none\r\n"));
+    assert(has(first, "Sec-Fetch-Mode: navigate\r\n") && has(first, "Sec-Fetch-Dest: document\r\n"));
+    assert(has(first, "Sec-Fetch-User: ?1\r\n") && has(first, "Upgrade-Insecure-Requests: 1\r\n"));
+    assert(has(headers("https://doujinstyle.com/?p=page&type=1&id=1", "https://doujinstyle.com/?p=page&type=1&id=2"),
+               "Sec-Fetch-Site: same-origin\r\n"));
+    assert(has(headers("https://doujinstyle.com/", "https://www.doujinstyle.com/"), "Sec-Fetch-Site: same-site\r\n"));
+    assert(has(headers("https://doujinstyle.com/?p=page&type=1&id=26234", "https://www.mediafire.com/file/k/a.rar/file"),
+               "Sec-Fetch-Site: cross-site\r\n"));
+    std::cout << "NAVIGATION-CONTRACT PASS\n";
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--wire-contract") return wire_contract();
     if (argc == 1 && wire_contract() != 0) return 1;
+    if (argc == 1) navigation_contract();
 #ifdef _WIN32
     if (argc == 3 && std::string_view(argv[1]) == "--wire-url") {
         const std::string url = argv[2];
