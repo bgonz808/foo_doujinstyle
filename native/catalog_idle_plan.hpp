@@ -2,6 +2,8 @@
 
 #include "catalog_index_plan.hpp"
 #include "catalog_ingest.hpp"
+#include "descriptor.hpp"
+#include "zip_name_resolution.hpp"
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
@@ -11,6 +13,25 @@ namespace doujin::idle_plan {
 using Json = nlohmann::json;
 inline constexpr int browse = 1, details = 2, links = 4, zip = 8, tags = 16, covers = 32;
 inline constexpr int max_jobs = 6;
+
+// Member names decoded by older rules, or showing mojibake: the directory is read again.
+inline bool stale_names(const nlohmann::json& archive) {
+    const auto inventory = archive.find("inventory");
+    if (inventory == archive.end() || !inventory->is_array()) return false;
+    for (const auto& member : *inventory) {
+        if (!member.is_object()) continue;
+        const auto path = member.value("path", std::string());
+        const auto name = member.find("zip_name");
+        if (name != member.end() && name->is_object()) {
+            try {
+                if (zip_name::stale_cp437(decode_hex(name->value("raw", std::string())), name->value("encoding", std::string())))
+                    return true;
+            } catch (const std::exception&) {}
+        }
+        if (zip_name::looks_mojibake(path)) return true;
+    }
+    return false;
+}
 
 inline Json select(sqlite3* db, int layers, std::int64_t now) {
     if (layers < 1 || layers > 63) throw std::runtime_error("Invalid idle indexing layer mask");
@@ -82,7 +103,8 @@ inline Json select(sqlite3* db, int layers, std::int64_t now) {
         if (!archive.is_object()) archive = Json::object();
         const auto kind = archive.value("format", Json());
         const bool indexed = kind.is_string() && content::publishable_catalog_format(kind.get<std::string>());
-        const bool new_directory = (layers & zip) && sqlite3_column_type(rows.get(), 5) == SQLITE_NULL;
+        const bool new_directory = (layers & zip) && (sqlite3_column_type(rows.get(), 5) == SQLITE_NULL ||
+                                                      stale_names(archive));
         const bool headers = (layers & tags) && (new_directory || (indexed && sqlite3_column_int(rows.get(), 6)));
         const bool cover = (layers & covers) && (indexed || new_directory) &&
             archive.value("cover_probe_attempted", Json()) != true &&
