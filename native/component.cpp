@@ -29,6 +29,7 @@
 #include "link_estimate.hpp"
 #include "stream_policy.hpp"
 #include "http3_policy.hpp"
+#include "fetched_ranges.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "start_timeline.hpp"
@@ -172,6 +173,9 @@ advconfig_integer_factory_cached stream_grace_ms("Keep a stream for the next rea
     {0x6ece03f1, 0x243c, 0x4b34, {0xbc,0x85,0x01,0x4c,0x09,0xe6,0x1b,0x2d}}, http_diagnostics_id, 18, 3000, 0, 60000);
 advconfig_integer_factory_cached statistics_file_seconds("Write the statistics file every (s; 0 = off)", "doujinstyle.statistics_file_s",
     {0xd80799ba, 0xcf52, 0x438b, {0x8a,0x69,0xef,0xe5,0xc6,0x05,0xea,0x4d}}, http_diagnostics_id, 19, 60, 0, 3600);
+advconfig_integer_factory_cached refetch_recent_seconds("Refetched bytes count as a recent duplicate within (s)",
+    "doujinstyle.refetch_recent_s", {0xfaed52c2, 0x5ebb, 0x4a20, {0x8c,0x3f,0xfd,0x77,0x1c,0xf9,0x7e,0x09}},
+    http_diagnostics_id, 20, 60, 1, 3600);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -532,6 +536,10 @@ thread_local bool g_range_transient = false;
 // 0 served from cache, 1 joined a read in flight, 2 new request, 3 new connection, 4 retried.
 thread_local int g_read_effort = 0;
 thread_local int g_decode_effort = 0;  // the most any read of the current decode call had to do
+struct ReadTally {
+    std::uint64_t cached = 0, joined = 0, total = 0, reads = 0;
+};
+thread_local ReadTally g_read_tally;
 thread_local unsigned g_fetch_attempt = 1;
 // None on background threads.
 thread_local const std::string* g_reading_path = nullptr;
@@ -1268,6 +1276,13 @@ public:
 
     static std::uint64_t stream_window() { return static_cast<std::uint64_t>(window_max_kib.get()) * 1024; }
 
+    void record_saved(const ReadTally& tally) noexcept {
+        if (!tally.total) return;
+        const auto reads = static_cast<std::uint32_t>(std::min<std::uint64_t>(tally.reads, UINT32_MAX));
+        if (tally.cached) record_value(doujin::stats::Kind::saved, 0, tally.cached, tally.total, reads);
+        if (tally.joined) record_value(doujin::stats::Kind::saved, 1, tally.joined, tally.total, reads);
+    }
+
     std::size_t sized_window(std::size_t base, doujin::ReadClass klass) {
         if (!base || klass == doujin::ReadClass::interactive || klass == doujin::ReadClass::metadata) return base;
         doujin::link::Policy policy;
@@ -1327,9 +1342,11 @@ public:
             abort.check();
             const bool consumed = klass == doujin::ReadClass::streaming;
             auto count = copy_cached(at, dst + written, wanted - written, consumed);
+            auto* source = &g_read_tally.cached;
             if (!count && await_in_flight(at, abort)) {
                 count = copy_cached(at, dst + written, wanted - written, consumed);
                 if (count) g_read_effort = std::max(g_read_effort, 1);
+                source = &g_read_tally.joined;
             }
             if (!count) {
                 const auto queued = Clock::now();
@@ -1343,12 +1360,19 @@ public:
                 abort.check();
                 count = copy_cached(at, dst + written, wanted - written, consumed);
                 if (count) g_read_effort = std::max(g_read_effort, 1);  // another read fetched it meanwhile
-                if (!count) count = fetch_and_copy(at, limit, read_ahead, exact_range_limit,
-                                                  dst + written, wanted - written, abort, klass);
+                source = &g_read_tally.joined;
+                if (!count) {
+                    count = fetch_and_copy(at, limit, read_ahead, exact_range_limit, dst + written,
+                                           wanted - written, abort, klass);
+                    source = nullptr;
+                }
             }
+            if (source) *source += count;
+            g_read_tally.total += count;
             written += count;
             at += count;
         }
+        ++g_read_tally.reads;
         return written;
     }
 
@@ -1409,6 +1433,7 @@ private:
         const auto from = spans_.covered_until(at);
         end = doujin::stream::end_before(from, std::min(end, size_), origins);
         if (from >= end) return;
+        end = spans_.trim(from, from, end - 1).second + 1;
         // A stream behind this one stops where this one begins.
         for (auto& stream : streams_)
             if (stream.downloading && stream.received <= from && from < stream.end) stream.end = from;
@@ -1428,6 +1453,36 @@ private:
         }
     }
 
+    static std::chrono::steady_clock::duration refetch_window() {
+        return std::chrono::seconds(refetch_recent_seconds.get());
+    }
+
+    // Under cache_mutex_: how much of [first, first + count) was fetched before; it is fetched now.
+    doujin::FetchedRanges::Overlap seen_before(std::uint64_t first, std::uint64_t count) {
+        const auto now = doujin::FetchedRanges::Clock::now();
+        const auto seen = fetched_.overlap(first, first + count - 1, now, refetch_window());
+        fetched_.add(first, first + count - 1, now);
+        return seen;
+    }
+
+    void record_refetched(const doujin::FetchedRanges::Overlap& seen, std::uint64_t requested) noexcept {
+        if (seen.recent) record_value(doujin::stats::Kind::refetched, 0, seen.recent, requested);
+        if (seen.older) record_value(doujin::stats::Kind::refetched, 1, seen.older, requested);
+    }
+
+    void account_fetched(std::uint64_t first, std::uint64_t count) noexcept {
+        if (!count) return;
+        try {
+            doujin::FetchedRanges::Overlap seen;
+            {
+                std::lock_guard lock(cache_mutex_);
+                seen = seen_before(first, count);
+            }
+            record_refetched(seen, count);
+        } catch (...) {
+        }
+    }
+
     void run_stream(Stream& stream, doujin::stream::Settings settings) noexcept {
         using SteadyClock = std::chrono::steady_clock;
         const auto began = SteadyClock::now();
@@ -1440,6 +1495,7 @@ private:
         }
         const char* reason = "finished";
         auto outcome = doujin::stats::Outcome::completed;
+        doujin::FetchedRanges::Overlap seen;
         try {
             timeline_event(began, {}, reuse_key() + " stream from byte " + std::to_string(start));
             HttpResponse response;
@@ -1506,6 +1562,9 @@ private:
                             chunks.back().data.insert(chunks.back().data.end(), piece.begin(), piece.begin() + count);
                         else
                             chunks.push_back({received, Bytes(piece.begin(), piece.begin() + count)});
+                        const auto piece = seen_before(received, count);
+                        seen.recent += piece.recent;
+                        seen.older += piece.older;
                         received += count;
                         stream.received = received;
                         release(stream, settings);
@@ -1553,6 +1612,7 @@ private:
         if (outcome == doujin::stats::Outcome::failed) ++stream_failures_;
         const auto took = SteadyClock::now() - began;
         record(doujin::stats::Kind::request, 4, began, outcome, received - start);
+        record_refetched(seen, received - start);
         try {
             for (;;) {
                 {
@@ -1772,8 +1832,11 @@ private:
         const auto keep_received = [&] {
             if (!offset) return;
             const auto received = bytes.begin() + static_cast<std::ptrdiff_t>(offset);
-            std::lock_guard lock(cache_mutex_);
-            spans_.insert(range.first, Bytes(bytes.begin(), received));
+            {
+                std::lock_guard lock(cache_mutex_);
+                spans_.insert(range.first, Bytes(bytes.begin(), received));
+            }
+            account_fetched(range.first, offset);
         };
         while (offset < bytes.size()) {
             if (abort.is_aborting()) {
@@ -1817,6 +1880,7 @@ private:
         }
         report_http_body(response, offset, first);
         sample.bytes = offset;
+        account_fetched(range.first, offset);
         if (response.mega_range) transport_.decode_mega_range(range.first, bytes);
         if (header.starts_with("bytes=-"))
             console::print(("DoujinStyle: ZIP tail ready (" + std::to_string(length) + " bytes)").c_str());
@@ -1883,6 +1947,7 @@ private:
     std::condition_variable in_flight_done_;
     std::list<Stream> streams_;  // fields under cache_mutex_, except abort and thread
     std::atomic<unsigned> stream_failures_{0};
+    doujin::FetchedRanges fetched_;  // under cache_mutex_
 
     // Waits while another request is fetching `at`; true when it waited.
     bool await_in_flight(std::uint64_t at, abort_callback& abort) {
@@ -2215,7 +2280,11 @@ public:
         if (role_ == doujin::ReaderRole::playback)
             membership_.emplace(resource_->follow(), start_, start_ + length_);
     }
-    ~RangeCursor() { if (resource_) resource_->end_stream(this); }
+    ~RangeCursor() {
+        if (!resource_) return;
+        resource_->end_stream(this);
+        resource_->record_saved(tally_);
+    }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
         auto* output = static_cast<unsigned char*>(buffer);
@@ -2250,9 +2319,14 @@ public:
                 const auto window = static_cast<std::size_t>(doujin::class_read_ahead(klass, sequential));
                 if (role_ == doujin::ReaderRole::playback || role_ == doujin::ReaderRole::bulk)
                     resource_->stream_reader(this, at, sequential, klass, start_ + length_);
-                if (resource_->read_at(at, output + written, count, abort, window,
-                                       start_ + length_, stream_block_size, klass) != count)
-                    throw exception_io_data("Short read from remote ZIP member");
+                const auto before = g_read_tally;
+                const auto got = resource_->read_at(at, output + written, count, abort, window,
+                                                    start_ + length_, stream_block_size, klass);
+                tally_.cached += g_read_tally.cached - before.cached;
+                tally_.joined += g_read_tally.joined - before.joined;
+                tally_.total += g_read_tally.total - before.total;
+                tally_.reads += g_read_tally.reads - before.reads;
+                if (got != count) throw exception_io_data("Short read from remote ZIP member");
                 if (role_ == doujin::ReaderRole::playback && g_read_effort >= 2)
                     resource_->record_cursor(move, window ? window : count, distance);
                 last_end_ = at + count;
@@ -2285,6 +2359,7 @@ public:
 
 private:
     std::shared_ptr<RangeObject> resource_;
+    ReadTally tally_{};
     std::uint64_t start_, length_;
     doujin::SingleMemberZip envelope_;
     t_filesize position_ = 0;
@@ -2369,6 +2444,7 @@ public:
     ~DeflatedMember() {
         resource_->end_stream(&prefix_);
         if (resumed_) resource_->end_stream(resumed_.get());
+        resource_->record_saved(tally_);
     }
 
     std::uint64_t size() const { return entry_.size; }
@@ -2481,9 +2557,14 @@ private:
             }
             const auto wanted = static_cast<std::size_t>(std::min({input_window, entry_.packed_size - lane.fetched, available}));
             lane.input.resize(wanted);
-            if (resource_->read_at(entry_.offset + lane.fetched, lane.input.data(), wanted, abort,
-                                   0, entry_.offset + entry_.packed_size, wanted, klass) != wanted)
-                throw exception_io_data("Short read from compressed ZIP member");
+            const auto before = g_read_tally;
+            const auto got = resource_->read_at(entry_.offset + lane.fetched, lane.input.data(), wanted, abort,
+                                                0, entry_.offset + entry_.packed_size, wanted, klass);
+            tally_.cached += g_read_tally.cached - before.cached;
+            tally_.joined += g_read_tally.joined - before.joined;
+            tally_.total += g_read_tally.total - before.total;
+            tally_.reads += g_read_tally.reads - before.reads;
+            if (got != wanted) throw exception_io_data("Short read from compressed ZIP member");
             if (budget) budget->consumed_compressed(wanted);
             lane.fetched += wanted;
             lane.input_size = wanted;
@@ -2515,6 +2596,7 @@ private:
     }
 
     std::shared_ptr<RangeObject> resource_;
+    ReadTally tally_{};  // under the member's decompressor lock
     doujin::ZipMember entry_;
     doujin::DeflateApi api_;
     doujin::CheckpointIndex checkpoints_;
