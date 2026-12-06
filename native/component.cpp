@@ -1212,7 +1212,8 @@ private:
         return doujin::stream::lead_bytes(settings, rate, listened, floor);
     }
 
-    // Under cache_mutex_. Bytes a stream lets go go to the block cache: read ones to leave first.
+    // Under cache_mutex_. Bytes a stream lets go go to the block cache, to leave first: they only use
+    // room other readers' unread blocks do not need.
     void release(Stream& stream, doujin::stream::Settings settings) {
         if (stream.lead) settings.max_lead = stream.lead;
         const auto slowest = doujin::stream::slowest(positions(stream));
@@ -1220,17 +1221,15 @@ private:
             auto& chunk = stream.chunks.front();
             const bool read = slowest && doujin::stream::releasable(settings, chunk.first + chunk.data.size(), *slowest);
             if (!read && !doujin::stream::over_budget(settings, chunk.first, stream.received)) break;
-            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, read);
+            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, true);
             stream.chunks.pop_front();
         }
     }
 
     // Under cache_mutex_: what a stream still holds when it ends goes to the block cache.
     void hand_over(Stream& stream) {
-        for (auto& chunk : stream.chunks) {
-            const bool read = chunk.first + chunk.data.size() <= stream.served_end;
-            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, read);
-        }
+        for (auto& chunk : stream.chunks)
+            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, true);
         stream.chunks.clear();
     }
 
@@ -1302,6 +1301,7 @@ public:
                         reader.touched = now;
                         reader.largest_read = std::max(reader.largest_read, reading);
                     }
+                mine->served_end = std::max(mine->served_end, at);
                 release(*mine, settings);
             } else {
                 // A stream heading into this reader's bytes ends here, whether or not this reader streams.
@@ -1495,7 +1495,6 @@ private:
         const auto from = spans_.covered_until(at);
         end = doujin::stream::end_before(from, std::min(end, size_), origins);
         if (from >= end) return;
-        end = spans_.trim(from, from, end - 1).second + 1;
         // A stream behind this one stops where this one begins.
         for (auto& stream : streams_)
             if (stream.downloading && stream.received <= from && from < stream.end) stream.end = from;
