@@ -174,6 +174,12 @@ inline std::size_t seektable_capacity(const Padding& padding) {
     return padding.length < 4 + 18 ? 0 : (padding.length - 4) / 18;
 }
 
+// Sparse grid points use at most half the seek table, at least 1 MiB apart.
+inline std::uint64_t grid_spacing(std::uint64_t member_size, std::size_t capacity) {
+    if (!capacity) return doujin::mib(1);
+    return std::max<std::uint64_t>(doujin::mib(1), member_size * 2 / capacity);
+}
+
 // Union of known and newly learned points: sorted by sample, one per sample, offsets strictly
 // increasing (inconsistent entries dropped), evenly thinned to `capacity`.
 inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, std::span<const SeekPoint> added,

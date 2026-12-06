@@ -3005,7 +3005,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
         auto known = load_seek_map(file, *meta);
         if (learning) {
             // Sparse grid points use at most half the map; the rest stays for exact track starts.
-            const auto spacing = std::max<std::uint64_t>(doujin::mib(1), entry.size * 2 / capacity);
+            const auto spacing = doujin::flac::grid_spacing(entry.size, capacity);
             std::vector<std::uint64_t> targets;
             if (frames.end) targets.push_back(*frames.end * meta->sample_rate / 75);
             *learning = std::make_shared<SeekLearning>(*meta, file, capacity, spacing, std::move(targets), saved);
