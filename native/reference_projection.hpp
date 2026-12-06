@@ -367,7 +367,7 @@ public:
             tags[upper_ascii(label)] = unique_values(strings(values));
         const auto stream = merge("metadata");
         const auto preferred = [&](std::initializer_list<const char*> names, Json fallback = nullptr) {
-            for (const auto name : names) if (!tags[name].empty()) return Json(tags[name].front());
+            for (const auto tag : names) if (!tags[tag].empty()) return Json(tags[tag].front());
             return fallback;
         };
         auto events = events_;

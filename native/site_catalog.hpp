@@ -97,11 +97,11 @@ Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch 
     Json measured;
     std::size_t body_bytes = 0;
     Json response = search_page(db, url, now, request.value("refresh", false), [&](const std::string& target) {
-        auto page = as_page_fetch(fetch(target, referrer, referrer_policy));
-        policy = std::move(page.policy);
-        measured = std::move(page.provenance);
-        body_bytes = page.body.size();
-        return std::move(page.body);
+        auto fetched = as_page_fetch(fetch(target, referrer, referrer_policy));
+        policy = std::move(fetched.policy);
+        measured = std::move(fetched.provenance);
+        body_bytes = fetched.body.size();
+        return std::move(fetched.body);
     }, [&] { save_page_fetch(db, url, now, referrer, measured, body_bytes); });
     auto result = std::move(response.at("snapshot"));
     auto releases = Json::array();

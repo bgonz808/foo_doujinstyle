@@ -274,7 +274,7 @@ int main() {
 
     {
         // The whole log as tab-separated rows with raw values, for reading outside foobar2000.
-        StartLog log;
+        StartLog exported;
         Start request{};
         request.us = 1500;
         request.prior = static_cast<Prior>(1);
@@ -283,23 +283,23 @@ int main() {
         request.format = Format::flac;
         request.kind = Kind::request;
         request.outcome = Outcome::cancelled;
-        request.track = log.track("file://a.djt");
+        request.track = exported.track("file://a.djt");
         request.requests = 1;
         request.bytes = 4096;
-        log.record(request);
+        exported.record(request);
         Start rate = request;
         rate.kind = Kind::throughput;
         rate.us = 5000000;
         rate.prior = static_cast<Prior>(2);
         rate.outcome = Outcome::completed;
         rate.track = no_track;
-        log.record(rate);
+        exported.record(rate);
         Start file{};
         file.us = 2000;
         file.kind = Kind::file_start;
         file.stages = {1, 2, 3, 0, 0, 0, 0, 0};
-        log.record(file);
-        assert(export_rows(log, "reads") ==
+        exported.record(file);
+        assert(export_rows(exported, "reads") ==
                std::string(export_header) +
                    "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\n"
                    "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\n"

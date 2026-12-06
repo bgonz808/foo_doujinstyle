@@ -189,18 +189,18 @@ private:
     }
 
     void add_extra(int k, std::uint64_t n) requires(when_full == WhenFull::exact) {
-        auto& extra = this->extra;
-        const auto at = std::lower_bound(extra.begin(), extra.end(), k,
+        auto& spill = this->extra;
+        const auto at = std::lower_bound(spill.begin(), spill.end(), k,
                                          [](const auto& entry, int bin) { return entry.first < bin; });
-        if (at != extra.end() && at->first == k) at->second += n;
-        else extra.insert(at, {k, n});
+        if (at != spill.end() && at->first == k) at->second += n;
+        else spill.insert(at, {k, n});
     }
 
     std::uint64_t extra_at(int k) const requires(when_full == WhenFull::exact) {
-        const auto& extra = this->extra;
-        const auto at = std::lower_bound(extra.begin(), extra.end(), k,
+        const auto& spill = this->extra;
+        const auto at = std::lower_bound(spill.begin(), spill.end(), k,
                                          [](const auto& entry, int bin) { return entry.first < bin; });
-        return at != extra.end() && at->first == k ? at->second : 0;
+        return at != spill.end() && at->first == k ? at->second : 0;
     }
 
     void fit_budget() {

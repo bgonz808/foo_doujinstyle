@@ -113,21 +113,21 @@ int main() {
     assert(follow.decide(500 * mib, 501 * mib) == Decision::unfollowed);    // another member
     follow.played(track, s + 64 * kib, s + 2 * mib);                        // playback streams on
     assert(follow.decide(s + L + mib, s + L + 2 * mib) == Decision::allow);
-    const std::uint64_t t = 300 * mib;
-    follow.played(track, t, t + 64 * kib);                                  // seek: a new run
+    const std::uint64_t seek_at = 300 * mib;
+    follow.played(track, seek_at, seek_at + 64 * kib);                                  // seek: a new run
     assert(follow.decide(s + L + mib, s + L + 2 * mib) == Decision::unfollowed);
-    assert(follow.decide(t + mib, t + 2 * mib) == Decision::allow);
-    assert(follow.decide(t + L + mib, t + L + 2 * mib) == Decision::wait);
+    assert(follow.decide(seek_at + mib, seek_at + 2 * mib) == Decision::allow);
+    assert(follow.decide(seek_at + L + mib, seek_at + L + 2 * mib) == Decision::wait);
     // A waiting reader resumes when playback advances, and is released when playback leaves.
     int checks = 0;
-    assert(follow.wait(t + L + mib, t + L + 2 * mib, [&] {
-        if (++checks == 2) follow.played(track, t + 64 * kib, t + 2 * mib);
+    assert(follow.wait(seek_at + L + mib, seek_at + L + 2 * mib, [&] {
+        if (++checks == 2) follow.played(track, seek_at + 64 * kib, seek_at + 2 * mib);
     }) == Decision::allow);
     checks = 0;
     assert(follow.wait(400 * mib, 401 * mib, [&] {
         if (++checks == 2) follow.leave(track);
     }) == Decision::unfollowed);
-    assert(follow.decide(t + mib, t + 2 * mib) == Decision::unfollowed);
+    assert(follow.decide(seek_at + mib, seek_at + 2 * mib) == Decision::unfollowed);
     // Two playback readers (gapless preload): following either is enough.
     const auto a = follow.join(0, 100 * mib);
     const auto b = follow.join(100 * mib, 200 * mib);
@@ -191,8 +191,8 @@ int main() {
         assert(f.decide(12 * mib, 13 * mib, scan) == Decision::unfollowed);
         int n = 0;
         assert(f.wait(60 * mib, 61 * mib, [&] { if (++n == 2) f.leave(lead); }, scan) == Decision::orphaned);
-        const auto next = f.join(0, 100 * mib);  // the next track, same member
-        f.played(next, 5 * mib, 6 * mib);
+        const auto next_track = f.join(0, 100 * mib);  // the next track, same member
+        f.played(next_track, 5 * mib, 6 * mib);
         assert(f.decide(5 * mib, 6 * mib, scan) == Decision::orphaned);  // stays cancelled
         PlaybackFollow::Follower independent;
         assert(f.decide(200 * mib, 201 * mib, independent) == Decision::unfollowed);

@@ -29,8 +29,8 @@ public:
 class CatalogZipRange {
     using Spans = std::map<std::uint64_t, std::shared_ptr<const std::string>>;
 public:
-    CatalogZipRange(CatalogFetch fetch, const DeflateApi& zlib, std::size_t bytes, unsigned requests)
-        : fetch_(std::move(fetch)), zlib_(zlib), budget_(bytes), max_requests_(requests) {}
+    CatalogZipRange(CatalogFetch fetch, const DeflateApi& zlib, std::size_t bytes, unsigned request_limit)
+        : fetch_(std::move(fetch)), zlib_(zlib), budget_(bytes), max_requests_(request_limit) {}
 
     bool open(std::size_t suffix) {
         const auto bytes = std::min(suffix, budget_);
