@@ -30,6 +30,7 @@
 #include "stream_policy.hpp"
 #include "http3_policy.hpp"
 #include "fetched_ranges.hpp"
+#include "release_selection.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "start_timeline.hpp"
@@ -3628,50 +3629,95 @@ class BuildSeekIndexMenu : public contextmenu_item_simple {
     GUID get_item_guid(unsigned) override { return {0x14731de4, 0xf352, 0x4006, {0xad,0xc8,0x57,0x7e,0x1a,0x18,0x6f,0x52}}; }
     void get_item_name(unsigned, pfc::string_base& out) override { out = "Build DoujinStyle seek index"; }
     bool get_item_description(unsigned, pfc::string_base& out) override {
-        out = "Fill missing seek checkpoints for a selected DEFLATE ZIP track.";
+        out = "Fill missing seek checkpoints for the compressed (DEFLATE) ZIP members of the selected tracks.";
         return true;
     }
     bool context_get_display(unsigned item, metadb_handle_list_cref items, pfc::string_base& out,
                              unsigned& flags, const GUID& caller) override {
-        return eligible(items) && contextmenu_item_simple::context_get_display(item, items, out, flags, caller);
+        return !paths(items).empty() && contextmenu_item_simple::context_get_display(item, items, out, flags, caller);
     }
     void context_command(unsigned, metadb_handle_list_cref items, const GUID&) override {
-        if (!eligible(items)) return;
+        auto selected = paths(items);
+        if (selected.empty()) return;
         auto callback = threaded_process_callback_lambda::create(
-            [path = std::string(items[0]->get_path())](threaded_process_status& progress, abort_callback& abort) {
+            [selected = std::move(selected)](threaded_process_status& progress, abort_callback& abort) {
                 static std::mutex job;
                 std::unique_lock lock(job, std::try_to_lock);
                 if (!lock.owns_lock()) {
                     console::print("DoujinStyle: a seek index job is already running");
                     return;
                 }
-                try {
-                    progress.set_item_path(path.c_str());
-                    const auto started = PlaybackClock::now();
-                    file::ptr file;
-                    filesystem::g_open_read(file, path.c_str(), abort);
-                    const auto track = read_playback_reference(file, path.c_str(), abort);
-                    if (track.member.empty()) throw exception_io_data("This track has no ZIP member");
-                    const auto resource = shared_range_object(track.url, track.referrer, abort);
-                    const auto body_at_start = resource->body_bytes();
-                    const auto entry = locate_member(*resource, track.member, abort, track.zip_locator);
-                    if (!entry || entry->method != 8) throw exception_io_data("This track has no supported DEFLATE member");
-                    if (entry->packed_size > 128 * doujin::checkpoint_mib || entry->size > 256 * doujin::checkpoint_mib)
-                        throw exception_io_data("Member exceeds the manual index job's 128 MiB packed or 256 MiB output limit");
-                    shared_deflated_member(resource, *entry, abort)->build_checkpoints(progress, abort);
-                    console::print(("DoujinStyle: seek index pass complete | " + elapsed_text(started) +
-                        " | " + std::to_string(resource->body_bytes() - body_at_start) + " archive response bytes").c_str());
-                } catch (const exception_aborted&) { throw; }
-                catch (const std::exception& error) {
-                    console::print((std::string("DoujinStyle: seek index job | ") + error.what()).c_str());
+                const auto started = PlaybackClock::now();
+                std::vector<doujin::MemberKey> keys;
+                std::vector<std::pair<std::string, doujin::Descriptor>> tracks;
+                for (const auto& path : selected) {
+                    abort.check();
+                    try {
+                        file::ptr file;
+                        filesystem::g_open_read(file, path.c_str(), abort);
+                        auto track = read_playback_reference(file, path.c_str(), abort);
+                        if (track.member.empty()) continue;
+                        keys.push_back({track.url, track.member});
+                        tracks.emplace_back(path, std::move(track));
+                    } catch (const exception_aborted&) { throw; }
+                    catch (const std::exception& error) {
+                        console::print(("DoujinStyle: seek index | " + path + " | " + error.what()).c_str());
+                    }
                 }
+                const auto members = doujin::distinct_members(keys);
+                std::size_t built = 0, skipped = 0;
+                std::uint64_t fetched = 0;
+                for (std::size_t index = 0; index < members.size(); ++index) {
+                    abort.check();
+                    const auto found = std::find_if(tracks.begin(), tracks.end(), [&](const auto& entry) {
+                        return doujin::MemberKey{entry.second.url, entry.second.member} == members[index];
+                    });
+                    const auto& [path, track] = *found;
+                    progress.set_item_path(path.c_str());
+                    progress.set_progress_secondary(index, members.size());
+                    try {
+                        const auto resource = shared_range_object(track.url, track.referrer, abort);
+                        const auto body_at_start = resource->body_bytes();
+                        const auto entry = locate_member(*resource, track.member, abort, track.zip_locator);
+                        if (!entry || entry->method != 8) {
+                            ++skipped;
+                            console::print(("DoujinStyle: seek index | " + track.member +
+                                            " | not a compressed ZIP member; it seeks without an index").c_str());
+                            continue;
+                        }
+                        if (entry->packed_size > 128 * doujin::checkpoint_mib || entry->size > 256 * doujin::checkpoint_mib) {
+                            ++skipped;
+                            console::print(("DoujinStyle: seek index | " + track.member +
+                                            " | over the job's 128 MiB packed or 256 MiB output limit").c_str());
+                            continue;
+                        }
+                        shared_deflated_member(resource, *entry, abort)->build_checkpoints(progress, abort);
+                        fetched += resource->body_bytes() - body_at_start;
+                        ++built;
+                    } catch (const exception_aborted&) { throw; }
+                    catch (const std::exception& error) {
+                        ++skipped;
+                        console::print(("DoujinStyle: seek index | " + track.member + " | " + error.what()).c_str());
+                    }
+                }
+                progress.set_progress_secondary(members.size(), std::max<std::size_t>(members.size(), 1));
+                console::print(("DoujinStyle: seek index pass complete | " + std::to_string(built) + " of " +
+                                std::to_string(members.size()) + " members indexed, " + std::to_string(skipped) +
+                                " skipped | " + elapsed_text(started) + " | " + std::to_string(fetched) +
+                                " archive response bytes").c_str());
             });
         threaded_process::g_run_modeless(callback, threaded_process::flag_show_abort |
-            threaded_process::flag_show_delayed | threaded_process::flag_show_progress,
+            threaded_process::flag_show_delayed | threaded_process::flag_show_progress |
+            threaded_process::flag_show_progress_dual,
             core_api::get_main_window(), "Build DoujinStyle seek index");
     }
-    static bool eligible(metadb_handle_list_cref items) {
-        return items.get_count() == 1 && std::string_view(items[0]->get_path()).ends_with(".djt");
+    // The selected DoujinStyle tracks (others are ignored).
+    static std::vector<std::string> paths(metadb_handle_list_cref items) {
+        std::vector<std::string> found;
+        const auto count = std::min<t_size>(items.get_count(), 5000);
+        for (t_size index = 0; index < count; ++index)
+            if (std::string_view path = items[index]->get_path(); path.ends_with(".djt")) found.emplace_back(path);
+        return found;
     }
 };
 
@@ -3681,7 +3727,7 @@ class ReleaseMenu : public contextmenu_item_simple {
     GUID get_item_guid(unsigned) override { return {0xaccd21f5, 0xaba6, 0x4de1, {0x84,0x1d,0xb5,0xaa,0x08,0xc3,0x99,0xd2}}; }
     void get_item_name(unsigned, pfc::string_base& out) override { out = "Open DoujinStyle release"; }
     bool get_item_description(unsigned, pfc::string_base& out) override {
-        out = "Open this track's DoujinStyle listing in the default browser.";
+        out = "Open the DoujinStyle listing of the selected tracks' release in the default browser.";
         return true;
     }
     bool context_get_display(unsigned item, metadb_handle_list_cref data, pfc::string_base& out,
@@ -3695,14 +3741,25 @@ class ReleaseMenu : public contextmenu_item_simple {
             ShellExecuteW(core_api::get_main_window(), L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
     }
+    // The release when every selected item is a DoujinStyle track of the same one.
     static std::string url(metadb_handle_list_cref data) {
-        if (data.get_count() != 1 || !std::string_view(data[0]->get_path()).ends_with(".djt")) return {};
+        const auto count = data.get_count();
+        if (!count || count > 5000) return {};
+        std::vector<std::string> releases;
+        for (t_size index = 0; index < count; ++index) {
+            releases.push_back(release_of(data[index]));
+            if (releases.back().empty() || releases.back() != releases.front()) return {};
+        }
+        return doujin::common_release(releases);
+    }
+    static std::string release_of(const metadb_handle_ptr& item) {
+        if (!std::string_view(item->get_path()).ends_with(".djt")) return {};
         file_info_impl info;
-        if (data[0]->get_info(info)) {
+        if (item->get_info(info)) {
             const auto* value = info.meta_get("DOUJINSTYLE URL", 0);
             if (value && is_release_site(value)) return value;
         }
-        const auto id = doujin::release_id_from_filename(data[0]->get_path());
+        const auto id = doujin::release_id_from_filename(item->get_path());
         return id.empty() ? std::string() : release_url(id);
     }
 };
