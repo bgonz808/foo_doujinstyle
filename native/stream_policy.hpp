@@ -23,8 +23,11 @@ struct Settings {
     double grace_seconds = 3;                     // a stream whose readers left waits for the next one
 };
 
-inline bool should_start(const Settings& settings, ReadClass klass, std::uint64_t sequential_bytes) {
+// `known_demand`: bytes the reader is known to need in order from here (0 when unknown).
+inline bool should_start(const Settings& settings, ReadClass klass, std::uint64_t sequential_bytes,
+                         std::uint64_t known_demand = 0) {
     if (!settings.enabled) return false;
+    if (known_demand >= settings.start_after) return true;
     if (klass == ReadClass::bulk && settings.bulk_at_once) return true;
     return (klass == ReadClass::streaming || klass == ReadClass::bulk) && sequential_bytes >= settings.start_after;
 }
