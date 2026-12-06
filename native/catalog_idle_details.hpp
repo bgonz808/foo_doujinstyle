@@ -11,7 +11,7 @@ namespace doujin::idle_detail {
 using Json = nlohmann::json;
 
 template<typename Fetch, typename Notify>
-Json run(sqlite3* db, std::int64_t now, Fetch fetch, Notify notify) {
+Json run(sqlite3* db, std::int64_t now, Fetch fetch, const Notify& notify) {
     // Reuse the same bounded eligibility policy as the link and archive stages.
     const auto ids = idle_plan::select(db, idle_plan::details).at("details");
     if (!ids.is_array() || ids.size() > idle_plan::max_jobs)

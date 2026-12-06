@@ -81,7 +81,7 @@ inline std::string publishable_list(char open, char quote, char close) {
         if (!format.publishable) continue;
         const auto quoted = std::string(1, quote) + std::string(format.catalog_format) + quote;
         if (out.find(quoted) != std::string::npos) continue;
-        if (out.size() > 1) out += ",";
+        if (out.size() > 1) out += ',';
         out += quoted;
     }
     return out + close;

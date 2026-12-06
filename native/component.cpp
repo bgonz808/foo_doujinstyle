@@ -1286,6 +1286,7 @@ private:
 
     static std::vector<std::uint64_t> positions(const Stream& stream) {
         std::vector<std::uint64_t> found;
+        found.reserve(stream.readers.size());
         for (const auto& reader : stream.readers) found.push_back(reader.at);
         return found;
     }
@@ -4009,7 +4010,7 @@ class TrackInput : public input_stubs {
 public:
     void open(file::ptr hint, const char* path, t_input_open_reason reason, abort_callback& abort) {
         if (reason == input_open_info_write) throw exception_tagging_unsupported();
-        auto file = hint;
+        auto file = std::move(hint);
         input_open_file_helper(file, path, reason, abort);
         std::string fingerprint;
         descriptor_ = read_playback_reference(file, path, abort, &fingerprint);

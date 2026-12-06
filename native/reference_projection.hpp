@@ -152,7 +152,7 @@ inline std::string folder(std::string_view path) {
 inline std::string legacy_name(std::string_view member, const Json& zip_name) {
     const auto hex = text(get(zip_name, "raw"));
     if (hex.empty()) return std::string(member);
-    const auto raw = decode_hex(hex);
+    auto raw = decode_hex(hex);
     if (raw == member) return raw;
     constexpr std::uint32_t cp437[]{
 #include "reference_cp437.inc"

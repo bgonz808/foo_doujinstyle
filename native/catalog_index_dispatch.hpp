@@ -20,7 +20,7 @@ inline constexpr std::size_t offer_batch_size = 6;
 // Do not automatically retry a failed POST: its outcome may be unknowable.
 template<class Fetch, class Report>
 Json run(sqlite3* db, const Json& ids, int workers, std::int64_t now,
-         Fetch fetch, Report report, std::stop_token stop = {}) {
+         const Fetch& fetch, Report report, const std::stop_token& stop = {}) {
     if (workers < 1 || workers > offer_executor::max_parallel)
         throw std::runtime_error("Invalid foreground indexing concurrency");
     // A missing ID must not silently produce a successful no-op. The catalog

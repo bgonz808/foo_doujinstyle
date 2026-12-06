@@ -156,7 +156,7 @@ std::string choose_placement(const fs::path& root, const std::string& filename, 
     if (!saved.empty() && fs::is_regular_file(root / saved)) return saved;
     if (!shards) shards = existing_shards(root);
     for (const auto& shard : *shards) {
-        if (fs::is_regular_file(root / shard / filename)) return shard + "/" + filename;
+        if (fs::is_regular_file(root / shard / filename)) return std::string(shard).append("/").append(filename);
     }
     return saved.empty() ? date_shard(descriptor) + "/" + filename : saved;
 }
@@ -736,7 +736,7 @@ public:
                 throw std::runtime_error("Native WinHTTP archive probing requires Windows");
 #endif
             const auto fetch = [&, idle](const doujin::archive_dispatch::Task& task,
-                                         std::stop_token stop) -> Json {
+                                         const std::stop_token& stop) -> Json {
                 if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
 #ifdef _WIN32
                 // Every archive probe has its OWN transport/ZIP reader; the
