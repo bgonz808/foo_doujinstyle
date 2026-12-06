@@ -28,6 +28,7 @@
 #include "connection_reuse.hpp"
 #include "link_estimate.hpp"
 #include "stream_policy.hpp"
+#include "http3_policy.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
 #include "start_timeline.hpp"
@@ -484,6 +485,38 @@ std::string winhttp_diagnostics(HINTERNET request) {
     return details;
 }
 
+std::optional<double> server_seconds(HINTERNET request) {
+#ifdef WINHTTP_OPTION_REQUEST_TIMES
+    WINHTTP_REQUEST_TIMES times{};
+    times.cTimes = WinHttpRequestTimeLast;
+    DWORD size = sizeof times;
+    LARGE_INTEGER frequency{};
+    if (!WinHttpQueryOption(request, WINHTTP_OPTION_REQUEST_TIMES, &times, &size) ||
+        !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+        return std::nullopt;
+    const auto sent = times.rgullTimes[WinHttpSendRequestHeadersEnd];
+    const auto headers = times.rgullTimes[WinHttpReceiveResponseHeadersEnd];
+    if (!sent || headers < sent) return std::nullopt;
+    return static_cast<double>(headers - sent) / static_cast<double>(frequency.QuadPart);
+#else
+    return std::nullopt;
+#endif
+}
+
+std::string alt_svc(HINTERNET request) {
+    DWORD bytes = 0;
+    WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"Alt-Svc", WINHTTP_NO_OUTPUT_BUFFER, &bytes, WINHTTP_NO_HEADER_INDEX);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !bytes || bytes > 16384) return {};
+    std::wstring value(bytes / sizeof(wchar_t) + 1, L'\0');
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"Alt-Svc", value.data(), &bytes, WINHTTP_NO_HEADER_INDEX))
+        return {};
+    value.resize(bytes / sizeof(wchar_t));
+    std::string ascii;
+    for (const wchar_t unit : value)
+        if (unit < 0x80) ascii.push_back(static_cast<char>(unit));
+    return ascii;
+}
+
 void report_http_body(const HttpResponse& response, std::size_t bytes, PlaybackClock::time_point first) {
     if (response.live) {response.live->complete=true;response.live->failure_stage="none";}
     if (!response.trace) return;
@@ -669,7 +702,7 @@ public:
             auto end = query == std::string::npos ? response.url.size() : query;
             if (response.url[end - 1] == '/') response.url.erase(--end, 1);
             response.url.insert(end, "/" + std::to_string(span.first) + "-" + std::to_string(span.last));
-            open({}, L"Accept-Encoding: identity\r\n", abort, response);
+            open({}, L"Accept-Encoding: identity\r\n", abort, response, true);
             return;
         }
         auto headers = L"Range: " + http_wide(range) + L"\r\nAccept-Encoding: identity\r\n";
@@ -780,20 +813,15 @@ private:
             range_error("request setup",error);
         }
         const char* protocols = capabilities_.label;
+        const pfc::stringcvt::string_utf8_from_wide host_name(host.c_str());
+        bool http3 = capabilities_.http3;
 #if defined(WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL) && defined(WINHTTP_PROTOCOL_FLAG_HTTP2)
-        if (archive_range && capabilities_.http3) {
-            const auto origin = lower_ascii(hostname(response.url));
-            if (origin == "mediafire.com" || origin.ends_with(".mediafire.com")) {
-                // These hosts showed a repeated long pre-header delay with HTTP/3 permitted.
-                // Override only the archive request so the share page and cookies keep their session.
-                DWORD allowed = WINHTTP_PROTOCOL_FLAG_HTTP2;
-                if (WinHttpSetOption(request, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &allowed, sizeof allowed)) {
-                    protocols = "HTTP/1.x, HTTP/2 (MediaFire archive policy)";
-                } else {
-                    const auto error = GetLastError();
-                    console::print((response.trace_label + " | MediaFire archive protocol override failed (" +
-                                    std::to_string(error) + ")").c_str());
-                }
+        if (http3 && !doujin::http3::registry().allow(host_name.get_ptr(), archive_range)) {
+            DWORD allowed = WINHTTP_PROTOCOL_FLAG_HTTP2;
+            if (WinHttpSetOption(request, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &allowed, sizeof allowed)) {
+                http3 = false;
+                protocols = archive_range ? "HTTP/1.x, HTTP/2 (host has not offered HTTP/3)"
+                                          : "HTTP/1.x, HTTP/2 (HTTP/3 stalled on this host)";
             }
         }
 #endif
@@ -844,6 +872,17 @@ private:
                                  WINHTTP_HEADER_NAME_BY_INDEX, &response.status, &status_bytes, WINHTTP_NO_HEADER_INDEX))
             range_error("response status");
         response.protocol = response_protocol(request);
+        if (std::string_view(response.protocol) == "HTTP/3" || doujin::http3::offers_h3(alt_svc(request)))
+            doujin::http3::registry().advertised(host_name.get_ptr());
+        if (http3 && std::string_view(response.protocol) != "HTTP/3")
+            if (const auto server = server_seconds(request)) {
+                const auto waited = std::chrono::duration<double>(response.headers_at - send_at).count();
+                if (doujin::http3::stalled(waited, *server) && doujin::http3::registry().stalled_host(host_name.get_ptr()))
+                    console::print(("DoujinStyle: " + std::string(host_name.get_ptr()) + " waited " +
+                                    elapsed_text(send_at, response.headers_at) + " before its headers with HTTP/3 "
+                                    "permitted (the server answered in " + doujin::trace_duration(*server) +
+                                    "); HTTP/3 is off for this host").c_str());
+            }
 #ifdef WINHTTP_OPTION_REQUEST_STATS
         {
             WINHTTP_REQUEST_STATS stats{};
