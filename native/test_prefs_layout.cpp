@@ -9,8 +9,9 @@ int main() {
     using namespace doujin::prefs_layout;
     const auto b = place(300, 208);
 
-    // foobar2000-like metrics: 7-unit margins, 14-unit control rows, tight title break.
-    assert(b[catalog_title].left == 7 && b[catalog_title].top == 7);
+    // foobar2000-like metrics: 7-unit side margins, a 5-unit top margin, 14-unit control rows, tight title break;
+    // 4-unit gaps between sections (owner 2026-12-07: room for the chart from the margins, not smaller fonts).
+    assert(b[catalog_title].left == 7 && b[catalog_title].top == 5);
     assert(b[catalog_open].right == 300 - 7);
     for (const auto slot : {catalog_path, catalog_browse, catalog_open, tracks_path, tracks_browse, tracks_open,
                             index_status})
@@ -23,36 +24,36 @@ int main() {
                                              std::array{tracks_path, tracks_browse, tracks_open}}) {
         assert(b[path].top == b[browse].top && b[browse].top == b[open].top);
         assert(b[path].right + 4 == b[browse].left && b[browse].right + 4 == b[open].left);
-        assert(b[browse].right - b[browse].left == 50 && b[open].right - b[open].left == 16);
+        assert(b[browse].right - b[browse].left == 40 && b[open].right - b[open].left == 16);
     }
-    assert(b[tracks_title].top - b[catalog_path].bottom == 7);
+    assert(b[tracks_title].top - b[catalog_path].bottom == 4);
 
     // Catalog Number source order (moved from Advanced: it changes what the user sees): a title
     // line, a tight break, then a full-width row, above the index-status row.
-    assert(b[order_title].top - b[tracks_hint].bottom == 7);
+    assert(b[order_title].top - b[tracks_hint].bottom == 4);
     assert(b[order_edit].top - b[order_title].bottom == 2);
     assert(b[order_edit].left == 7 && b[order_edit].right == 300 - 7);
     assert(b[order_edit].bottom - b[order_edit].top == 14);
-    assert(b[index_status].top - b[order_edit].bottom == 7);
+    assert(b[index_status].top - b[order_edit].bottom == 4);
     // Nothing overlaps; the settings take well under the old page's height (old: 200 units).
     for (int i = 0; i < slot_count; ++i)
         for (int j = i + 1; j < slot_count; ++j)
             assert(b[i].right <= b[j].left || b[j].right <= b[i].left ||
                    b[i].bottom <= b[j].top || b[j].bottom <= b[i].top);
-    assert(b[index_status].bottom <= 124);
+    assert(b[index_status].bottom <= 113);
     assert(b[bangumi].left > b[index_status].right && b[bangumi].top >= b[index_status].top &&
            b[bangumi].bottom <= b[index_status].bottom);
     // HTTP versions… (owner 2026-12-07): beside Index status…, the same size; the Bangumi option follows.
     assert(b[http_versions].top == b[index_status].top && b[http_versions].bottom == b[index_status].bottom);
     assert(b[http_versions].left == b[index_status].right + 4);
     assert(b[http_versions].right - b[http_versions].left == b[index_status].right - b[index_status].left);
-    assert(b[bangumi].left == b[http_versions].right + 7);
+    assert(b[bangumi].left == b[http_versions].right + 4);
 
     // The statistics section takes the rest of the page (owner request 2026-12-04: time-to-first-
     // audio histograms): a title line whose right side is a one-line summary (also the chart's
     // text), a tight break, one row of filters (what to chart, then host, storage, format,
     // session/recent), and the chart down to the margin.
-    assert(b[stats_title].top - b[index_status].bottom == 7 && b[stats_title].left == 7);
+    assert(b[stats_title].top - b[index_status].bottom == 4 && b[stats_title].left == 7);
     assert(b[stats_title].bottom - b[stats_title].top == 8);
     assert(b[stats_summary].top == b[stats_title].top && b[stats_summary].bottom == b[stats_title].bottom);
     assert(b[stats_summary].left == b[stats_title].right + 4 && b[stats_summary].right == 300 - 7);
@@ -65,7 +66,7 @@ int main() {
     assert(b[stats_kind].left == 7 && b[stats_window].right == 300 - 7);
     assert(b[stats_plot].top - b[stats_kind].bottom == 4 && b[stats_plot].left == 7 && b[stats_plot].right == 300 - 7);
     assert(b[stats_plot].bottom == 208 - 7);
-    assert(b[stats_plot].bottom - b[stats_plot].top >= 40);  // a chart worth reading at the default size
+    assert(b[stats_plot].bottom - b[stats_plot].top >= 54);  // a chart worth reading at the default size
 
     // Wider pages widen the paths, the chart and its first filter, and move the buttons.
     const auto wide = place(400, 208);
