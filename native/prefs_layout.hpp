@@ -58,8 +58,8 @@ inline std::array<Box, slot_count> place(int width, int height) {
     b[stats_summary] = {b[stats_title].right + related_gap, y, right, y + title_height};
     y += title_height + tight;
     b[stats_window] = {right - window_width, y, right, y + row_height};
-    const auto before = [&](Slot slot, Slot next, int width) {
-        b[slot] = {b[next].left - related_gap - width, y, b[next].left - related_gap, y + row_height};
+    const auto before = [&](Slot slot, Slot next, int slot_width) {
+        b[slot] = {b[next].left - related_gap - slot_width, y, b[next].left - related_gap, y + row_height};
     };
     before(stats_format, stats_window, format_width);
     before(stats_storage, stats_format, storage_width);

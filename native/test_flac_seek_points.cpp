@@ -181,19 +181,19 @@ int main() {
             learner.observe(at, std::span<const std::uint8_t>(noisy.bytes).subspan(at, n));
             at += n;
         }
-        const auto learned = learner.points();
-        assert(!learned.empty());
-        for (const auto& p : learned) {
+        const auto observed = learner.points();
+        assert(!observed.empty());
+        for (const auto& p : observed) {
             assert(p.sample % 4096 == 0 && p.frame_samples == 4096 && p.sample != 500u * 4096);
             assert(noisy.frame_offsets[p.sample / 4096] == metadata->audio_offset + p.offset);
         }
-        assert(std::is_sorted(learned.begin(), learned.end(),
+        assert(std::is_sorted(observed.begin(), observed.end(),
                               [](const auto& a, const auto& b) { return a.sample < b.sample; }));
         reads = 0;
-        const auto next = locate(target, *metadata, noisy.bytes.size(), read, 16384, 24, learned);
+        const auto next = locate(target, *metadata, noisy.bytes.size(), read, 16384, 24, observed);
         assert(next && next->sample == 300u * 4096 && reads == 0);
         const auto covered = stop - noisy.frame_offsets[5];
-        assert(learned.size() + 1 >= covered / spacing && learned.size() <= covered / spacing + 2);
+        assert(observed.size() + 1 >= covered / spacing && observed.size() <= covered / spacing + 2);
 
         // Metadata bytes teach nothing; a jump (seek) starts over without inventing frames.
         PassiveLearner head(*metadata, spacing, {});
