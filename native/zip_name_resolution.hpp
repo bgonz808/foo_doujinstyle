@@ -147,6 +147,7 @@ inline std::vector<Resolved> resolve(std::span<const Evidence> input) {
     struct Candidate {
         std::optional<std::string> native;
         std::optional<std::string> unicode;
+        std::optional<std::string> utf8;
         std::optional<std::string> cp932;
         bool warning = false;
         bool japanese = false;
@@ -158,7 +159,9 @@ inline std::vector<Resolved> resolve(std::span<const Evidence> input) {
         Candidate entry;
         entry.native = (record.flags & 0x800) ? decode_utf8(record.raw) : std::nullopt;
         entry.unicode = !record.unicode_path.empty() ? decode_utf8(record.unicode_path) : std::nullopt;
-        const auto cp932 = !(record.flags & 0x800) && !is_ascii(record.raw)
+        // Many tools write UTF-8 names without the UTF-8 flag; valid non-ASCII UTF-8 is read as UTF-8.
+        entry.utf8 = !(record.flags & 0x800) && !is_ascii(record.raw) ? decode_utf8(record.raw) : std::nullopt;
+        const auto cp932 = !(record.flags & 0x800) && !is_ascii(record.raw) && !entry.utf8
             ? decode_cp932(record.raw) : std::nullopt;
         bool kana = false;
         const auto count = cp932 ? japanese_count(*cp932, &kana) : 0;
@@ -178,6 +181,7 @@ inline std::vector<Resolved> resolve(std::span<const Evidence> input) {
         if (item.native) output.push_back({*item.native, "utf-8", item.warning,
                                         item.unicode && *item.unicode != *item.native ? *item.unicode : ""});
         else if (item.unicode) output.push_back({*item.unicode, "unicode-path", item.warning, ""});
+        else if (item.utf8) output.push_back({*item.utf8, "utf-8-inferred", item.warning, ""});
         else if (japanese_archive && item.cp932) output.push_back({*item.cp932, "cp932-inferred", item.warning, ""});
         else output.push_back({decode_cp437(input[at].raw), "cp437", item.warning, ""});
     }
