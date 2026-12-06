@@ -83,6 +83,27 @@ inline bool is_ascii(std::string_view raw) {
     return true;
 }
 
+// Recorded as CP437 by older rules although the bytes are UTF-8: the archive needs re-reading.
+inline bool stale_cp437(std::string_view raw, std::string_view encoding) {
+    return encoding == "cp437" && !is_ascii(raw) && valid_utf8(raw);
+}
+
+// Decoded text that shows the usual marks of the wrong code page: two or more CP437 graphics,
+// Greek or math symbols, or UTF-8 read as Latin-1.
+inline bool looks_mojibake(std::string_view text) {
+    std::vector<std::uint32_t> points;
+    if (!valid_utf8(text, &points)) return false;
+    std::size_t graphics = 0;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto code = points[i];
+        graphics += (code >= 0x2500 && code <= 0x259f) || (code >= 0x0391 && code <= 0x03c9) ||
+                    (code >= 0x2219 && code <= 0x2321);
+        if (code == 0x00c3 && i + 1 < points.size() && points[i + 1] >= 0x0080 && points[i + 1] <= 0x00bf) return true;
+        if (code == 0x00e2 && i + 1 < points.size() && points[i + 1] == 0x20ac) return true;
+    }
+    return graphics >= 2;
+}
+
 inline std::optional<std::string> decode_cp932(std::string_view raw) {
     if (raw.empty()) return {};
 #ifdef _WIN32
