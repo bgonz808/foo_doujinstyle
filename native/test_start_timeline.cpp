@@ -21,10 +21,15 @@ int main() {
         }
         note_restart();  // the scope ended
         assert(work.restarts == 2 && work.inflated == 2'202'010 && work.inflate_ns == 9'800'000 && work.delivered == 98'304);
-        assert(work_text(work) == " \xc2\xb7 read 96 KiB \xc2\xb7 inflated 2.1 MiB in 9.80 ms \xc2\xb7 2 restarts");
+        assert(work.reads == 1);  // read calls: many tiny reads would show a per-call cost
+        assert(work_text(work) == " \xc2\xb7 read 96 KiB in 1 read \xc2\xb7 inflated 2.1 MiB in 9.80 ms \xc2\xb7 2 restarts");
         Work earlier = work;
         note_delivered(1);  // outside a scope: nothing changes
         assert(work_text(work - earlier).empty());
+        Work many;
+        many.reads = 1204;
+        many.delivered = 98'304;
+        assert(work_text(many) == " \xc2\xb7 read 96 KiB in 1,204 reads");
         Work one;
         one.restarts = 1;
         one.inflated = 512;
