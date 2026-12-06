@@ -43,6 +43,13 @@ int main() {
     assert(mask("Release 27624 has no audio") == "Release 27624 has no audio");
     assert(mask("https://doujinstyle.com") == "https://doujinstyle.com");
 
+    // The message shows the masked reason on one line, cut at a character boundary.
+    using doujin::failure::summary;
+    assert(summary("Release is missing from this catalog; search first.") ==
+           "Release is missing from this catalog; search first");
+    assert(summary("HTTP 429\nat\thttps://x.example/signed/token") == "HTTP 429 at https://x.example/\xe2\x80\xa6");
+    assert(summary("\xe5\xb7\xa1\xe3\x82\x8b", 4) == "\xe5\xb7\xa1\xe2\x80\xa6");
+
     // The log: one masked line per failure; past the limit it rotates to <name>.1.
     const auto dir = fs::temp_directory_path() /
         ("doujin-failure-report-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
