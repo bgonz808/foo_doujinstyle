@@ -44,9 +44,8 @@ if [[ "${PORTABLE_SANITIZE:-0}" == 1 ]]; then
     san=(-resource-dir "$runtime")
   fi
   san+=(-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS)
-  # Leaks are reported in the log, not failed on, until they are triaged.
-  export ASAN_OPTIONS=detect_leaks=1
-  export LSAN_OPTIONS=exitcode=0
+  # LSAN_OPTIONS=exitcode=0 would also zero ASan's exit code (a common flag): leaks are triaged locally.
+  export ASAN_OPTIONS=detect_leaks=0
   export UBSAN_OPTIONS=print_stacktrace=1
   # Each canary must be stopped by the check it names, so a flag that stops applying fails the run.
   canary() {
