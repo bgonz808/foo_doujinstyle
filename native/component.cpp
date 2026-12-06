@@ -176,6 +176,9 @@ advconfig_integer_factory_cached statistics_file_seconds("Write the statistics f
 advconfig_integer_factory_cached refetch_recent_seconds("Refetched bytes count as a recent duplicate within (s)",
     "doujinstyle.refetch_recent_s", {0xfaed52c2, 0x5ebb, 0x4a20, {0x8c,0x3f,0xfd,0x77,0x1c,0xf9,0x7e,0x09}},
     http_diagnostics_id, 20, 60, 1, 3600);
+advconfig_integer_factory_cached reach_percent("Start and seek reads reach ahead by this share of a round trip (%; 0 = exact)",
+    "doujinstyle.reach_percent", {0x2bfd23c1, 0xc9fa, 0x4476, {0xae,0xb5,0x3a,0x0c,0x18,0x09,0x34,0xe7}},
+    http_diagnostics_id, 21, 100, 0, 400);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -1711,7 +1714,22 @@ private:
             // Exact reads pass zero; start/seek windows begin at the start position; other windows
             // align down to the cache block (fetch_gate.hpp fetch_start).
             auto start = doujin::fetch_start(at, read_ahead, klass, block_size);
-            const auto window = read_ahead ? read_ahead : std::min(wanted, exact_range_limit);
+            auto window = read_ahead ? read_ahead : std::min(wanted, exact_range_limit);
+            int reason = read_ahead ? window_reason_.load(std::memory_order_relaxed) : 4;
+            // Playback and conversion reads asked exactly (starts, seeks, an inflater's input) reach as
+            // far as beats another round trip to this host, filling whole cache blocks.
+            if (!read_ahead && reach_percent.get() > 0 && klass != doujin::ReadClass::metadata &&
+                klass != doujin::ReadClass::background) {
+                const auto key = reuse_key();
+                const auto reached = doujin::link::reach(
+                    doujin::link::registry().estimate(key), !doujin::connection_reuse::registry().reuse(key), at, window,
+                    block_size, static_cast<std::uint64_t>(window_max_kib.get()) * 1024,
+                    static_cast<double>(reach_percent.get()) / 100.0);
+                if (reached > window) {
+                    window = static_cast<std::size_t>(reached);
+                    reason = 5;
+                }
+            }
             auto end = start + std::min<std::uint64_t>(limit - start, window) - 1;
             if (at < tail_.first) end = std::min(end, tail_.first - 1);
             {
@@ -1734,7 +1752,7 @@ private:
             g_range_transient = false;
             try {
                 g_fetch_attempt = attempt;
-                record_value(doujin::stats::Kind::window, window_reason_.load(std::memory_order_relaxed), end - start + 1, 0);
+                record_value(doujin::stats::Kind::window, reason, end - start + 1, 0);
                 auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
                 g_fetch_attempt = 1;
                 if (range.first != start || range.last != end)

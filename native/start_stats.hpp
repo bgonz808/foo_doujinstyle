@@ -79,7 +79,8 @@ inline constexpr std::array<const char*, priors> refetched_category_names{"Recen
 inline constexpr std::array<const char*, priors> saved_category_names{"From cache or a stream", "Joined a read in flight",
                                                                       "", "", "", "", "", ""};
 inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
-                                                                       "Maximum", "Reader's own", "", "", ""};
+                                                                       "Maximum", "Reader's own",
+                                                                       "Start or seek reach", "", ""};
 
 // Cursor and Window samples are bytes; Throughput is bytes per second; every other kind is microseconds.
 inline bool measures_bytes(Kind kind) {
@@ -94,7 +95,8 @@ inline bool from_playback(Kind kind) { return kind != Kind::paint; }
 inline std::size_t category_count(Kind kind) {
     switch (kind) {
     case Kind::stage: return 8;
-    case Kind::window: case Kind::request: return 5;
+    case Kind::window: return 6;
+    case Kind::request: return 5;
     case Kind::throughput: return 3;
     case Kind::first_byte: case Kind::refetched: case Kind::saved: return 2;
     default: return 4;

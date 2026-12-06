@@ -69,6 +69,22 @@ inline std::optional<std::uint64_t> window(const Estimate& estimate, bool new_co
     return std::clamp(static_cast<std::uint64_t>(size), policy.minimum, policy.maximum);
 }
 
+// How far a start or seek read reaches: what was asked plus the bytes that arrive faster than
+// `share` of another round trip would take, ending on a block boundary; at most `maximum` (on a
+// block edge), never less than asked. With no estimate yet, to the end of the block.
+inline std::uint64_t reach(const Estimate& estimate, bool new_connection, std::uint64_t at, std::uint64_t wanted,
+                           std::uint64_t block, std::uint64_t maximum, double share = 1.0) {
+    block = std::max<std::uint64_t>(block, 1);
+    auto rate = estimate.throughput(new_connection);
+    if (!rate) rate = estimate.throughput(!new_connection);
+    auto first = estimate.first_byte(new_connection);
+    if (!first) first = estimate.first_byte(!new_connection);
+    const auto extra = rate && first ? static_cast<std::uint64_t>(std::max(0.0, *rate * *first * share)) : 0;
+    const auto end = (at + wanted + extra + block - 1) / block * block;
+    const auto limit = std::max(at + wanted, (at + maximum) / block * block);
+    return std::min(end, limit) - at;
+}
+
 class Registry {
 public:
     void record(const std::string& host, const Sample& sample, double weight = Estimate::default_weight) {
