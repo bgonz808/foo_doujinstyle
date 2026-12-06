@@ -7,6 +7,30 @@
 int main() {
     using doujin::timeline::Book;
     using doujin::timeline::Trace;
+    {
+        // Work a stage did that its time alone does not show, counted only while a start is pending on the thread.
+        using namespace doujin::timeline;
+        note_inflate(4096, 1'000);  // no start pending: not counted
+        Work work;
+        {
+            const WorkScope scope(&work);
+            note_restart();
+            note_restart();
+            note_inflate(2'202'010, 9'800'000);
+            note_delivered(98'304);
+        }
+        note_restart();  // the scope ended
+        assert(work.restarts == 2 && work.inflated == 2'202'010 && work.inflate_ns == 9'800'000 && work.delivered == 98'304);
+        assert(work_text(work) == " \xc2\xb7 read 96 KiB \xc2\xb7 inflated 2.1 MiB in 9.80 ms \xc2\xb7 2 restarts");
+        Work earlier = work;
+        note_delivered(1);  // outside a scope: nothing changes
+        assert(work_text(work - earlier).empty());
+        Work one;
+        one.restarts = 1;
+        one.inflated = 512;
+        one.inflate_ns = 450;
+        assert(work_text(one) == " \xc2\xb7 inflated 512 B in 450 ns \xc2\xb7 1 restart");
+    }
 
     // Events read in the order they began, whatever order they were added.
     Trace trace;

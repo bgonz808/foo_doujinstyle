@@ -43,6 +43,15 @@ int main() {
         assert(decoded == audio);
     };
     run(expected, packed);
+    {
+        // Inflating while a start waits counts the restart, the bytes and the time (start_timeline.hpp).
+        doujin::timeline::Work work;
+        {
+            const doujin::timeline::WorkScope scope(&work);
+            run(expected, packed);
+        }
+        assert(work.restarts == 1 && work.inflated == audio.size() && work.inflate_ns > 0);
+    }
 
     auto expect_error = [&](doujin::ZipMember entry, std::span<const unsigned char> compressed) {
         try { run(entry, compressed); }
