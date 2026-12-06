@@ -68,9 +68,12 @@ inline bool over_budget(const Settings& settings, std::uint64_t front, std::uint
 }
 
 // The read-ahead a stream holds: seconds of its reader's own consumption, growing a second per second
-// of listening from start_lead_seconds to steady_lead_seconds; between `floor` and max_lead.
-inline std::uint64_t lead_bytes(const Settings& settings, double rate, double listened_seconds, std::uint64_t floor) {
+// of listening from start_lead_seconds to steady_lead_seconds; between `floor` and max_lead. A reader
+// of the whole member (a conversion) never skips: max_lead at once.
+inline std::uint64_t lead_bytes(const Settings& settings, double rate, double listened_seconds, std::uint64_t floor,
+                                bool whole = false) {
     const auto cap = std::max(floor, settings.max_lead);
+    if (whole) return cap;
     if (rate <= 0) return floor;
     const auto seconds = std::min(settings.steady_lead_seconds,
                                   settings.start_lead_seconds + std::max(0.0, listened_seconds));

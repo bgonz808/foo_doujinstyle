@@ -1143,6 +1143,7 @@ private:
         std::chrono::steady_clock::time_point joined;  // since then it has read in order: its listening
         std::uint64_t joined_at = 0;
         std::uint64_t largest_read = 0;
+        bool whole = false;  // a conversion: reads all of it, never skips
     };
     // Why a stream's last reader left, in unused_category_names order.
     enum class Left : int { closed, moved_away, idle };
@@ -1199,8 +1200,10 @@ private:
         const auto now = std::chrono::steady_clock::now();
         const StreamReader* fastest = nullptr;
         std::uint64_t largest = 0;
+        bool whole = false;
         for (const auto& reader : stream.readers) {
             largest = std::max(largest, reader.largest_read);
+            whole = whole || reader.whole;
             if (!fastest || reader.at > fastest->at) fastest = &reader;
         }
         const auto floor = std::max<std::uint64_t>(2 * largest, 256 * 1024);
@@ -1209,7 +1212,7 @@ private:
         const auto rate = listened >= 0.5 && fastest->at > fastest->joined_at
                               ? static_cast<double>(fastest->at - fastest->joined_at) / listened
                               : 0.0;
-        return doujin::stream::lead_bytes(settings, rate, listened, floor);
+        return doujin::stream::lead_bytes(settings, rate, listened, floor, whole);
     }
 
     // Under cache_mutex_. Bytes a stream lets go go to the block cache, to leave first: they only use
@@ -1289,7 +1292,7 @@ public:
             if (!mine)
                 for (auto& stream : streams_)
                     if (!stream.abort.is_aborting() && holds(stream)) {
-                        stream.readers.push_back({token, at, now, now, at, reading});
+                        stream.readers.push_back({token, at, now, now, at, reading, klass == doujin::ReadClass::bulk});
                         ++stream.served_readers;
                         mine = &stream;
                         break;
@@ -1500,7 +1503,7 @@ private:
             if (stream.downloading && stream.received <= from && from < stream.end) stream.end = from;
         auto& stream = streams_.emplace_back();
         stream.readers.push_back({token, at, std::chrono::steady_clock::now(), std::chrono::steady_clock::now(), at,
-                                  reading});
+                                  reading, klass == doujin::ReadClass::bulk});
         stream.served_readers = 1;
         stream.origin = at;
         stream.start = stream.received = stream.served_end = from;
