@@ -59,7 +59,7 @@ inline Json state(const std::string& target, std::string referrer, std::string p
 // A test fetch can supply fixture pages; Windows supplies bounded WinHTTP.
 template<class Fetch>
 Json run(sqlite3* db, std::int64_t now, const Json& requested, Fetch fetch,
-         std::stop_token stop = {}) {
+         const std::stop_token& stop = {}) {
     if (stop.stop_requested()) throw std::runtime_error("Native browse cancelled");
     if (now < 0) throw std::runtime_error("Invalid browse observation timestamp");
     Json current;

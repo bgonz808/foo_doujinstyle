@@ -47,7 +47,7 @@ inline std::optional<std::vector<std::string>> catalog_tags(const std::string& p
         ORDER BY count(DISTINCT release.id) DESC, tag.value COLLATE NOCASE
         LIMIT 4096
     )sql";
-    return catalog_strings(path, query, stop);
+    return catalog_strings(path, query, std::move(stop));
 }
 
 } // namespace doujin

@@ -96,7 +96,7 @@ int main() {
         assert(fixture.page == 2);
         assert(fixture.output.front() == "\x1b");
         assert(fixture.output.back() == "Selected idle indexing pass finished.");
-        auto at = [](const std::vector<std::string>& events, std::string value) {
+        auto at = [](const std::vector<std::string>& events, const std::string& value) {
             const auto it = std::find(events.begin(),events.end(),value);
             assert(it != events.end());
             return it-events.begin();

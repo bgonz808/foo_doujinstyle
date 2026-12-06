@@ -38,7 +38,7 @@ int main() {
             doujin::write(db.get(), "INSERT INTO releases(id,listing) VALUES (?,?)",
                 {id, Json{{"id",id},{"url",doujin::discovery::release_url(id)}}.dump()});
         std::atomic<int> concurrent{0}, peak{0}, calls{0};
-        auto fetch = [&](const Task& task, std::stop_token) -> Json {
+        auto fetch = [&](const Task& task, const std::stop_token&) -> Json {
             ++calls;
             const auto active = ++concurrent;
             peak.store(std::max(peak.load(), active));
@@ -67,7 +67,7 @@ int main() {
         assert(doujin::next(row.get()) && sqlite3_column_int(row.get(), 0) == 5);
         auto bad = doujin::query(db.get(), "SELECT offer_error FROM releases WHERE id=4");
         assert(doujin::next(bad.get()) && doujin::string_column(bad.get(),0) == "uncertain POST timeout");
-        for (auto ids : {Json::array({1,1}), Json::array({0}), Json::array({-1}), Json::array({999})}) {
+        for (const auto& ids : {Json::array({1,1}), Json::array({0}), Json::array({-1}), Json::array({999})}) {
             bool rejected = false;
             try { (void)doujin::offer_executor::run(db.get(), ids, 1, 200, fetch, [](const Json&) {}); }
             catch (const std::runtime_error&) { rejected = true; }
@@ -102,7 +102,7 @@ int main() {
         assert(bad_source);
         int requests_after_429 = 0;
         const auto limited = doujin::offer_executor::run(db.get(), Json::array({1,2,3}),
-            1, 400, [&](const Task& task, std::stop_token) -> Json {
+            1, 400, [&](const Task& task, const std::stop_token&) -> Json {
                 ++requests_after_429;
                 assert(task.id == 1);
                 return {{"observation", nullptr}, {"offers", Json::array()},

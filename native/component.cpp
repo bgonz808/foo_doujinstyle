@@ -1286,6 +1286,7 @@ private:
 
     static std::vector<std::uint64_t> positions(const Stream& stream) {
         std::vector<std::uint64_t> found;
+        found.reserve(stream.readers.size());
         for (const auto& reader : stream.readers) found.push_back(reader.at);
         return found;
     }
@@ -3880,18 +3881,32 @@ class BuildSeekIndexMenu : public contextmenu_item_simple {
 
 class ReleaseMenu : public contextmenu_item_simple {
     GUID get_parent() override { return contextmenu_groups::root; }
-    unsigned get_num_items() override { return 1; }
-    GUID get_item_guid(unsigned) override { return {0xaccd21f5, 0xaba6, 0x4de1, {0x84,0x1d,0xb5,0xaa,0x08,0xc3,0x99,0xd2}}; }
-    void get_item_name(unsigned, pfc::string_base& out) override { out = "Open DoujinStyle release"; }
-    bool get_item_description(unsigned, pfc::string_base& out) override {
-        out = "Open the DoujinStyle listing of the selected tracks' release in the default browser.";
+    unsigned get_num_items() override { return 2; }
+    GUID get_item_guid(unsigned item) override {
+        if (item == 1) return {0x066f609b, 0xaad1, 0x403d, {0x9f,0xe1,0xf3,0xbe,0x89,0x29,0xee,0x74}};
+        return {0xaccd21f5, 0xaba6, 0x4de1, {0x84,0x1d,0xb5,0xaa,0x08,0xc3,0x99,0xd2}};
+    }
+    void get_item_name(unsigned item, pfc::string_base& out) override {
+        out = item == 1 ? "Repair DoujinStyle metadata" : "Open DoujinStyle release";
+    }
+    bool get_item_description(unsigned item, pfc::string_base& out) override {
+        out = item == 1 ? "Re-read the selected tracks' releases from their archives and republish their tracks."
+                        : "Open the DoujinStyle listing of the selected tracks' release in the default browser.";
         return true;
     }
     bool context_get_display(unsigned item, metadb_handle_list_cref data, pfc::string_base& out,
                              unsigned& flags, const GUID& caller) override {
-        return !url(data).empty() && contextmenu_item_simple::context_get_display(item, data, out, flags, caller);
+        const bool shown = item == 1 ? !release_ids(data).empty() : !url(data).empty();
+        return shown && contextmenu_item_simple::context_get_display(item, data, out, flags, caller);
     }
-    void context_command(unsigned, metadb_handle_list_cref data, const GUID&) override {
+    void context_command(unsigned item, metadb_handle_list_cref data, const GUID&) override {
+        if (item == 1) {
+            for (auto& release : release_ids(data)) {
+                console::print(("DoujinStyle: repair requested for release " + release).c_str());
+                doujin_heal_release(std::move(release));
+            }
+            return;
+        }
         const auto link = url(data);
         if (!link.empty()) {
             const auto target = http_wide(link);
@@ -3908,6 +3923,16 @@ class ReleaseMenu : public contextmenu_item_simple {
             if (releases.back().empty() || releases.back() != releases.front()) return {};
         }
         return doujin::common_release(releases);
+    }
+    // Every distinct DoujinStyle release among the selected tracks (at most 64).
+    static std::vector<std::string> release_ids(metadb_handle_list_cref data) {
+        std::vector<std::string> ids;
+        const auto count = std::min<t_size>(data.get_count(), 5000);
+        for (t_size index = 0; index < count && ids.size() < 64; ++index) {
+            auto id = doujin::release_id_from_filename(data[index]->get_path());
+            if (!id.empty() && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(std::move(id));
+        }
+        return ids;
     }
     static std::string release_of(const metadb_handle_ptr& item) {
         if (!std::string_view(item->get_path()).ends_with(".djt")) return {};
@@ -4009,7 +4034,7 @@ class TrackInput : public input_stubs {
 public:
     void open(file::ptr hint, const char* path, t_input_open_reason reason, abort_callback& abort) {
         if (reason == input_open_info_write) throw exception_tagging_unsupported();
-        auto file = hint;
+        auto file = std::move(hint);
         input_open_file_helper(file, path, reason, abort);
         std::string fingerprint;
         descriptor_ = read_playback_reference(file, path, abort, &fingerprint);

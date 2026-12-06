@@ -156,7 +156,7 @@ std::string choose_placement(const fs::path& root, const std::string& filename, 
     if (!saved.empty() && fs::is_regular_file(root / saved)) return saved;
     if (!shards) shards = existing_shards(root);
     for (const auto& shard : *shards) {
-        if (fs::is_regular_file(root / shard / filename)) return shard + "/" + filename;
+        if (fs::is_regular_file(root / shard / filename)) return std::string(shard).append("/").append(filename);
     }
     return saved.empty() ? date_shard(descriptor) + "/" + filename : saved;
 }
@@ -226,6 +226,7 @@ bool write_reference(const fs::path& path, std::string_view data) {
 struct Reference {
     std::string filename, descriptor, relative;
     bool changed = false;
+    std::vector<std::string> superseded{};  // other file names this member was published under
 };
 
 Json zip_rows(const std::vector<doujin::ZipCatalogMember>& rows) {
@@ -736,7 +737,7 @@ public:
                 throw std::runtime_error("Native WinHTTP archive probing requires Windows");
 #endif
             const auto fetch = [&, idle](const doujin::archive_dispatch::Task& task,
-                                         std::stop_token stop) -> Json {
+                                         const std::stop_token& stop) -> Json {
                 if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
 #ifdef _WIN32
                 // Every archive probe has its OWN transport/ZIP reader; the
@@ -836,7 +837,7 @@ public:
                 throw std::runtime_error("Native WinHTTP offer discovery is required");
             return doujin::index_dispatch::run(db.get(), request.at("ids"),
                 request.value("workers", 3), now,
-                [](const doujin::offer_executor::Task&, std::stop_token) -> Json {
+                [](const doujin::offer_executor::Task&, const std::stop_token&) -> Json {
                     throw std::runtime_error("Native WinHTTP offer discovery is required");
                 }, request.value("stream_events", false) ? on_event :
                         std::function<void(const Json&)>{[](const Json&) {}});
@@ -1275,6 +1276,7 @@ private:
             const auto previous = doujin::projection::legacy_name(member, zip_name);
             const auto alias = text(get(zip_name, "legacy_unicode_path"));
             auto filename = file_name(previous);
+            std::vector<std::string> others;
             if (previous != member || !alias.empty()) {
                 std::vector<std::string> candidates{previous, std::string(member)};
                 if (!alias.empty()) candidates.emplace_back(alias);
@@ -1284,16 +1286,22 @@ private:
                     if (std::find(candidates.begin(), candidates.end(), normalized) == candidates.end())
                         candidates.push_back(std::move(normalized));
                 }
+                std::vector<std::string> names;
                 for (const auto& candidate : candidates) {
                     auto possible = candidate == previous ? filename : file_name(candidate);
+                    if (std::find(names.begin(), names.end(), possible) == names.end()) names.push_back(std::move(possible));
+                }
+                for (const auto& possible : names) {
                     const auto saved = root_key.empty() ? std::string{} : stored_placement(lookup.get(), root_key, possible);
                     if (fs::is_regular_file(output / choose_placement(output, possible, "", saved, shards))) {
-                        filename = std::move(possible);
+                        filename = possible;
                         break;
                     }
                 }
+                for (auto& possible : names)
+                    if (possible != filename) others.push_back(std::move(possible));
             }
-            references.push_back({std::move(filename), std::move(descriptor), {}});
+            references.push_back({std::move(filename), std::move(descriptor), {}, false, std::move(others)});
         }
         return publish_references(db_path, output, root_key, references);
     }
@@ -1389,16 +1397,28 @@ private:
             auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
             auto lookup = doujin::prepare(db.get(), "SELECT path FROM published_references WHERE root=? AND filename=?");
             std::optional<std::vector<std::string>> shards;
+            std::vector<std::string> removed;
             for (auto& reference : references) {
                 const auto saved = stored_placement(lookup.get(), root_key, reference.filename);
                 reference.relative = choose_placement(output, reference.filename, reference.descriptor, saved, shards);
                 reference.changed = write_reference(output / reference.relative, reference.descriptor);
+                for (const auto& other : reference.superseded) {
+                    const auto placed = stored_placement(lookup.get(), root_key, other);
+                    std::error_code ignored;
+                    if (fs::remove(output / choose_placement(output, other, "", placed, shards), ignored))
+                        removed.push_back(other);
+                }
             }
             update_placements(db.get(), root_key, references);
+            forget_placements(db.get(), root_key, removed);
         } else {
             for (auto& reference : references) {
                 reference.relative = reference.filename;
                 reference.changed = write_reference(output / reference.relative, reference.descriptor);
+                for (const auto& other : reference.superseded) {
+                    std::error_code ignored;
+                    fs::remove(output / other, ignored);
+                }
             }
         }
         auto result = Json::array();
@@ -1417,6 +1437,19 @@ private:
             doujin::bind(upsert.get(), 3, reference.relative);
             doujin::next(upsert.get());
             doujin::check(db, sqlite3_reset(upsert.get()));
+        }
+        transaction.commit();
+    }
+
+    static void forget_placements(sqlite3* db, const std::string& root, const std::vector<std::string>& filenames) {
+        if (filenames.empty()) return;
+        doujin::Transaction transaction(db);
+        auto forget = doujin::prepare(db, "DELETE FROM published_references WHERE root=? AND filename=?");
+        for (const auto& filename : filenames) {
+            doujin::bind(forget.get(), 1, root);
+            doujin::bind(forget.get(), 2, filename);
+            doujin::next(forget.get());
+            doujin::check(db, sqlite3_reset(forget.get()));
         }
         transaction.commit();
     }

@@ -68,6 +68,11 @@ inline std::string trim(std::string_view value) {
     return std::string(value.substr(first, last - first));
 }
 
+inline std::string nfc(std::string_view value) {
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    return unicode_map(value, static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPOSE));
+}
+
 inline std::string nfkc(std::string_view value) {
     // utf8proc_option_t is a bitmask. The library documents combining these flags.
     // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
@@ -147,8 +152,8 @@ inline std::string folder(std::string_view path) {
 inline std::string legacy_name(std::string_view member, const Json& zip_name) {
     const auto hex = text(get(zip_name, "raw"));
     if (hex.empty()) return std::string(member);
-    const auto raw = decode_hex(hex);
-    if (raw == member) return raw;
+    auto raw = decode_hex(hex);
+    if (raw == member && text(get(zip_name, "encoding")) != "utf-8-inferred") return raw;
     constexpr std::uint32_t cp437[]{
 #include "reference_cp437.inc"
     };
@@ -463,7 +468,7 @@ public:
             optional("COMPOSER", cue->songwriter);
             optional("ISRC", cue->isrc);
         } else {
-            add("TITLE", preferred({"TITLE"}, either(get(track, "title"), Json(stem))));
+            add("TITLE", preferred({"TITLE"}, either(get(track, "title"), Json(nfc(stem)))));
             add("ARTIST", preferred({"ARTIST"}, get(track, "artist")));
         }
         add("ALBUM", preferred({"ALBUM"}, release_.at("album")));

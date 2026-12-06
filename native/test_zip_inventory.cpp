@@ -30,6 +30,16 @@ int main() {
         try { (void)doujin::zip_inventory::project(bad); assert(false); }
         catch (const std::runtime_error&) { }
     }
+    {
+        // An unflagged UTF-8 name decodes to its own bytes. Its raw spelling is still recorded: the
+        // reference's identity was first published from the CP437 reading of those bytes.
+        auto utf8 = member("Album/\xe5\xb7\xa1.m4a", 1000);
+        utf8["raw_name"] = "416c62756d2fe5b7a12e6d3461";
+        utf8["encoding"] = "utf-8-inferred";
+        const auto named = doujin::zip_inventory::project(Json::array({utf8}));
+        assert(named["inventory"][0]["zip_name"]["raw"] == "416c62756d2fe5b7a12e6d3461");
+        assert(named["inventory"][0]["zip_name"]["encoding"] == "utf-8-inferred");
+    }
     auto invalid = Json::array({member(std::string(5000, 'A'), 1)});
     try { (void)doujin::zip_inventory::project(invalid); assert(false); }
     catch (const std::runtime_error&) { }

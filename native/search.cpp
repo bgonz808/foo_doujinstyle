@@ -265,7 +265,7 @@ pfc::string8 profile_base() {
 fs::path configured_path(cfg_string& setting, fs::path (*default_path)()) {
     const auto value = setting.get();
     if (value.is_empty()) return default_path();
-    const fs::path stored(wide(value.c_str()));
+    fs::path stored(wide(value.c_str()));
     if (stored.is_absolute()) return stored;
     try {
         pfc::string8 parsed;
@@ -2182,7 +2182,7 @@ std::string read_child_output(HANDLE pipe) {
 // The component's catalog reads (Index status report, tag suggestions) run in the worker, which
 // carries SQLite; the component only reads the printed lines. Nullopt on any failure or stop.
 std::optional<std::vector<std::string>> worker_catalog_read(const fs::path& cache, std::wstring_view mode,
-                                                            std::stop_token stop) {
+                                                            const std::stop_token& stop) {
     const auto profile = profile_directory();
     const auto worker = install_worker(profile);
     Handle job, running, reader;
@@ -3623,7 +3623,7 @@ private:
         if (location_) {
             label += L" (" + std::to_wstring(visible_.size() - pending_results_);
             if (visible_.size() != rows_.size() || pending_results_) label += L"/" + std::to_wstring(rows_.size());
-            label += L")";
+            label += L')';
             if (pending_results_) label += L"  ·  " + std::to_wstring(pending_results_) + L" checking";
             if (search_running_ && search_page_ && (!search_pages_ || search_page_ < search_pages_))
                 label += L"  ·  page " + std::to_wstring(search_page_) +
@@ -3776,6 +3776,7 @@ private:
                              [&](const auto& id) { return find_row(id) != rows_.end(); })) return;
             position = result_position();
             std::vector<ReleaseRow> ordered;
+            ordered.reserve(next_chart_ids_.size());
             for (const auto& id : next_chart_ids_)
                 ordered.push_back(std::move(*find_row(id)));
             rows_ = std::move(ordered);
@@ -4133,7 +4134,7 @@ private:
             const auto cache = configured_path(cache_path, default_catalog);
             if (!cache.is_absolute() || !fs::is_regular_file(cache)) return;
             tags_ready_.store(false);
-            tags_thread_ = std::jthread([this, cache](std::stop_token stop) {
+            tags_thread_ = std::jthread([this, cache](const std::stop_token& stop) {
                 doujin::thread_name::set("catalog-tags");
                 try { tags_native_ = worker_catalog_read(cache, L"--catalog-tags", stop); } catch (const std::exception&) {}
                 tags_ready_.store(true);
@@ -4328,7 +4329,7 @@ private:
         }
         if (index_text_.empty()) SetDlgItemTextW(window_, id_index_contents, L"Reading catalog coverage…");
         index_ready_.store(false);
-        index_thread_ = std::jthread([this, cache](std::stop_token stop) {
+        index_thread_ = std::jthread([this, cache](const std::stop_token& stop) {
             doujin::thread_name::set("catalog-status");
             try { index_native_ = worker_catalog_read(cache, L"--catalog-status", stop); } catch (const std::exception&) {}
             index_ready_.store(true);

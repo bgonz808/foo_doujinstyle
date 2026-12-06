@@ -190,6 +190,7 @@ inline std::vector<SeekPoint> merge_points(std::span<const SeekPoint> existing, 
     if (capacity == 0) return {};
     if (merged.size() <= capacity) return merged;
     std::vector<SeekPoint> thinned;
+    thinned.reserve(capacity);
     for (std::size_t i = 0; i < capacity; ++i)
         thinned.push_back(merged[capacity == 1 ? 0 : i * (merged.size() - 1) / (capacity - 1)]);
     return thinned;

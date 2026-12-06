@@ -304,6 +304,7 @@ std::vector<std::string> find_zip_artwork(std::uint64_t size, std::string_view t
     });
     std::sort(candidates.begin(), candidates.end());
     std::vector<std::string> result;
+    result.reserve(candidates.size());
     for (auto& candidate : candidates) result.push_back(std::move(std::get<3>(candidate)));
     return result;
 }

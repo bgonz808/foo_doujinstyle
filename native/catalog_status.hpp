@@ -122,7 +122,7 @@ inline std::optional<std::vector<std::string>> catalog_status(const std::string&
         )
         SELECT line FROM report WHERE line IS NOT NULL ORDER BY position
     )sql";
-    return catalog_strings(path, query, stop);
+    return catalog_strings(path, query, std::move(stop));
 }
 
 } // namespace doujin
