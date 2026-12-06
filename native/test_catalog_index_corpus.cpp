@@ -41,7 +41,7 @@ int main() {
         const auto before=index_plan::select(db.get(),ids,stamp,true);
         assert(before.at("offers").size()==250 && before.at("archives").empty());
         const auto offers=index_dispatch::run(db.get(),ids,1,stamp,
-            [](const offer_executor::Task& task,std::stop_token) {
+            [](const offer_executor::Task& task,const std::stop_token&) {
                 const auto group=(task.id-1)/10;
                 auto suffix=std::to_string(group);
                 auto handle=std::string(8-suffix.size(),'A')+suffix;
@@ -63,7 +63,7 @@ int main() {
         assert(offers.at("events").size()==250 && offers.at("archives").size()==50);
         assert(offers.at("rate_limited")==false && offers.at("cancelled")==false);
         const auto inspected=archive_dispatch::run(db.get(),offers.at("archives"),ids,1,stamp,
-            [](const archive_dispatch::Task& task,std::stop_token) {
+            [](const archive_dispatch::Task& task,const std::stop_token&) {
                 assert(!task.headers && !task.cover);
                 assert(task.referrer.starts_with("https://doujinstyle.com/?p=page"));
                 assert(task.ids.size()==10);

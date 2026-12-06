@@ -837,7 +837,7 @@ public:
                 throw std::runtime_error("Native WinHTTP offer discovery is required");
             return doujin::index_dispatch::run(db.get(), request.at("ids"),
                 request.value("workers", 3), now,
-                [](const doujin::offer_executor::Task&, std::stop_token) -> Json {
+                [](const doujin::offer_executor::Task&, const std::stop_token&) -> Json {
                     throw std::runtime_error("Native WinHTTP offer discovery is required");
                 }, request.value("stream_events", false) ? on_event :
                         std::function<void(const Json&)>{[](const Json&) {}});

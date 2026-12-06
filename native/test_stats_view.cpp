@@ -45,6 +45,7 @@ int main() {
 
     // Lay out a fitted view: bars on 1/80-decade edges, stacked by prior, outside starts counted.
     std::vector<Timed> samples;
+    samples.reserve(11);
     for (int i = 0; i < 6; ++i) samples.push_back({1'100'000, Prior::known_start});
     for (int i = 0; i < 2; ++i) samples.push_back({1'100'000, Prior::warm_session});
     samples.push_back({4'000'000, Prior::known_start});

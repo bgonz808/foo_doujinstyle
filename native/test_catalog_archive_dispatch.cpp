@@ -46,7 +46,7 @@ int main() {
         std::vector<int> observed;
         std::atomic<int> active=0,peak=0;
         auto result = doujin::archive_dispatch::run(db.get(),jobs(),Json::array({1,2,3,4,5}),3,100,
-            [&](const Task& task,std::stop_token) {
+            [&](const Task& task,const std::stop_token&) {
                 const int now=++active; peak.store(std::max(peak.load(),now));
                 std::this_thread::sleep_for(std::chrono::milliseconds(task.id==10?30:3));
                 --active;
@@ -74,7 +74,7 @@ int main() {
         std::stop_source stop;
         int callbacks=0;
         const auto result=doujin::archive_dispatch::run(db.get(),jobs(),nullptr,2,100,
-            [](const Task& task, std::stop_token) {return success(task);},
+            [](const Task& task, const std::stop_token&) {return success(task);},
             [&](const Json&) {++callbacks;stop.request_stop();},stop.get_token(),true,true);
         assert(result.at("cancelled")==true && callbacks==1 && result.at("attempted")==1);
         auto saved=doujin::query(db.get(),"SELECT COUNT(*) FROM copies WHERE archive_checked=100");
@@ -90,24 +90,24 @@ int main() {
         }, &hook);
         int reported=0;
         auto result=doujin::archive_dispatch::run(db.get(),jobs(),nullptr,1,100,
-            [](const Task& task,std::stop_token){return success(task);},
+            [](const Task& task,const std::stop_token&){return success(task);},
             [&](const Json&){++reported;},stop.get_token(),true,true);
         assert(hook.fired && reported==1 && result.at("attempted")==1);
     }
     {
         auto db=database();
         auto invalid=jobs(); invalid.push_back(invalid.at(0));
-        for (auto candidate : {invalid,Json::array({{{"id",10},{"share_url","https://evil.test/archive"}}}),
+        for (const auto& candidate : {invalid,Json::array({{{"id",10},{"share_url","https://evil.test/archive"}}}),
                 Json::array({{{"id",999}}})}) {
             bool rejected=false;
             try {(void)doujin::archive_dispatch::run(db.get(),candidate,nullptr,1,100,
-                [](const Task& task,std::stop_token){return success(task);},[](const Json&){});}
+                [](const Task& task,const std::stop_token&){return success(task);},[](const Json&){});}
             catch(const std::runtime_error&){rejected=true;}
             assert(rejected);
         }
         bool wrong_ids=false;
         try {(void)doujin::archive_dispatch::run(db.get(),Json::array({{{"id",10},{"ids",Json::array({1})}}}),
-            nullptr,1,100,[](const Task& task,std::stop_token){return success(task);},[](const Json&){});}
+            nullptr,1,100,[](const Task& task,const std::stop_token&){return success(task);},[](const Json&){});}
         catch(const std::runtime_error&){wrong_ids=true;}
         assert(wrong_ids); // shared copy must include 1 AND 5
     }
@@ -115,7 +115,7 @@ int main() {
         auto db=database();
         int fetched=0;
         auto result=doujin::archive_dispatch::run(db.get(),jobs(),nullptr,1,100,
-            [&](const Task&,std::stop_token)->Json{++fetched;return {{"archive",nullptr},
+            [&](const Task&,const std::stop_token&)->Json{++fetched;return {{"archive",nullptr},
                 {"error","HTTP 429"},{"rate_limited",true}};},[](const Json&){});
         assert(fetched==1 && result.at("rate_limited")==true && result.at("attempted")==1);
     }

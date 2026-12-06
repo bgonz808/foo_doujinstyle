@@ -40,8 +40,8 @@ int main() {
     const auto totals = doujin::chart_frontend::run(
         opt, "month", submit, emit,
         [&](std::int64_t) -> Json { return row; },
-        [&](std::int64_t, std::string){},
-        [&](std::int64_t, std::string){});
+        [&](std::int64_t, const std::string&){},
+        [&](std::int64_t, const std::string&){});
     assert(totals.listings == 1 && publishing == 2);
     bool saw_ids=false,saw_rank=false,saw_caption=false;
     for (const auto& line:messages){
@@ -53,7 +53,7 @@ int main() {
     bool rejected=false;
     try { (void)doujin::chart_frontend::run(opt,"not_a_chart",submit,emit,
                 [&](std::int64_t)->Json{return row;},
-                [&](std::int64_t,std::string){},[&](std::int64_t,std::string){}); }
+                [&](std::int64_t,const std::string&){},[&](std::int64_t,const std::string&){}); }
     catch (const std::runtime_error&){ rejected=true; }
     assert(rejected);
 }

@@ -27,7 +27,7 @@ static void must_reject(const std::function<void()>& action) {
     try { action(); } catch (const std::exception&) { rejected = true; }
     assert(rejected);
 }
-static Json offer_reply(std::string error = "") {
+static Json offer_reply(const std::string& error = "") {
     const Json item{{"id",52},{"offers",error.empty() ? Json::array({Json{{"host","mediafire.com"}}}) : Json::array()},
                     {"error",error.empty() ? Json() : Json(error)}, {"statuses",Json::array()}};
     return {{"results",Json::array({item})},{"cancelled",false},{"rate_limited",false}};
@@ -35,7 +35,7 @@ static Json offer_reply(std::string error = "") {
 static Json copy(std::int64_t id=71, std::string url="https://www.mediafire.com/file/abc123/pack.zip/file") {
     return {{"id",id},{"url",std::move(url)},{"host","mediafire.com"},{"filename","pack.zip"}};
 }
-static Json archive_event(std::int64_t copy_id, bool ok = true, std::string error = "") {
+static Json archive_event(std::int64_t copy_id, bool ok = true, const std::string& error = "") {
     return {{"id",copy_id},{"ids",Json::array({52})},
             {"ok",ok},{"error",ok ? Json() : Json(error)},
             {"format",ok ? Json("zip"):Json()},
@@ -43,7 +43,7 @@ static Json archive_event(std::int64_t copy_id, bool ok = true, std::string erro
             {"archive_http",ok ? Json{{"body_bytes",4096}}:Json()},
             {"cover_payload",Json()}};
 }
-static Json archive_terminal(Json event) {
+static Json archive_terminal(const Json& event) {
     auto compact=event;compact.erase("cover_payload");
     return {{"events",Json::array({compact})},{"attempted",1},{"selected",1},
             {"cancelled",false},{"rate_limited",false}};
@@ -99,7 +99,7 @@ int main() {
         assert(offers==1 && downloads==1 && messages.empty());
     }
     {
-        auto bad=[](Json,const Callback&) -> Json {
+        auto bad=[](const Json&,const Callback&) -> Json {
             return {{"status","saved"},{"archive",{{"path","/tmp/x"},{"size",1},
                        {"authenticated",true},{"integrity","transport_and_length_only"}}}};
         };
@@ -248,7 +248,7 @@ int main() {
     // No published output on malformed integrity; don't claim a MAC on HTTPS.
     {
         messages.clear();
-        auto submit=[&](Json,const Callback&)->Json {
+        auto submit=[&](const Json&,const Callback&)->Json {
             return {{"status","saved"},{"archive",{{"path","/tmp/claimed.zip"},
                 {"size",10},{"authenticated",false},{"integrity","verified_mac"}}}};
         };
