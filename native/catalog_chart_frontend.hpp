@@ -11,7 +11,6 @@
 #include <string>
 
 namespace doujin::chart_frontend {
-using Json = search_frontend::Json;
 
 template<class Submit, class Emit, class ReadListing, class Artwork, class WriteArtwork>
 search_frontend::Totals run(const search_frontend::Options& options,
@@ -22,13 +21,13 @@ search_frontend::Totals run(const search_frontend::Options& options,
     if (options.db.empty() || options.output.empty() || options.workers < 1 || options.workers > 3)
         throw std::runtime_error("Invalid native chart frontend paths");
     const bool prefetch = period == "prefetch";
-    Json stages = Json::array();
-    std::map<std::int64_t, Json> found;
+    nlohmann::ordered_json stages = nlohmann::ordered_json::array();
+    std::map<std::int64_t, nlohmann::ordered_json> found;
     std::set<std::int64_t> scheduled_artwork;
     const auto reply = submit({{"operation", "catalog_chart_job"}, {"db", options.db},
                                 {"period", period}, {"refresh", options.refresh},
                                 {"stream_events", true}},
-        std::function<void(const Json&)>([&](const Json& stage) {
+        std::function<void(const nlohmann::ordered_json&)>([&](const nlohmann::ordered_json& stage) {
             if (!stage.is_object() || stage.value("kind", "") != "chart_stage" ||
                 stage.value("period", "") != period ||
                 !stage.contains("source") || !stage.at("source").is_string() ||
@@ -38,7 +37,7 @@ search_frontend::Totals run(const search_frontend::Options& options,
                 throw std::runtime_error("Malformed committed native chart stage");
             if (!prefetch && stage.at("ranks").size() != stage.at("releases").size())
                 throw std::runtime_error("Incomplete native chart ranking stage");
-            std::map<std::int64_t, Json> fresh;
+            std::map<std::int64_t, nlohmann::ordered_json> fresh;
             std::string rank_ids;
             for (const auto& rank : stage.at("ranks")) {
                 if (!rank.is_object() || !rank.contains("id") ||

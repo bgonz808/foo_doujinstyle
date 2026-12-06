@@ -3,7 +3,6 @@
 #include <string>
 #include <vector>
 
-using Json = doujin::chart_frontend::Json;
 
 int main() {
     doujin::search_frontend::Options opt;
@@ -12,34 +11,34 @@ int main() {
     opt.result_rows = true;
     std::vector<std::string> messages;
     int publishing = 0;
-    const Json row{{"id", 52}, {"album", "Fixture Chart Album"},
+    const nlohmann::ordered_json row{{"id", 52}, {"album", "Fixture Chart Album"},
                    {"_native_ui_date", "2026/11/23"},
                    {"chart_rank", 1}, {"chart_downloads", 125000}};
-    Json chart{{"kind", "chart_stage"}, {"period", "month"},
-               {"source", "cached"}, {"releases", Json::array({row})},
-               {"ranks", Json::array({Json{{"id",52}, {"chart_rank",1}, {"chart_downloads",125000}}})},
+    nlohmann::ordered_json chart{{"kind", "chart_stage"}, {"period", "month"},
+               {"source", "cached"}, {"releases", nlohmann::ordered_json::array({row})},
+               {"ranks", nlohmann::ordered_json::array({nlohmann::ordered_json{{"id",52}, {"chart_rank",1}, {"chart_downloads",125000}}})},
                {"site_icon", nullptr}};
-    auto submit = [&](Json request, const std::function<void(const Json&)>& on_event) -> Json {
+    auto submit = [&](nlohmann::ordered_json request, const std::function<void(const nlohmann::ordered_json&)>& on_event) -> nlohmann::ordered_json {
         const auto operation = request.at("operation").get<std::string>();
         if (operation == "catalog_chart_job") {
             assert(on_event);
             on_event(chart);
-            return {{"stages", Json::array({chart})}, {"warnings", Json::array()}};
+            return {{"stages", nlohmann::ordered_json::array({chart})}, {"warnings", nlohmann::ordered_json::array()}};
         }
         if (operation == "publish_many") {
             ++publishing;
-            return {{"references", 0}, {"written", 0}, {"notifications", Json::array()}};
+            return {{"references", 0}, {"written", 0}, {"notifications", nlohmann::ordered_json::array()}};
         }
         if (operation == "catalog_index_dispatch")
-            return {{"events", Json::array()}, {"offers_count", 0},
-                    {"initial_archives_count", 0}, {"archives", Json::array()},
+            return {{"events", nlohmann::ordered_json::array()}, {"offers_count", 0},
+                    {"initial_archives_count", 0}, {"archives", nlohmann::ordered_json::array()},
                     {"cancelled", false}, {"rate_limited", false}};
         throw std::runtime_error("Unexpected chart operation");
     };
     auto emit=[&](std::string line){ messages.push_back(std::move(line)); };
     const auto totals = doujin::chart_frontend::run(
         opt, "month", submit, emit,
-        [&](std::int64_t) -> Json { return row; },
+        [&](std::int64_t) -> nlohmann::ordered_json { return row; },
         [&](std::int64_t, const std::string&){},
         [&](std::int64_t, const std::string&){});
     assert(totals.listings == 1 && publishing == 2);
@@ -52,7 +51,7 @@ int main() {
     assert(saw_ids && saw_rank && saw_caption);
     bool rejected=false;
     try { (void)doujin::chart_frontend::run(opt,"not_a_chart",submit,emit,
-                [&](std::int64_t)->Json{return row;},
+                [&](std::int64_t)->nlohmann::ordered_json{return row;},
                 [&](std::int64_t,const std::string&){},[&](std::int64_t,const std::string&){}); }
     catch (const std::runtime_error&){ rejected=true; }
     assert(rejected);

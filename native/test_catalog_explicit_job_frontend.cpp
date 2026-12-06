@@ -7,7 +7,7 @@
 #include <vector>
 
 using namespace doujin::explicit_job;
-using Callback = std::function<void(const Json&)>;
+using Callback = std::function<void(const nlohmann::ordered_json&)>;
 
 static Options opts(Action action) {
     Options o;
@@ -18,7 +18,7 @@ static Options opts(Action action) {
     o.action = action;
     return o;
 }
-static Json listing(std::int64_t id) {
+static nlohmann::ordered_json listing(std::int64_t id) {
     assert(id == 52);
     return {{"id", id}, {"url", "https://doujinstyle.com/?p=page&type=1&id=52"}};
 }
@@ -27,38 +27,38 @@ static void must_reject(const std::function<void()>& action) {
     try { action(); } catch (const std::exception&) { rejected = true; }
     assert(rejected);
 }
-static Json offer_reply(const std::string& error = "") {
-    const Json item{{"id",52},{"offers",error.empty() ? Json::array({Json{{"host","mediafire.com"}}}) : Json::array()},
-                    {"error",error.empty() ? Json() : Json(error)}, {"statuses",Json::array()}};
-    return {{"results",Json::array({item})},{"cancelled",false},{"rate_limited",false}};
+static nlohmann::ordered_json offer_reply(const std::string& error = "") {
+    const nlohmann::ordered_json item{{"id",52},{"offers",error.empty() ? nlohmann::ordered_json::array({nlohmann::ordered_json{{"host","mediafire.com"}}}) : nlohmann::ordered_json::array()},
+                    {"error",error.empty() ? nlohmann::ordered_json() : nlohmann::ordered_json(error)}, {"statuses",nlohmann::ordered_json::array()}};
+    return {{"results",nlohmann::ordered_json::array({item})},{"cancelled",false},{"rate_limited",false}};
 }
-static Json copy(std::int64_t id=71, std::string url="https://www.mediafire.com/file/abc123/pack.zip/file") {
+static nlohmann::ordered_json copy(std::int64_t id=71, std::string url="https://www.mediafire.com/file/abc123/pack.zip/file") {
     return {{"id",id},{"url",std::move(url)},{"host","mediafire.com"},{"filename","pack.zip"}};
 }
-static Json archive_event(std::int64_t copy_id, bool ok = true, const std::string& error = "") {
-    return {{"id",copy_id},{"ids",Json::array({52})},
-            {"ok",ok},{"error",ok ? Json() : Json(error)},
-            {"format",ok ? Json("zip"):Json()},
-            {"audio_members",ok ? Json(2):Json()},
-            {"archive_http",ok ? Json{{"body_bytes",4096}}:Json()},
-            {"cover_payload",Json()}};
+static nlohmann::ordered_json archive_event(std::int64_t copy_id, bool ok = true, const std::string& error = "") {
+    return {{"id",copy_id},{"ids",nlohmann::ordered_json::array({52})},
+            {"ok",ok},{"error",ok ? nlohmann::ordered_json() : nlohmann::ordered_json(error)},
+            {"format",ok ? nlohmann::ordered_json("zip"):nlohmann::ordered_json()},
+            {"audio_members",ok ? nlohmann::ordered_json(2):nlohmann::ordered_json()},
+            {"archive_http",ok ? nlohmann::ordered_json{{"body_bytes",4096}}:nlohmann::ordered_json()},
+            {"cover_payload",nlohmann::ordered_json()}};
 }
-static Json archive_terminal(const Json& event) {
+static nlohmann::ordered_json archive_terminal(const nlohmann::ordered_json& event) {
     auto compact=event;compact.erase("cover_payload");
-    return {{"events",Json::array({compact})},{"attempted",1},{"selected",1},
+    return {{"events",nlohmann::ordered_json::array({compact})},{"attempted",1},{"selected",1},
             {"cancelled",false},{"rate_limited",false}};
 }
-static Json publication() {
+static nlohmann::ordered_json publication() {
     return {{"references",2},{"written",1},
-            {"notifications",Json::array({Json::array({52,"52-first.djt",true}),
-                                           Json::array({52,"52-second.djt",false})})}};
+            {"notifications",nlohmann::ordered_json::array({nlohmann::ordered_json::array({52,"52-first.djt",true}),
+                                           nlohmann::ordered_json::array({52,"52-second.djt",false})})}};
 }
 int main() {
     std::vector<std::string> messages;
     auto emit=[&](std::string line){messages.push_back(std::move(line));};
     {
         int requests=0;
-        auto submit=[&](Json cmd,const Callback&) -> Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback&) -> nlohmann::ordered_json {
             ++requests;
             assert(cmd.at("db")=="catalog.db");
             assert(cmd.at("operation")=="archive_download_job");
@@ -72,7 +72,7 @@ int main() {
     messages.clear();
     {
         int offers=0,downloads=0;
-        auto submit=[&](Json cmd,const Callback&) -> Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback&) -> nlohmann::ordered_json {
             const auto op=cmd.at("operation").get<std::string>();
             if(op=="catalog_offer_batch"){
                 ++offers;assert(cmd.at("all_forms")==true);
@@ -91,7 +91,7 @@ int main() {
     messages.clear();
     {
         int offers=0,downloads=0;
-        auto submit=[&](Json cmd,const Callback&) -> Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback&) -> nlohmann::ordered_json {
             if(cmd.at("operation")=="archive_download_job"){++downloads;return {{"status","no_offer"}};}
             ++offers;return offer_reply("Previous POST outcome unresolved; manual review required");
         };
@@ -99,7 +99,7 @@ int main() {
         assert(offers==1 && downloads==1 && messages.empty());
     }
     {
-        auto bad=[](const Json&,const Callback&) -> Json {
+        auto bad=[](const nlohmann::ordered_json&,const Callback&) -> nlohmann::ordered_json {
             return {{"status","saved"},{"archive",{{"path","/tmp/x"},{"size",1},
                        {"authenticated",true},{"integrity","transport_and_length_only"}}}};
         };
@@ -108,13 +108,13 @@ int main() {
     {
         messages.clear();
         std::vector<std::string> calls;
-        auto submit=[&](Json cmd,const Callback& cb)->Json{
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json{
             const auto op=cmd.at("operation").get<std::string>();
             calls.push_back(op);
             if(op=="archive_download_plan")return {{"status","ready"},{"copy",copy()}};
             if(op=="catalog_archive_dispatch"){
                 assert(cmd.at("workers")==1 && cmd.at("cover")==false);
-                assert(cmd.at("ids")==Json::array({52}));
+                assert(cmd.at("ids")==nlohmann::ordered_json::array({52}));
                 auto e=archive_event(71);cb(e);return archive_terminal(e);
             }
             assert(op=="publish_many");
@@ -130,7 +130,7 @@ int main() {
     {
         messages.clear();
         int plans=0,offers=0,probes=0,publishes=0;
-        auto submit=[&](Json cmd,const Callback& cb)->Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json {
             const auto op=cmd.at("operation").get<std::string>();
             if(op=="archive_download_plan"){
                 ++plans;
@@ -153,7 +153,7 @@ int main() {
         messages.clear();
         auto o=opts(Action::repair);o.artwork="/tmp/art";
         std::vector<std::pair<std::int64_t,std::string>> saved;
-        auto submit=[&](Json cmd,const Callback& cb)->Json{
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json{
             const auto op=cmd.at("operation").get<std::string>();
             if(op=="archive_download_plan")return {{"status","ready"},{"copy",copy()}};
             if(op=="catalog_archive_dispatch"){
@@ -168,7 +168,7 @@ int main() {
     {
         messages.clear();
         int submits=0;
-        auto submit=[&](Json cmd,const Callback& cb)->Json{
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json{
             ++submits; const auto op=cmd.at("operation").get<std::string>();
             if(op=="archive_download_plan")return {{"status","ready"},{"copy",copy()}};
             if(op=="catalog_archive_dispatch") {
@@ -186,12 +186,12 @@ int main() {
     {
         messages.clear();
         int submits=0;
-        auto submit=[&](Json cmd,const Callback& cb)->Json{
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json{
             ++submits; const auto op=cmd.at("operation").get<std::string>();
             if(op=="archive_download_plan")return {{"status","ready"},{"copy",copy()}};
             if(op=="catalog_archive_dispatch"){auto e=archive_event(71);cb(e);return archive_terminal(e);}
             return {{"references",2},{"written",1},
-                    {"notifications",Json::array({Json::array({99,"wrong.djt",true})})}};
+                    {"notifications",nlohmann::ordered_json::array({nlohmann::ordered_json::array({99,"wrong.djt",true})})}};
         };
         must_reject([&]{repair(opts(Action::repair),submit,listing,emit);});
         assert(submits==3);
@@ -203,13 +203,13 @@ int main() {
         must_reject([&]{ check_options(invalid); });
         invalid = opts(Action::download); invalid.db.clear();
         must_reject([&]{ check_options(invalid); });
-        must_reject([&]{ (void)checked_path(Json(7)); });
-        must_reject([&]{ (void)checked_path(Json("/tmp/bad\npath")); });
-        must_reject([&]{ (void)checked_path(Json("")); });
-        must_reject([&]{ (void)checked_copy(Json{{"status","missing_release"}},52); });
-        must_reject([&]{ (void)checked_copy(Json{{"status","ready"},{"copy",{{"id",17},
+        must_reject([&]{ (void)checked_path(nlohmann::ordered_json(7)); });
+        must_reject([&]{ (void)checked_path(nlohmann::ordered_json("/tmp/bad\npath")); });
+        must_reject([&]{ (void)checked_path(nlohmann::ordered_json("")); });
+        must_reject([&]{ (void)checked_copy(nlohmann::ordered_json{{"status","missing_release"}},52); });
+        must_reject([&]{ (void)checked_copy(nlohmann::ordered_json{{"status","ready"},{"copy",{{"id",17},
             {"url","https://www.mediafire.com/file/abc"},{"host","fake.example"}}}},52); });
-        assert(checked_copy(Json{{"status","no_offer"}},52).is_null());
+        assert(checked_copy(nlohmann::ordered_json{{"status","no_offer"}},52).is_null());
     }
     // Ambiguous native POST state must fail and never trigger another request.
     {
@@ -218,13 +218,13 @@ int main() {
         must_reject([&]{ (void)checked_offer(bad,52); });
         bad=good; bad["rate_limited"]=true;
         must_reject([&]{ (void)checked_offer(bad,52); });
-        bad=good; bad["results"]=Json::array();
+        bad=good; bad["results"]=nlohmann::ordered_json::array();
         must_reject([&]{ (void)checked_offer(bad,52); });
         bad=good; bad["results"][0]["id"]=53;
         must_reject([&]{ (void)checked_offer(bad,52); });
         int requests=0;
         bool previously_refreshed=false;
-        auto submit=[&](Json req,const Callback&)->Json {
+        auto submit=[&](nlohmann::ordered_json req,const Callback&)->nlohmann::ordered_json {
             ++requests; assert(req.at("all_forms")==false); return offer_reply();
         };
         auto o=opts(Action::repair);
@@ -236,7 +236,7 @@ int main() {
     {
         messages.clear();
         int offers=0,downloads=0;
-        auto submit=[&](Json cmd,const Callback&)->Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback&)->nlohmann::ordered_json {
             if(cmd.at("operation")=="archive_download_job"){
                 ++downloads; return {{"status","no_offer"}};
             }
@@ -248,7 +248,7 @@ int main() {
     // No published output on malformed integrity; don't claim a MAC on HTTPS.
     {
         messages.clear();
-        auto submit=[&](const Json&,const Callback&)->Json {
+        auto submit=[&](const nlohmann::ordered_json&,const Callback&)->nlohmann::ordered_json {
             return {{"status","saved"},{"archive",{{"path","/tmp/claimed.zip"},
                 {"size",10},{"authenticated",false},{"integrity","verified_mac"}}}};
         };
@@ -258,7 +258,7 @@ int main() {
     {
         messages.clear();
         int refreshes=0,plans=0;
-        auto submit=[&](Json cmd,const Callback&)->Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback&)->nlohmann::ordered_json {
             if(cmd.at("operation")=="archive_download_plan"){
                 ++plans; return {{"status","no_offer"}};
             }
@@ -272,7 +272,7 @@ int main() {
     {
         messages.clear();
         int requested=0;
-        auto submit=[&](Json cmd,const Callback& cb)->Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json {
             ++requested;
             if(cmd.at("operation")=="archive_download_plan")
                 return {{"status","ready"},{"copy",copy()}};
@@ -288,7 +288,7 @@ int main() {
     {
         messages.clear();
         int requested=0;
-        auto submit=[&](Json cmd,const Callback& cb)->Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json {
             ++requested;
             if(cmd.at("operation")=="archive_download_plan")
                 return {{"status","ready"},{"copy",copy()}};
@@ -308,7 +308,7 @@ int main() {
     {
         messages.clear();
         int plans=0, refreshes=0, archives=0;
-        auto submit=[&](Json cmd,const Callback& cb)->Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json {
             const auto op=cmd.at("operation").get<std::string>();
             if(op=="archive_download_plan"){++plans;return {{"status","ready"},{"copy",copy()}};}
             if(op=="catalog_offer_batch"){++refreshes;return offer_reply();}
@@ -325,7 +325,7 @@ int main() {
     {
         messages.clear();
         int calls=0;
-        auto submit=[&](Json cmd,const Callback& cb)->Json {
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json {
             ++calls;
             const auto op=cmd.at("operation").get<std::string>();
             if(op=="archive_download_plan")return {{"status","ready"},{"copy",copy()}};

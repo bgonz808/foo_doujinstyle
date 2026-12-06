@@ -11,13 +11,13 @@
 
 namespace doujin::projection {
 
-inline const Json& get(const Json& object, const char* key) {
-    static const Json missing;
+inline const nlohmann::ordered_json& get(const nlohmann::ordered_json& object, const char* key) {
+    static const nlohmann::ordered_json missing;
     const auto i = object.is_object() ? object.find(key) : object.end();
     return i == object.end() ? missing : *i;
 }
 
-inline std::string_view text(const Json& value) {
+inline std::string_view text(const nlohmann::ordered_json& value) {
     return value.is_string() ? value.get_ref<const std::string&>() : std::string_view{};
 }
 
@@ -100,7 +100,7 @@ inline Texts unique_values(const Texts& values) {
     return result;
 }
 
-inline Texts strings(const Json& array) {
+inline Texts strings(const nlohmann::ordered_json& array) {
     Texts results;
     if (array.is_array()) {
         for (const auto& item : array) {
@@ -149,7 +149,7 @@ inline std::string folder(std::string_view path) {
     return result;
 }
 
-inline std::string legacy_name(std::string_view member, const Json& zip_name) {
+inline std::string legacy_name(std::string_view member, const nlohmann::ordered_json& zip_name) {
     const auto hex = text(get(zip_name, "raw"));
     if (hex.empty()) return std::string(member);
     auto raw = decode_hex(hex);
@@ -177,7 +177,7 @@ inline bool is_track_digit(utf8proc_int32_t ch) {
     return std::ranges::any_of(ranges, [ch](const auto& range) { return ch >= range[0] && ch <= range[1]; });
 }
 
-inline Json preferred_track(std::string_view stem, const Json& tracks) {
+inline nlohmann::ordered_json preferred_track(std::string_view stem, const nlohmann::ordered_json& tracks) {
     const auto first = stem.find(" - ");
     auto second_name = std::string{};
     if (first != stem.npos) {
@@ -190,7 +190,7 @@ inline Json preferred_track(std::string_view stem, const Json& tracks) {
         }
     }
     const auto main_name = normalized(stem);
-    const Json* match = nullptr;
+    const nlohmann::ordered_json* match = nullptr;
     for (const auto& track : tracks) {
         const auto title = normalized(text(get(track, "title")));
         if (title == main_name || (!second_name.empty() && title == second_name)) {
@@ -198,10 +198,10 @@ inline Json preferred_track(std::string_view stem, const Json& tracks) {
             match = &track;
         }
     }
-    return match ? *match : Json{};
+    return match ? *match : nlohmann::ordered_json{};
 }
 
-inline std::pair<std::string, std::string> release_date(const Json& release, const Json& external,
+inline std::pair<std::string, std::string> release_date(const nlohmann::ordered_json& release, const nlohmann::ordered_json& external,
                                                         std::string_view embedded, const Texts& events) {
     const std::array raw{embedded, text(get(release, "release_date")), text(get(external, "release_date"))};
     constexpr std::array names{"Embedded", "DoujinStyle release date", "Bangumi"};
@@ -215,7 +215,7 @@ inline std::pair<std::string, std::string> release_date(const Json& release, con
     };
     if (events.size() == 1) {
         const auto standard = event_id(events.front());
-        const auto entries = discovery::events_for(Json::array({standard}));
+        const auto entries = discovery::events_for(nlohmann::ordered_json::array({standard}));
         if (!entries.empty()) {
             const auto start = text(get(entries.front(), "start"));
             if (start == text(get(entries.front(), "end")) && matches(start))
@@ -238,7 +238,7 @@ struct CueTrack {
 
 class ReleaseProjection {
 public:
-    ReleaseProjection(const Json& release, const Json& archive, const Json& tracks)
+    ReleaseProjection(const nlohmann::ordered_json& release, const nlohmann::ordered_json& archive, const nlohmann::ordered_json& tracks)
         : release_(release), archive_(archive), tracks_(tracks),
           lookup_(get(get(release, "external_lookup"), "bangumi")), external_(get(lookup_, "fields")),
           release_tags_(unique_values(strings(get(release, "tags")))) {
@@ -265,7 +265,7 @@ public:
             }
         }
         std::map<std::string, std::string> artists;
-        const auto collect_artist = [&](const Json& probe) {
+        const auto collect_artist = [&](const nlohmann::ordered_json& probe) {
             const auto& tags = get(probe, "tags");
             auto names = strings(get(tags, "ALBUMARTIST"));
             if (names.empty()) names = strings(get(tags, "ALBUM ARTIST"));
@@ -340,7 +340,7 @@ public:
         return found == cue_tracks_.end() ? none : found->second;
     }
 
-    std::string descriptor(const Json& item, std::string_view url, const CueTrack* cue = nullptr) const {
+    std::string descriptor(const nlohmann::ordered_json& item, std::string_view url, const CueTrack* cue = nullptr) const {
         const auto member = text(get(item, "path"));
         const auto parts = path_parts(portable_slashes(std::string(member)));
         if (parts.empty() || std::any_of(member.begin(), member.end(), [](unsigned char ch) { return ch < 32; }))
@@ -355,11 +355,11 @@ public:
         const auto track = preferred_track(stem, tracks_);
         const auto& sample = get(archive_, "audio_sample");
         const auto& probes = get(archive_, "audio_probes");
-        const Json no_sample;
+        const nlohmann::ordered_json no_sample;
         const auto& existing = text(get(sample, "path")) == member ? sample : no_sample;
         const auto& observed = get(probes, std::string(member).c_str());
         const auto merge = [&](const char* key) {
-            auto result = Json::object();
+            auto result = nlohmann::ordered_json::object();
             for (const auto* source : {&existing, &observed}) {
                 const auto& fields = get(*source, key);
                 if (fields.is_object()) result.update(fields);
@@ -371,8 +371,8 @@ public:
         for (const auto& [label, values] : source_tags.items())
             tags[upper_ascii(label)] = unique_values(strings(values));
         const auto stream = merge("metadata");
-        const auto preferred = [&](std::initializer_list<const char*> names, Json fallback = nullptr) {
-            for (const auto tag : names) if (!tags[tag].empty()) return Json(tags[tag].front());
+        const auto preferred = [&](std::initializer_list<const char*> names, nlohmann::ordered_json fallback = nullptr) {
+            for (const auto tag : names) if (!tags[tag].empty()) return nlohmann::ordered_json(tags[tag].front());
             return fallback;
         };
         auto events = events_;
@@ -414,7 +414,7 @@ public:
             for (unsigned char ch : value) if (ch >= 32) result += static_cast<char>(ch);
             result += '\n';
         };
-        const auto add = [&](std::string_view key, const Json& value) {
+        const auto add = [&](std::string_view key, const nlohmann::ordered_json& value) {
             if (value.is_string()) add_text(key, text(value));
             else if (value.is_number()) add_text(key, value.dump());
             else if (value.is_boolean()) add_text(key, value.get<bool>() ? "True" : "False");
@@ -422,7 +422,7 @@ public:
         const auto optional = [&](std::string_view key, std::string_view value) {
             if (!value.empty()) add_text(key, value);
         };
-        const auto either = [](const Json& left, const Json& right) -> const Json& { return truthy(left) ? left : right; };
+        const auto either = [](const nlohmann::ordered_json& left, const nlohmann::ordered_json& right) -> const nlohmann::ordered_json& { return truthy(left) ? left : right; };
         add_text("URL", reference_url(url));
         add("REFERRER", get(release_, "url"));
         add_text("MEMBER", member);
@@ -468,11 +468,11 @@ public:
             optional("COMPOSER", cue->songwriter);
             optional("ISRC", cue->isrc);
         } else {
-            add("TITLE", preferred({"TITLE"}, either(get(track, "title"), Json(nfc(stem)))));
+            add("TITLE", preferred({"TITLE"}, either(get(track, "title"), nlohmann::ordered_json(nfc(stem)))));
             add("ARTIST", preferred({"ARTIST"}, get(track, "artist")));
         }
         add("ALBUM", preferred({"ALBUM"}, release_.at("album")));
-        add("ALBUM ARTIST", preferred({"ALBUMARTIST", "ALBUM ARTIST"}, either(Json(album_artist_),
+        add("ALBUM ARTIST", preferred({"ALBUMARTIST", "ALBUM ARTIST"}, either(nlohmann::ordered_json(album_artist_),
             either(get(release_, "album_artist"), get(release_, "artist")))));
         optional("DATE", date);
         optional("DATE SOURCE", date_source);
@@ -550,9 +550,9 @@ private:
     // and pictures, or less MP3's ID3v2 tag (cover art included), over its length. Without that
     // knowledge, the probe's whole-member average (tags and art included), else size over length.
     // (FLAC's comments and padding, typically a few KiB, stay counted: well under 1 kbps.)
-    static std::optional<double> audio_average_bps(const Json& existing, const Json& observed, const Json& stream,
-                                                   const Json& bytes, double duration) {
-        const auto probe = [&](const char* key) -> const Json& {
+    static std::optional<double> audio_average_bps(const nlohmann::ordered_json& existing, const nlohmann::ordered_json& observed, const nlohmann::ordered_json& stream,
+                                                   const nlohmann::ordered_json& bytes, double duration) {
+        const auto probe = [&](const char* key) -> const nlohmann::ordered_json& {
             const auto& value = get(observed, key);
             return value.is_null() ? get(existing, key) : value;
         };
@@ -584,7 +584,7 @@ private:
     // A CUE track's own bitrate from its member's measured map: only while the member is the one
     // measured (CRC and size as the catalog lists it) and the stream agrees; nullopt while either
     // end of the track is unmeasured.
-    std::optional<std::uint32_t> measured_kbps(const Json& item, const Json& stream, const CueTrack& cue) const {
+    std::optional<std::uint32_t> measured_kbps(const nlohmann::ordered_json& item, const nlohmann::ordered_json& stream, const CueTrack& cue) const {
         const auto found = measured_.find(std::string(text(get(item, "path"))));
         if (found == measured_.end()) return std::nullopt;
         const auto& member = found->second;
@@ -603,7 +603,7 @@ private:
         return flac::track_bitrate_kbps(member.map.points, meta, member.size, cue.start * meta.sample_rate / 75, end);
     }
 
-    const Json &release_, &archive_, &tracks_, &lookup_, &external_;
+    const nlohmann::ordered_json &release_, &archive_, &tracks_, &lookup_, &external_;
     doujin::measured::Members measured_;
     Texts release_tags_, genres_, events_;
     std::string album_artist_;

@@ -9,11 +9,10 @@
 #include <string_view>
 
 namespace doujin::archive_job {
-using Json = nlohmann::json;
 
 // Read-only job planning. This is shared by Download and Repair; no network
 // request or SQLite transaction is held while a worker downloads an archive.
-inline Json select(sqlite3* db, std::int64_t release_id, std::string_view excluded = {}) {
+inline nlohmann::json select(sqlite3* db, std::int64_t release_id, std::string_view excluded = {}) {
     if (release_id <= 0) throw std::runtime_error("Invalid archive job release ID");
     const auto present = doujin::prepare(db, "SELECT 1 FROM releases WHERE id=?1");
     doujin::check(db, sqlite3_bind_int64(present.get(), 1, release_id));
@@ -41,7 +40,7 @@ inline Json select(sqlite3* db, std::int64_t release_id, std::string_view exclud
         if (!supported) continue;
         const auto text = doujin::string_column(candidates.get(), 3);
         if (text.size() > 65536) continue;
-        const auto offer = Json::parse(text, nullptr, false);
+        const auto offer = nlohmann::json::parse(text, nullptr, false);
         if (!offer.is_object()) continue;
         std::string filename;
         if (const auto it = offer.find("filename"); it != offer.end() && it->is_string())

@@ -10,7 +10,6 @@
 #include <atomic>
 
 namespace fs = std::filesystem;
-using doujin::Json;
 int main() {
     const auto path=(fs::temp_directory_path()/ ("dj-post-ledger-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".db")).string();
@@ -51,7 +50,7 @@ int main() {
             assert(doujin::next(count.get()) && sqlite3_column_int(count.get(),0)==2);
             // A resolved offer and marker deletion are ONE SQLite transaction.
             auto out=doujin::ingest(db.get(),"offers",{{"id",1},{"now",103},
-                {"observation",nullptr},{"links",Json::array()},{"error",nullptr},
+                {"observation",nullptr},{"links",nlohmann::ordered_json::array()},{"error",nullptr},
                 {"observed_sources",nullptr}});
             assert(out.is_array());
             assert(!doujin::post_attempt::pending(db.get(),1));
@@ -63,7 +62,7 @@ int main() {
         {
             auto db=doujin::connect(path,SQLITE_OPEN_READWRITE);
             (void)doujin::ingest(db.get(),"offers",{{"id",1},{"now",105},
-                {"observation",nullptr},{"links",Json::array()},{"error","timeout"},
+                {"observation",nullptr},{"links",nlohmann::ordered_json::array()},{"error","timeout"},
                 {"observed_sources",nullptr}});
             assert(doujin::post_attempt::pending(db.get(),1));
         }

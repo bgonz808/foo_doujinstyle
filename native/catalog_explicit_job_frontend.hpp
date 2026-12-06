@@ -14,7 +14,6 @@
 #include <vector>
 
 namespace doujin::explicit_job {
-using Json = nlohmann::ordered_json;
 
 enum class Action { download, repair };
 struct Options {
@@ -32,7 +31,7 @@ inline void check_options(const Options& option) {
         throw std::runtime_error("Invalid native archive action configuration");
 }
 
-inline std::string checked_path(const Json& row) {
+inline std::string checked_path(const nlohmann::ordered_json& row) {
     if (!row.is_string()) throw std::runtime_error("Malformed native archive path");
     const auto path = row.get<std::string>();
     if (path.empty() || path.size() > 32768 ||
@@ -42,7 +41,7 @@ inline std::string checked_path(const Json& row) {
     return path;
 }
 
-inline Json checked_offer(const Json& reply, std::int64_t id) {
+inline nlohmann::ordered_json checked_offer(const nlohmann::ordered_json& reply, std::int64_t id) {
     if (!reply.is_object() || !reply.contains("results") ||
         !reply.at("results").is_array() || reply.at("results").size() != 1 ||
         !reply.contains("cancelled") || !reply.at("cancelled").is_boolean() ||
@@ -67,8 +66,8 @@ void refresh_offer_once(const Options& option, Submit submit, bool& refreshed, b
     // An ambiguous outcome propagates as failure. In particular do NOT
     // retry after transport/IPC failure or re-submit an uncertain POST.
     refreshed = true;
-    const Json request{{"operation", "catalog_offer_batch"}, {"db", option.db},
-                       {"ids", Json::array({option.release_id})},
+    const nlohmann::ordered_json request{{"operation", "catalog_offer_batch"}, {"db", option.db},
+                       {"ids", nlohmann::ordered_json::array({option.release_id})},
                        {"workers", 1}, {"all_forms", all_forms}};
     (void)checked_offer(submit(request, {}), option.release_id);
 }
@@ -82,7 +81,7 @@ void download(const Options& option, Submit submit, ReadListing read_listing, Em
     const auto referrer = search_frontend::text(listing, "url");
     bool refreshed = false;
     const auto attempt = [&] {
-        return submit(Json{{"operation", "archive_download_job"},
+        return submit(nlohmann::ordered_json{{"operation", "archive_download_job"},
             {"db", option.db}, {"id", option.release_id},
             {"output", option.output}, {"referrer", referrer}}, {});
     };
@@ -121,7 +120,7 @@ void download(const Options& option, Submit submit, ReadListing read_listing, Em
                           " HTTPS transfer; no whole-file MAC)"));
 }
 
-inline Json checked_copy(const Json& plan, std::int64_t id) {
+inline nlohmann::ordered_json checked_copy(const nlohmann::ordered_json& plan, std::int64_t id) {
     if (!plan.is_object() || !plan.contains("status") || !plan.at("status").is_string())
         throw std::runtime_error("Malformed native archive selection");
     if (plan.at("status") == "missing_release")
@@ -142,14 +141,14 @@ inline Json checked_copy(const Json& plan, std::int64_t id) {
 }
 
 template<class Submit, class Emit>
-Json probe(const Options& option, const Json& copy, Submit submit, Emit emit, Json* cover = nullptr) {
-    Json observed = Json::array();
-    Json ids = Json::array({option.release_id});
-    const Json request{{"operation", "catalog_archive_dispatch"}, {"db", option.db},
-        {"jobs", Json::array({Json{{"id", copy.at("id")}, {"share_url", copy.at("url")}}})},
+nlohmann::ordered_json probe(const Options& option, const nlohmann::ordered_json& copy, Submit submit, Emit emit, nlohmann::ordered_json* cover = nullptr) {
+    nlohmann::ordered_json observed = nlohmann::ordered_json::array();
+    nlohmann::ordered_json ids = nlohmann::ordered_json::array({option.release_id});
+    const nlohmann::ordered_json request{{"operation", "catalog_archive_dispatch"}, {"db", option.db},
+        {"jobs", nlohmann::ordered_json::array({nlohmann::ordered_json{{"id", copy.at("id")}, {"share_url", copy.at("url")}}})},
         {"ids", ids}, {"workers", 1}, {"headers", true}, {"cover", !option.artwork.empty()},
         {"host_zlib", option.host_zlib}, {"stream_events", true}};
-    const auto completed = submit(request, std::function<void(const Json&)>([&](const Json& event) {
+    const auto completed = submit(request, std::function<void(const nlohmann::ordered_json&)>([&](const nlohmann::ordered_json& event) {
         if (!event.is_object() || !event.contains("id") || event.at("id") != copy.at("id") ||
             !event.contains("ids") || !event.at("ids").is_array() ||
             event.at("ids").empty() || !event.contains("ok") ||
@@ -165,8 +164,8 @@ Json probe(const Options& option, const Json& copy, Submit submit, Emit emit, Js
         }
         if (!contains_release || !observed.empty())
             throw std::runtime_error("Unexpected native archive event identity/count");
-        if (cover && event.at("ok") == true && event.value("cover_payload", Json()).is_string())
-            *cover = Json{{"ids", event.at("ids")}, {"payload", event.at("cover_payload")}};
+        if (cover && event.at("ok") == true && event.value("cover_payload", nlohmann::ordered_json()).is_string())
+            *cover = nlohmann::ordered_json{{"ids", event.at("ids")}, {"payload", event.at("cover_payload")}};
         auto compact = event;
         compact.erase("cover_payload");
         observed.push_back(std::move(compact));
@@ -200,7 +199,7 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
         throw std::runtime_error("Release is missing from this catalog; search first");
     bool refreshed = false;
     const auto plan = [&](std::string excluded) {
-        return checked_copy(submit(Json{{"operation", "archive_download_plan"},
+        return checked_copy(submit(nlohmann::ordered_json{{"operation", "archive_download_plan"},
             {"db", option.db}, {"id", option.release_id}, {"exclude", std::move(excluded)}}, {}),
             option.release_id);
     };
@@ -211,7 +210,7 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
     }
     if (copy.is_null())
         throw std::runtime_error("No supported current archive offer for repair");
-    Json cover;
+    nlohmann::ordered_json cover;
     auto event = probe(option, copy, submit, emit, &cover);
     const auto error = event.at("error").is_string()
         ? event.at("error").template get<std::string>() : std::string{};
@@ -232,8 +231,8 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
         for (const auto& id : cover.at("ids"))
             write_archive_art(id.template get<std::int64_t>(), cover.at("payload").template get<std::string>());
 
-    const auto published = submit(Json{{"operation", "publish_many"}, {"db", option.db},
-        {"ids", Json::array({option.release_id})}, {"output", option.output},
+    const auto published = submit(nlohmann::ordered_json{{"operation", "publish_many"}, {"db", option.db},
+        {"ids", nlohmann::ordered_json::array({option.release_id})}, {"output", option.output},
         {"root", option.root}, {"copy_id", copy.at("id")}}, {});
     if (!published.is_object() || !published.contains("notifications") ||
         !published.at("notifications").is_array() || published.at("notifications").empty() ||

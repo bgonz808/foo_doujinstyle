@@ -7,9 +7,8 @@
 #include <vector>
 #include <set>
 
-using Json = nlohmann::json;
 using doujin::idle_frontend::Options;
-using Callback = std::function<void(const Json&)>;
+using Callback = std::function<void(const nlohmann::json&)>;
 
 struct Fixture {
     std::vector<std::string> calls, output;
@@ -18,7 +17,7 @@ struct Fixture {
     bool interrupted = false;
     bool tamper_details = false, tamper_archive = false;
     int art_count = 0;
-    Json submit(const Json& request, const Callback& notify) {
+    nlohmann::json submit(const nlohmann::json& request, const Callback& notify) {
         const auto op = request.at("operation").get<std::string>();
         calls.push_back(op);
         if (op == "idle_wait") return {{"ready", true}};
@@ -36,15 +35,15 @@ struct Fixture {
         if (op == "catalog_idle_detail_job") {
             committed.insert(11); // model the SQLite commit that must precede the event
             if (notify) notify({{"kind", "idle_detail"}, {"id", 11}});
-            return {{"events", tamper_details ? Json::array({{{"kind", "idle_detail"}, {"id", 999}}}) : Json::array({{{"kind", "idle_detail"}, {"id", 11}}})}};
+            return {{"events", tamper_details ? nlohmann::json::array({{{"kind", "idle_detail"}, {"id", 999}}}) : nlohmann::json::array({{{"kind", "idle_detail"}, {"id", 11}}})}};
         }
         if (op == "catalog_offer_batch") {
-            assert(request.at("ids") == Json::array({12}));
+            assert(request.at("ids") == nlohmann::json::array({12}));
             return {{"cancelled", false}, {"rate_limited", false},
-                    {"results", {{{"id", 12}, {"offers", Json::array({"offer"})}}}}};
+                    {"results", {{{"id", 12}, {"offers", nlohmann::json::array({"offer"})}}}}};
         }
         if (op == "catalog_archive_dispatch") {
-            const Json event{{"id",13}, {"ids",{11}}, {"ok",true}, {"error",nullptr},
+            const nlohmann::json event{{"id",13}, {"ids",{11}}, {"ok",true}, {"error",nullptr},
                              {"cover_payload","ffd8ff"}, {"format","zip"}, {"audio_members",7},
                              {"archive_http",{{"body_bytes",123}}}};
             committed.insert(13);
@@ -58,11 +57,11 @@ struct Fixture {
         }
         if (op == "publish_many") {
             assert(committed.contains(13));
-            assert(request.at("ids") == Json::array({11}));
+            assert(request.at("ids") == nlohmann::json::array({11}));
             assert(request.at("root") == "output");
-            return {{"references",1},{"notifications",Json::array({Json::array({11,"2026/11/11.djt",true})})}};
+            return {{"references",1},{"notifications",nlohmann::json::array({nlohmann::json::array({11,"2026/11/11.djt",true})})}};
         }
-        if (op == "bangumi_idle") return Json::array({11});
+        if (op == "bangumi_idle") return nlohmann::json::array({11});
         if (op == "catalog_browse_step") {
             ++page;
             if (page == 1) {
@@ -77,7 +76,7 @@ struct Fixture {
     }
     void run(const Options& options) {
         doujin::idle_frontend::run(options,
-            [this](const Json& r, const Callback& callback){ return submit(r,callback); },
+            [this](const nlohmann::json& r, const Callback& callback){ return submit(r,callback); },
             [this](const std::string& line) { output.push_back(line); },
             [this](const std::string& directory,std::int64_t id,const std::string& hex){
                 assert(directory == "artwork" && id == 11 && hex == "ffd8ff");

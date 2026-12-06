@@ -20,7 +20,6 @@
 #include <vector>
 
 namespace doujin::zip_inventory {
-using Json = nlohmann::ordered_json;
 
 inline std::string ascii_lower(std::string_view input) {
     std::string result(input);
@@ -83,7 +82,7 @@ inline std::string kind(std::string_view ext, bool is_sidecar) {
     return "unknown";
 }
 
-inline std::uint64_t nonnegative_integer(const Json& row, const char* field,
+inline std::uint64_t nonnegative_integer(const nlohmann::ordered_json& row, const char* field,
                                          std::uint64_t upper = std::numeric_limits<std::uint64_t>::max()) {
     const auto& item = row.at(field);
     if (!item.is_number_integer() || (item.is_number_integer() && !item.is_number_unsigned() &&
@@ -94,11 +93,11 @@ inline std::uint64_t nonnegative_integer(const Json& row, const char* field,
     return result;
 }
 
-inline Json project(const Json& members) {
+inline nlohmann::ordered_json project(const nlohmann::ordered_json& members) {
     if (!members.is_array() || members.size() > 32768)
         throw std::runtime_error("Invalid ZIP inventory size");
-    Json inventory = Json::array(), audio = Json::array(), playable = Json::array();
-    Json entries = Json::array(), art = Json::array();
+    nlohmann::ordered_json inventory = nlohmann::ordered_json::array(), audio = nlohmann::ordered_json::array(), playable = nlohmann::ordered_json::array();
+    nlohmann::ordered_json entries = nlohmann::ordered_json::array(), art = nlohmann::ordered_json::array();
     std::map<std::string, std::uint64_t> types, unknown;
     std::set<std::string> roots;
     std::vector<std::tuple<int, std::size_t, std::string, std::size_t>> notes;
@@ -126,7 +125,7 @@ inline Json project(const Json& members) {
         const auto crc = nonnegative_integer(member, "CRC", UINT32_MAX);
         char crc_buffer[9];
         std::snprintf(crc_buffer, sizeof(crc_buffer), "%08x", static_cast<unsigned>(crc));
-        Json record = {{"path", name}, {"suffix", ext.empty() ? Json(nullptr) : Json(ext)},
+        nlohmann::ordered_json record = {{"path", name}, {"suffix", ext.empty() ? nlohmann::ordered_json(nullptr) : nlohmann::ordered_json(ext)},
                        {"kind", classification}, {"compressed_bytes", packed},
                        {"uncompressed_bytes", size}, {"zip_method", method},
                        {"zip_header_offset", offset}, {"crc32", crc_buffer},
@@ -144,7 +143,7 @@ inline Json project(const Json& members) {
                 return hex;
             }() || warning)) {
             const auto encoding = member.value("encoding", std::string());
-            Json zip_name = {{"raw", raw}, {"encoding", encoding}};
+            nlohmann::ordered_json zip_name = {{"raw", raw}, {"encoding", encoding}};
             if (warning) zip_name["warning"] = "Invalid or conflicting ZIP Unicode filename evidence";
             const auto alternate = member.value("alternate_name", std::string());
             if (!alternate.empty()) zip_name["legacy_unicode_path"] = alternate;
@@ -169,13 +168,13 @@ inline Json project(const Json& members) {
             }())) notes.emplace_back(priority, parts.size(), name, i);
     }
     std::sort(notes.begin(), notes.end());
-    Json selected = Json::array(), root_names = Json::array(), types_json = Json::object(), unknown_json = Json::object();
+    nlohmann::ordered_json selected = nlohmann::ordered_json::array(), root_names = nlohmann::ordered_json::array(), types_json = nlohmann::ordered_json::object(), unknown_json = nlohmann::ordered_json::object();
     for (std::size_t i = 0; i < std::min<std::size_t>(3, notes.size()); ++i)
         selected.push_back(std::get<3>(notes[i]));
     for (const auto& root : roots) root_names.push_back(root);
     for (const auto& [key, count] : types) types_json[key] = count;
     for (const auto& [key, count] : unknown) unknown_json[key] = count;
-    Json report = {{"members", entries.size()}, {"audio_members", playable.size()}, {"audio", std::move(audio)},
+    nlohmann::ordered_json report = {{"members", entries.size()}, {"audio_members", playable.size()}, {"audio", std::move(audio)},
             {"inventory", std::move(inventory)}, {"member_types", std::move(types_json)},
             {"unknown_suffixes", std::move(unknown_json)}, {"sidecar_candidates", std::move(selected)},
             {"artwork", std::move(art)}, {"roots", std::move(root_names)},

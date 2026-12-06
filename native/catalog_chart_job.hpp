@@ -13,7 +13,6 @@
 #include <vector>
 
 namespace doujin::chart_job {
-using Json = nlohmann::ordered_json;
 inline constexpr std::int64_t month_ttl = 6 * 3600;
 inline constexpr std::int64_t all_ttl = 24 * 3600;
 inline std::int64_t ttl(const std::string& period) {
@@ -22,7 +21,7 @@ inline std::int64_t ttl(const std::string& period) {
     if (period == "prefetch") return month_ttl;
     throw std::runtime_error("Invalid native chart period");
 }
-inline bool valid_snapshot(const Json& snapshot) {
+inline bool valid_snapshot(const nlohmann::ordered_json& snapshot) {
     if (!snapshot.is_object() || !snapshot.contains("charts") || !snapshot["charts"].is_object())
         return false;
     for (const auto* key : {"month", "all"})
@@ -30,27 +29,27 @@ inline bool valid_snapshot(const Json& snapshot) {
             snapshot["charts"][key].empty() || snapshot["charts"][key].size() > 4096) return false;
     return true;
 }
-inline Json chart_listing(const Json& row) {
+inline nlohmann::ordered_json chart_listing(const nlohmann::ordered_json& row) {
     if (!row.is_object() || !row.contains("id") || !row["id"].is_number_integer() ||
         row["id"].get<std::int64_t>() <= 0 || !row.contains("album") || !row["album"].is_string() ||
         !row.contains("chart_rank") || !row["chart_rank"].is_number_integer() ||
         row["chart_rank"].get<std::int64_t>() < 1 || !row.contains("chart_downloads") ||
         !row["chart_downloads"].is_number_integer() || row["chart_downloads"].get<std::int64_t>() < 0)
         throw std::runtime_error("Invalid persisted chart ranking");
-    auto listing = Json::object();
+    auto listing = nlohmann::ordered_json::object();
     for (auto it = row.begin(); it != row.end(); ++it)
         if (!it.key().starts_with("chart_")) listing[it.key()] = it.value();
     listing["url"] = std::string("https://doujinstyle.com/?p=page&type=1&id=") +
         std::to_string(row["id"].get<std::int64_t>());
     return listing;
 }
-inline Json stage(sqlite3* db, const Json& snapshot, const std::string& period,
+inline nlohmann::ordered_json stage(sqlite3* db, const nlohmann::ordered_json& snapshot, const std::string& period,
                   const std::string& source, bool persist_missing, std::int64_t now) {
     if (!valid_snapshot(snapshot)) throw std::runtime_error("Invalid chart snapshot");
-    auto ranks = Json::array();
+    auto ranks = nlohmann::ordered_json::array();
     std::vector<std::int64_t> order;
-    std::map<std::int64_t, Json> fallbacks;
-    std::map<std::int64_t, Json> selected_ranks;
+    std::map<std::int64_t, nlohmann::ordered_json> fallbacks;
+    std::map<std::int64_t, nlohmann::ordered_json> selected_ranks;
     const bool prefetch = period == "prefetch";
     for (const auto* key : {"month", "all"}) {
         if (!prefetch && period != key) continue;
@@ -69,7 +68,7 @@ inline Json stage(sqlite3* db, const Json& snapshot, const std::string& period,
     // stage. A crash cannot produce a partially seeded chart batch.
     std::unique_ptr<doujin::Transaction> write_transaction;
     if (persist_missing) write_transaction = std::make_unique<doujin::Transaction>(db);
-    auto releases = Json::array();
+    auto releases = nlohmann::ordered_json::array();
     for (auto id : order) {
         auto listing = fallbacks.at(id);
         auto current = doujin::document(db, "SELECT listing FROM releases WHERE id=?", id);
@@ -89,8 +88,8 @@ inline Json stage(sqlite3* db, const Json& snapshot, const std::string& period,
         releases.push_back(std::move(listing));
     }
     if (write_transaction) write_transaction->commit();
-    return Json{{"kind", "chart_stage"}, {"period", period}, {"source", source},
+    return nlohmann::ordered_json{{"kind", "chart_stage"}, {"period", period}, {"source", source},
                 {"ranks", std::move(ranks)}, {"releases", std::move(releases)},
-                {"site_icon", snapshot.value("site_icon", Json())}};
+                {"site_icon", snapshot.value("site_icon", nlohmann::ordered_json())}};
 }
 } // namespace doujin::chart_job

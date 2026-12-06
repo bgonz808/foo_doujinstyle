@@ -71,7 +71,6 @@ struct CatalogHttpTraceScope {
 };
 
 class MediaFireHttp {
-    using Json = nlohmann::json;
 
     struct Handle {
         HINTERNET value;
@@ -257,11 +256,11 @@ public:
         WinHttpSetOption(session_.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &http2, sizeof http2);
     }
 
-    Json resolve(const Json& args) {
+    nlohmann::json resolve(const nlohmann::json& args) {
         return get(args.at("url").get<std::string>(), args.value("referrer", ""), "",
             L"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.1\r\nAccept-Encoding: identity\r\n",
             [](std::string_view url) { return mediafire_index_url(url, true); },
-            [](HINTERNET request, DWORD status, const std::string& effective) -> Json {
+            [](HINTERNET request, DWORD status, const std::string& effective) -> nlohmann::json {
                 if (status != 200) return {{"status", status}};
                 const auto page = read(request, 1024 * 1024);
                 const auto link = extract_mediafire_download(page, response_policy(request));
@@ -412,7 +411,7 @@ public:
             });
     }
 
-    Json range(const Json& args) {
+    nlohmann::json range(const nlohmann::json& args) {
         const auto& start = args.at("start");
         const auto result = range_bytes(args.at("url").get<std::string>(), args.value("referrer", ""),
             args.value("policy", ""), start.is_null() ? std::nullopt : std::optional(start.get<std::uint64_t>()),
@@ -443,8 +442,8 @@ public:
     }
 
     // Read after the body; keys WinHTTP cannot report are left out.
-    static discovery::Json transfer_provenance(HINTERNET request, DWORD status) {
-        discovery::Json measured{{"status", status}};
+    static nlohmann::ordered_json transfer_provenance(HINTERNET request, DWORD status) {
+        nlohmann::ordered_json measured{{"status", status}};
 #ifdef WINHTTP_OPTION_HTTP_PROTOCOL_USED
         DWORD protocol = 0, protocol_size = sizeof protocol;
         if (WinHttpQueryOption(request, WINHTTP_OPTION_HTTP_PROTOCOL_USED, &protocol, &protocol_size)) {

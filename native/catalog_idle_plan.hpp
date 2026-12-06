@@ -10,7 +10,6 @@
 #include <string>
 
 namespace doujin::idle_plan {
-using Json = nlohmann::json;
 inline constexpr int browse = 1, details = 2, links = 4, zip = 8, tags = 16, covers = 32;
 inline constexpr int max_jobs = 6;
 
@@ -33,9 +32,9 @@ inline bool stale_names(const nlohmann::json& archive) {
     return false;
 }
 
-inline Json select(sqlite3* db, int layers, std::int64_t now) {
+inline nlohmann::json select(sqlite3* db, int layers, std::int64_t now) {
     if (layers < 1 || layers > 63) throw std::runtime_error("Invalid idle indexing layer mask");
-    Json result{{"details", Json::array()}, {"links", Json::array()}, {"archives", Json::array()}};
+    nlohmann::json result{{"details", nlohmann::json::array()}, {"links", nlohmann::json::array()}, {"archives", nlohmann::json::array()}};
     if (layers & details) {
         auto rows = doujin::prepare(db, "SELECT id FROM releases WHERE json_valid(listing) AND "
             "json_type(listing,'$.download_offer') IS NULL AND json_type(listing,'$.listed_at') IS NULL "
@@ -49,7 +48,7 @@ inline Json select(sqlite3* db, int layers, std::int64_t now) {
         while (doujin::next(rows.get())) {
             auto text = doujin::string_column(rows.get(), 1);
             if (text.size() > 65536) continue;
-            auto record = Json::parse(text, nullptr, false);
+            auto record = nlohmann::json::parse(text, nullptr, false);
             if (!record.is_object()) continue;
             result["links"].push_back({{"id", sqlite3_column_int64(rows.get(), 0)}, {"listing", record}});
         }
@@ -94,26 +93,26 @@ inline Json select(sqlite3* db, int layers, std::int64_t now) {
         const auto host = doujin::string_column(rows.get(), 2);
         const auto offer = doujin::string_column(rows.get(), 3);
         if (!index_plan::usable(url, host, offer)) continue;
-        Json archive = nullptr;
+        nlohmann::json archive = nullptr;
         if (sqlite3_column_type(rows.get(), 4) != SQLITE_NULL) {
             const auto raw = doujin::string_column(rows.get(), 4);
             if (raw.size() > 2 * 1024 * 1024) continue;
-            archive = Json::parse(raw, nullptr, false);
+            archive = nlohmann::json::parse(raw, nullptr, false);
         }
-        if (!archive.is_object()) archive = Json::object();
-        const auto kind = archive.value("format", Json());
+        if (!archive.is_object()) archive = nlohmann::json::object();
+        const auto kind = archive.value("format", nlohmann::json());
         const bool indexed = kind.is_string() && content::publishable_catalog_format(kind.get<std::string>());
         const bool new_directory = (layers & zip) && (sqlite3_column_type(rows.get(), 5) == SQLITE_NULL ||
                                                       stale_names(archive));
         const bool headers = (layers & tags) && (new_directory || (indexed && sqlite3_column_int(rows.get(), 6)));
         const bool cover = (layers & covers) && (indexed || new_directory) &&
-            archive.value("cover_probe_attempted", Json()) != true &&
-            archive.value("cached_front_cover", Json()) != true;
+            archive.value("cover_probe_attempted", nlohmann::json()) != true &&
+            archive.value("cached_front_cover", nlohmann::json()) != true;
         if (!(new_directory || headers || cover)) continue;
         auto releases = doujin::prepare(db, "SELECT DISTINCT release_id FROM release_copies "
                                            "WHERE copy_id=? AND current=1 ORDER BY release_id");
         doujin::check(db, sqlite3_bind_int64(releases.get(), 1, id));
-        auto ids = Json::array();
+        auto ids = nlohmann::json::array();
         while (doujin::next(releases.get())) ids.push_back(sqlite3_column_int64(releases.get(), 0));
         if (!ids.empty()) result["archives"].push_back({{"id", id}, {"share_url", url},
             {"ids", std::move(ids)}, {"headers", headers}, {"cover", cover}});
@@ -121,7 +120,7 @@ inline Json select(sqlite3* db, int layers, std::int64_t now) {
     return result;
 }
 
-inline Json select(sqlite3* db, int layers) {
+inline nlohmann::json select(sqlite3* db, int layers) {
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     return select(db, layers, static_cast<std::int64_t>(now));

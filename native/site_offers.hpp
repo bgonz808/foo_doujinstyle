@@ -11,7 +11,7 @@ struct ReleaseDocument {
 // provenance: status, wire_bytes, elapsed_us, protocol when measured; absent keys are unknown.
 struct PageFetch {
     std::string body, policy;
-    Json provenance = Json::object();
+    nlohmann::ordered_json provenance = nlohmann::ordered_json::object();
 };
 
 struct OfferResponse {
@@ -137,8 +137,8 @@ inline std::string decode_offer_filename(std::string_view segment) {
     return result;
 }
 
-inline Json describe_offer(std::string_view url) {
-    Json offer{{"host", offer_host(url)}, {"filename", nullptr}, {"format_hint", nullptr}};
+inline nlohmann::ordered_json describe_offer(std::string_view url) {
+    nlohmann::ordered_json offer{{"host", offer_host(url)}, {"filename", nullptr}, {"format_hint", nullptr}};
     const auto first = url.find_first_of("/?#", 8);
     if (first == url.npos || url[first] != '/') return offer;
     auto path = url.substr(first, url.find_first_of("?#", first) - first);
@@ -158,7 +158,7 @@ inline Json describe_offer(std::string_view url) {
                     const auto extension = lower_ascii(std::string(component.substr(dot + 1)));
                     if (html_token("zip rar 7z gz", extension)) {
                         // Python unquote replaces invalid UTF-8 in path segments.
-                        offer["filename"] = Json::parse(Json(name).dump(-1, ' ', false, Json::error_handler_t::replace));
+                        offer["filename"] = nlohmann::ordered_json::parse(nlohmann::ordered_json(name).dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace));
                         offer["format_hint"] = extension;
                         return offer;
                     }
@@ -173,7 +173,7 @@ inline Json describe_offer(std::string_view url) {
     return offer;
 }
 
-inline bool inspectable_offer(std::string_view url, const Json& offer) {
+inline bool inspectable_offer(std::string_view url, const nlohmann::ordered_json& offer) {
     const std::string_view host(offer.at("host").get_ref<const std::string&>());
     const auto last = host.find_last_not_of('.');
     const auto family_host = last == host.npos ? std::string_view{} : host.substr(0, last + 1);
@@ -200,13 +200,13 @@ public:
         : page(detail(document.body, id, document.url, document.policy)), id_(id) {}
 
     template<typename Allowed, typename Post>
-    std::string submit(std::int64_t id, std::string_view slot, Allowed allowed, Post post, Json* diagnostic = nullptr) {
+    std::string submit(std::int64_t id, std::string_view slot, Allowed allowed, Post post, nlohmann::ordered_json* diagnostic = nullptr) {
         if (diagnostic) (*diagnostic)["stage"] = "form-validation";
         const auto& forms = page.at("forms");
         if (id != id_ || next_ == forms.size() || forms[next_].value("source", "0") != slot)
             throw std::runtime_error("No pending DoujinStyle download form for this release and slot");
         // Consume before sending. A timeout after submission must never replay this form.
-        const Json& form = forms[next_++];
+        const nlohmann::ordered_json& form = forms[next_++];
         const auto& action = form.at("action").get_ref<const std::string&>();
         const auto& source = form.at("document_url").get_ref<const std::string&>();
         const auto& policy = form.at("referrer_policy").get_ref<const std::string&>();
@@ -248,24 +248,24 @@ public:
     }
 
     template<typename Allowed, typename Post>
-    Json resolve(bool all_forms, Allowed allowed, Post post) {
+    nlohmann::ordered_json resolve(bool all_forms, Allowed allowed, Post post) {
         const auto& forms = page.at("forms");
         auto observation = page.at("row");
         observation["download_forms"] = forms;
-        auto offers = Json::array();
-        auto diagnostics = Json::array();
-        Json error;
+        auto offers = nlohmann::ordered_json::array();
+        auto diagnostics = nlohmann::ordered_json::array();
+        nlohmann::ordered_json error;
         if (forms.empty()) error = "No download offer was found";
         for (std::size_t index = 0; index < forms.size(); ++index) {
             const auto slot = forms[index].value("source", "0");
             const auto number = integer(slot).value();
             const auto source = number == 0 ? "doujinstyle" : "doujinstyle:" + std::to_string(number);
-            Json diagnostic{{"slot",number},{"stage","form-validation"},{"outcome","failed"}};
+            nlohmann::ordered_json diagnostic{{"slot",number},{"stage","form-validation"},{"outcome","failed"}};
             try {
                 auto url = submit(id_, slot, allowed, post, &diagnostic);
                 auto offer = describe_offer(url);
                 const bool stop = !all_forms && index == 0 && inspectable_offer(url, offer);
-                offers.push_back(Json::array({source, std::move(offer), std::move(url)}));
+                offers.push_back(nlohmann::ordered_json::array({source, std::move(offer), std::move(url)}));
                 diagnostic["outcome"] = "resolved";
                 diagnostics.push_back(diagnostic);
                 if (stop) break;
@@ -285,7 +285,7 @@ public:
         return {{"observation", std::move(observation)}, {"offers", std::move(offers)}, {"error", std::move(error)}};
     }
 
-    const Json page;
+    const nlohmann::ordered_json page;
 
 private:
     std::int64_t id_;

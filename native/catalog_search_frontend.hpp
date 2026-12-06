@@ -20,7 +20,6 @@
 #include <vector>
 
 namespace doujin::search_frontend {
-using Json = nlohmann::ordered_json;
 
 struct Options {
     std::string db;
@@ -79,12 +78,12 @@ inline std::string printable_size(std::uint64_t bytes) {
     return output.str();
 }
 
-inline std::string text(const Json& row, std::string_view key) {
+inline std::string text(const nlohmann::ordered_json& row, std::string_view key) {
     const auto it = row.find(std::string(key));
     return it != row.end() && it->is_string() ? it->get<std::string>() : std::string{};
 }
 
-inline std::string record(const Json& release, std::string_view date = {}) {
+inline std::string record(const nlohmann::ordered_json& release, std::string_view date = {}) {
     const auto id = release.at("id").get<std::int64_t>();
     if (id <= 0) throw std::runtime_error("Invalid native release ID");
     const auto album = safe_text(text(release, "album"));
@@ -104,7 +103,7 @@ inline std::string record(const Json& release, std::string_view date = {}) {
         if (!facets.empty()) facets += '\x1f';
         facets += tag;
     }
-    const auto& technical = release.value("technical", Json::object());
+    const auto& technical = release.value("technical", nlohmann::ordered_json::object());
     const auto format = technical.is_object() ? safe_text(text(technical, "advertised_format")) : "";
     std::string rank;
     const auto rank_value = release.find("chart_rank");
@@ -124,14 +123,14 @@ inline std::string record(const Json& release, std::string_view date = {}) {
 }
 
 template<class Submit, class Emit, class ReadListing, class WriteArtwork>
-Totals run_index(const Options& options, const std::map<std::int64_t, Json>& found,
+Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::ordered_json>& found,
                  Submit submit, Emit emit, ReadListing read_listing, WriteArtwork write_archive_art) {
     if (options.db.empty() || options.output.empty() ||
         options.workers < 1 || options.workers > 3)
         throw std::runtime_error("Invalid native catalog index frontend configuration");
     // Same native index/publish path for Search, charts, and chart prefetch.
     // No nested IPC calls from committed event callbacks.
-    auto request = [&](Json value, const std::function<void(const Json&)>& committed = {}) {
+    auto request = [&](nlohmann::ordered_json value, const std::function<void(const nlohmann::ordered_json&)>& committed = {}) {
         value["db"] = options.db;
         return submit(value, committed);
     };
@@ -139,7 +138,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
     totals.listings = found.size();
     if (found.empty()) return totals;
 
-    Json ids = Json::array();
+    nlohmann::ordered_json ids = nlohmann::ordered_json::array();
     for (const auto& [id, value] : found) { (void)value; ids.push_back(id); }
     std::set<std::int64_t> published_ids;
     std::set<std::string> reported_refs;
@@ -178,13 +177,13 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
     if (already)
         emit("Already indexed: " + std::to_string(already) + " track references (" +
              std::to_string(totals.references_written) + " written).");
-    auto offered = Json::array();
+    auto offered = nlohmann::ordered_json::array();
     std::set<std::int64_t> offers_seen;
-    Json dispatch_request{{"operation", "catalog_index_dispatch"},
+    nlohmann::ordered_json dispatch_request{{"operation", "catalog_index_dispatch"},
           {"ids", ids}, {"workers", options.workers}, {"stream_events", true}};
     if (!options.artwork.empty()) dispatch_request["artwork"] = options.artwork;
     const auto dispatch = request(dispatch_request,
-        [&](const Json& event) {
+        [&](const nlohmann::ordered_json& event) {
             if (!event.is_object() || !event.contains("id") ||
                 !event.at("id").is_number_integer() ||
                 !found.contains(event.at("id").template get<std::int64_t>()) ||
@@ -224,7 +223,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
                 emit("  " + std::to_string(id) + "   " +
                      safe_text(status.template get_ref<const std::string&>(), 256));
             }
-            if (event.at("offers").empty() && event.value("error", Json()).is_string())
+            if (event.at("offers").empty() && event.value("error", nlohmann::ordered_json()).is_string())
                 emit("  " + std::to_string(id) + "   Offer unavailable (" +
                      safe_text(event.at("error").template get_ref<const std::string&>(), 200) + ")");
         }
@@ -234,12 +233,12 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
 
     if (!dispatch.at("archives").empty()) {
         std::set<std::int64_t> archive_seen;
-        auto streamed_archives = Json::array();
+        auto streamed_archives = nlohmann::ordered_json::array();
         const auto complete = request({{"operation", "catalog_archive_dispatch"},
              {"jobs", dispatch.at("archives")}, {"ids", ids}, {"cover", !options.artwork.empty()},
              {"workers", options.workers}, {"host_zlib", options.host_zlib},
              {"stream_events", true}},
-            [&](const Json& event) {
+            [&](const nlohmann::ordered_json& event) {
                 if (!event.is_object() || !event.contains("id") ||
                     !event.at("id").is_number_integer() ||
                     !archive_seen.insert(event.at("id").template get<std::int64_t>()).second ||
@@ -265,7 +264,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
                     totals.archive_body_bytes += bytes;
                     ++totals.archives_indexed;
                     const auto format = event.at("format").template get<std::string>();
-                    if (event.value("audio_members", Json()).is_number_integer()) {
+                    if (event.value("audio_members", nlohmann::ordered_json()).is_number_integer()) {
                         const auto members = event.at("audio_members").template get<std::int64_t>();
                         if (members < 0) throw std::runtime_error("Invalid archive member count");
                         emit("  " + labels + "   native archive committed  •  " +
@@ -275,11 +274,11 @@ Totals run_index(const Options& options, const std::map<std::int64_t, Json>& fou
                         emit("  " + labels + "   " + safe_text(format, 24) + " archive  •  " +
                              printable_size(bytes) + " read");
                     }
-                    if (!options.artwork.empty() && event.value("cover_payload", Json()).is_string())
+                    if (!options.artwork.empty() && event.value("cover_payload", nlohmann::ordered_json()).is_string())
                         for (const auto& id : event.at("ids"))
                             write_archive_art(id.template get<std::int64_t>(), event.at("cover_payload").template get<std::string>());
                 } else {
-                    if (!event.value("error", Json()).is_string())
+                    if (!event.value("error", nlohmann::ordered_json()).is_string())
                         throw std::runtime_error("Missing native archive error");
                     emit("  " + labels + "   Archive unavailable (" +
                          safe_text(event.at("error").template get_ref<const std::string&>(), 200) + ")");
@@ -307,10 +306,10 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
         options.query.size() > 512 || !discovery::valid_page_count(options.pages) ||
         options.workers < 1 || options.workers > 3)
         throw std::runtime_error("Invalid native foreground search configuration");
-    std::map<std::int64_t, Json> found;
-    auto streamed = Json::array();
+    std::map<std::int64_t, nlohmann::ordered_json> found;
+    auto streamed = nlohmann::ordered_json::array();
     auto pending_artwork = std::set<std::int64_t>{};
-    auto request = [&](Json value, const std::function<void(const Json&)>& committed = {}) {
+    auto request = [&](nlohmann::ordered_json value, const std::function<void(const nlohmann::ordered_json&)>& committed = {}) {
         value["db"] = options.db;
         return submit(value, committed);
     };
@@ -319,7 +318,7 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
     const auto search = request({{"operation", "site_search_job"},
             {"query", options.query}, {"pages", options.pages},
             {"refresh", options.refresh}, {"stream_events", true}},
-        [&](const Json& event) {
+        [&](const nlohmann::ordered_json& event) {
             if (!event.is_object() || event.value("kind", "") != "search_page" ||
                 !event.contains("page") || !event.at("page").is_number_integer() ||
                 event.at("page") != static_cast<int>(streamed.size()) + 1 ||
@@ -335,7 +334,7 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
                 !batch.contains("cache_hit") || !batch.at("cache_hit").is_boolean() ||
                 !batch.contains("more") || !batch.at("more").is_boolean())
                 throw std::runtime_error("Invalid committed native search page payload");
-            const auto& total = batch.value("total_results", Json());
+            const auto& total = batch.value("total_results", nlohmann::ordered_json());
             if (!total.is_null() && (!total.is_number_integer() || total < 0))
                 throw std::runtime_error("Invalid native search result count");
             auto header = "Page " + std::to_string(streamed.size() + 1) +

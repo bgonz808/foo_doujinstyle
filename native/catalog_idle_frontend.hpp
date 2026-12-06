@@ -19,7 +19,6 @@
 #include <vector>
 
 namespace doujin::idle_frontend {
-using Json = nlohmann::json;
 struct Options {
     std::string db;
     std::string output;
@@ -60,7 +59,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
     if (options.db.empty() || options.output.empty() || options.layers < 1 || options.layers > 63)
         throw std::runtime_error("Invalid native idle job configuration");
     using std::to_string;
-    const auto request = [&](Json data, const std::function<void(const Json&)>& callback = {}) -> Json {
+    const auto request = [&](nlohmann::json data, const std::function<void(const nlohmann::json&)>& callback = {}) -> nlohmann::json {
         if (!data.contains("db")) data["db"] = options.db;
         return submit(data, callback);
     };
@@ -75,9 +74,9 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
         // Avoid a second independent plan/SELECT: another worker could advance
         // the catalog between two calls and yield a false terminal mismatch.
         std::set<std::int64_t> seen;
-        auto streamed = Json::array();
+        auto streamed = nlohmann::json::array();
         auto completed = request({{"operation", "catalog_idle_detail_job"}, {"stream_events", true}},
-            [&](const Json& event) {
+            [&](const nlohmann::json& event) {
                 if (!event.is_object() || event.value("kind", "") != "idle_detail" ||
                     !event.contains("id") || !event.at("id").is_number_integer())
                     throw std::runtime_error("Malformed native idle detail event");
@@ -96,7 +95,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
             throw std::runtime_error("Invalid idle offer selection");
         if (!jobs.empty()) {
             gate();
-            auto ids = Json::array();
+            auto ids = nlohmann::json::array();
             std::set<std::int64_t> selected_ids;
             for (const auto& job : jobs) {
                 if (!job.is_object() || !job.contains("id") || !job.at("id").is_number_integer())
@@ -128,7 +127,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
             throw std::runtime_error("Invalid idle archive selection");
         if (!jobs.empty()) {
             std::set<std::int64_t> expected, committed, committed_releases_;
-            auto streamed = Json::array();
+            auto streamed = nlohmann::json::array();
             for (const auto& job : jobs) {
                 auto id = job.at("id").template get<std::int64_t>();
                 if (id <= 0 || !expected.insert(id).second)
@@ -137,7 +136,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
             auto stages = request({{"operation", "catalog_archive_dispatch"}, {"jobs", jobs},
                     {"ids", nullptr}, {"idle", true}, {"cover", !options.artwork.empty()},
                     {"workers", 1}, {"host_zlib", options.host_zlib}, {"stream_events", true}},
-                [&](const Json& event) {
+                [&](const nlohmann::json& event) {
                     if (!event.is_object() || !event.contains("id") || !event.at("id").is_number_integer() ||
                         !expected.contains(event.at("id").template get<std::int64_t>()) ||
                         !committed.insert(event.at("id").template get<std::int64_t>()).second ||
@@ -153,7 +152,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                         labels += to_string(id.template get<std::int64_t>());
                     }
                     if (event.at("ok") == true) {
-                        const auto cover = event.value("cover_payload", Json());
+                        const auto cover = event.value("cover_payload", nlohmann::json());
                         if (!options.artwork.empty() && cover.is_string()) {
                             const auto& bytes = cover.template get_ref<const std::string&>();
                             if (bytes.size() > 256 * 1024 || bytes.size() % 2 != 0 ||
@@ -168,7 +167,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                             !http.at("body_bytes").is_number_integer() || http.at("body_bytes") < 0)
                             throw std::runtime_error("Malformed idle archive HTTP statistics");
                         const auto bytes = http.at("body_bytes").template get<std::uint64_t>();
-                        if (event.value("audio_members", Json()).is_number_integer()) {
+                        if (event.value("audio_members", nlohmann::json()).is_number_integer()) {
                             const auto members = event.at("audio_members").template get<std::int64_t>();
                             if (members < 0) throw std::runtime_error("Invalid idle archive audio count");
                             emit("  " + labels + "   native archive committed  •  " +
@@ -192,7 +191,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                 stages.at("selected") != expected.size())
                 throw std::runtime_error("Incomplete native idle archive dispatch");
             if (!committed_releases_.empty()) {
-                Json ids = Json::array();
+                nlohmann::json ids = nlohmann::json::array();
                 for (auto id : committed_releases_) ids.push_back(id);
                 const auto publication = request({{"operation", "publish_many"}, {"ids", ids},
                     {"output", options.output}, {"root", options.root}, {"copy_id", nullptr}});
@@ -228,7 +227,7 @@ void run(const Options& options, Submit submit, Emit emit, WriteArt write_art) {
                 emit("robots.txt contains advanced patterns that require manual policy review.");
         }
         emit("Idle backfill armed. Waiting for 30 seconds of Windows input idle.");
-        Json state = nullptr;
+        nlohmann::json state = nullptr;
         std::size_t saved = 0;
         // The backfill may intentionally traverse thousands of pages, but a
         // bogus cyclic continuation must not spin indefinitely.

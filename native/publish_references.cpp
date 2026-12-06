@@ -73,7 +73,6 @@
 
 namespace {
 namespace fs = std::filesystem;
-using doujin::Json;
 
 constexpr std::size_t catalog_frame_limit = 32 * 1024 * 1024;
 constexpr int catalog_json_depth_limit = 64;
@@ -229,18 +228,18 @@ struct Reference {
     std::vector<std::string> superseded{};  // other file names this member was published under
 };
 
-Json zip_rows(const std::vector<doujin::ZipCatalogMember>& rows) {
+nlohmann::ordered_json zip_rows(const std::vector<doujin::ZipCatalogMember>& rows) {
     if (rows.size() > 32768) throw std::runtime_error("Too many ZIP filename records");
     std::vector<doujin::zip_name::Evidence> evidence;
     evidence.reserve(rows.size());
     for (const auto& member : rows)
         evidence.push_back({member.name, member.flags, member.unicode_path, member.bad_unicode_path});
     const auto names = doujin::zip_name::resolve(evidence);
-    auto result = Json::array();
+    auto result = nlohmann::ordered_json::array();
     for (std::size_t at = 0; at < rows.size(); ++at) {
         const auto& member = rows[at];
         const auto& name = names[at];
-        result.push_back(Json::array({doujin::encode_hex(member.name), member.packed, member.size,
+        result.push_back(nlohmann::ordered_json::array({doujin::encode_hex(member.name), member.packed, member.size,
             member.crc, member.header, member.method, member.flags,
             doujin::encode_hex(member.unicode_path), member.bad_unicode_path,
             name.name, name.encoding, name.warning, name.alternate}));
@@ -273,7 +272,7 @@ private:
     HMODULE module_ = nullptr;
 };
 
-Json archive_counts(const doujin::CatalogZipRange& reader) {
+nlohmann::ordered_json archive_counts(const doujin::CatalogZipRange& reader) {
     return {{"size", reader.size}, {"fetched", reader.fetched}, {"requests", reader.requests},
             {"etag", reader.etag}, {"modified", reader.modified}, {"disposition", reader.disposition}};
 }
@@ -281,7 +280,7 @@ Json archive_counts(const doujin::CatalogZipRange& reader) {
 
 class Publisher {
 public:
-    Json run(const Json& request, const std::function<void(const Json&)>& on_event = {}) {
+    nlohmann::ordered_json run(const nlohmann::ordered_json& request, const std::function<void(const nlohmann::ordered_json&)>& on_event = {}) {
         const auto operation = request.at("operation").get<std::string>();
 #ifdef _WIN32
         if (doujin::live_smoke_enabled() && operation!="initialize" &&
@@ -414,23 +413,23 @@ public:
             for (std::size_t at = 0; at < rows.size(); ++at)
                 evidence.push_back({names[at], flags[at], extras[at], invalid[at]});
             const auto resolved = doujin::zip_name::resolve(evidence);
-            auto result = Json::array();
+            auto result = nlohmann::ordered_json::array();
             for (const auto& item : resolved)
                 result.push_back({item.name, item.encoding, item.warning,
-                                  item.alternate.empty() ? Json() : Json(item.alternate)});
+                                  item.alternate.empty() ? nlohmann::ordered_json() : nlohmann::ordered_json(item.alternate)});
             return result;
         }
         if (operation == "zip_inventory") return doujin::zip_inventory::project(request.at("members"));
         if (operation == "zip_catalog_layout") {
             const auto tail = read_hex(request, "tail", doujin::zip_catalog_max_tail);
             const auto layout = doujin::zip_catalog_layout(request.at("size").get<std::uint64_t>(), tail);
-            return layout ? Json::array({layout->start, layout->bytes, layout->entries}) : Json();
+            return layout ? nlohmann::ordered_json::array({layout->start, layout->bytes, layout->entries}) : nlohmann::ordered_json();
         }
         if (operation == "zip_catalog_members") {
             const auto directory = read_hex(request, "directory", doujin::zip_catalog_max_directory);
             const auto rows = doujin::zip_catalog_members(directory, request.at("start").get<std::uint64_t>(),
                                                           request.at("entries").get<std::uint64_t>());
-            return rows ? zip_rows(*rows) : Json();
+            return rows ? zip_rows(*rows) : nlohmann::ordered_json();
         }
         if (operation == "zip_catalog_payload") {
             const auto local = read_hex(request, "local", 30 + 4096);
@@ -440,7 +439,7 @@ public:
                 request.at("packed").get<std::uint64_t>(), request.at("size").get<std::uint64_t>(),
                 request.at("crc").get<std::uint32_t>(), request.at("method").get<std::uint16_t>(),
                 request.at("flags").get<std::uint16_t>());
-            return payload ? Json(*payload) : Json();
+            return payload ? nlohmann::ordered_json(*payload) : nlohmann::ordered_json();
         }
         if (operation == "audio_prefix") {
             const auto data = read_hex(request, "prefix", 4096);
@@ -457,8 +456,8 @@ public:
             const auto artwork = request.value("artwork", std::string{});
             if (!artwork.empty() && !fs::path(std::u8string(artwork.begin(), artwork.end())).is_absolute())
                 throw std::runtime_error("Invalid native artwork folder");
-            const auto fetch = [all_forms, db_path, artwork](const doujin::offer_executor::Task& task, std::stop_token stop) -> Json {
-                Json trace = Json::array();
+            const auto fetch = [all_forms, db_path, artwork](const doujin::offer_executor::Task& task, std::stop_token stop) -> nlohmann::ordered_json {
+                nlohmann::ordered_json trace = nlohmann::ordered_json::array();
                 doujin::CatalogHttpTraceScope trace_scope(trace);
                 std::string stage = "post-ledger";
                 try {
@@ -469,7 +468,7 @@ public:
                 {
                     auto audit = doujin::connect(db_path, SQLITE_OPEN_READONLY);
                     if (doujin::post_attempt::pending(audit.get(), task.id))
-                        return {{"observation", nullptr}, {"offers", Json::array()},
+                        return {{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
                             {"error", "Previous POST outcome unresolved; manual review required"}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 }
                 // Per-release owner is stable for multiple forms within this
@@ -490,7 +489,7 @@ public:
                 const auto document = session.catalog_document(task.url, doujin::catalog_html_limit,
                                                                  doujin::discovery::site_url);
                 if (document.status == 429)
-                    return {{"observation", nullptr}, {"offers", Json::array()},
+                    return {{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
                             {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 if (document.status != 200)
                     throw std::runtime_error("DoujinStyle release returned HTTP " + std::to_string(document.status));
@@ -526,7 +525,7 @@ public:
                 return result;
                 } catch (const std::exception& error) {
                     const std::string message(error.what());
-                    return {{"observation",nullptr},{"offers",Json::array()},{"error",message.substr(0,2048)},
+                    return {{"observation",nullptr},{"offers",nlohmann::ordered_json::array()},{"error",message.substr(0,2048)},
                         {"rate_limited",message.find("HTTP 429") != std::string::npos},
                         {"diagnostics",{{"stage",stage},{"http",trace}}}};
                 }
@@ -535,9 +534,9 @@ public:
                 return doujin::index_dispatch::run(db.get(), request.at("ids"),
                     request.value("workers", 3), now, fetch,
                     request.value("stream_events", false) ? on_event :
-                        std::function<void(const Json&)>{[](const Json&) {}});
+                        std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}});
             return doujin::offer_executor::run(db.get(), request.at("ids"), request.value("workers", 3), now,
-                fetch, [](const Json&) {});
+                fetch, [](const nlohmann::ordered_json&) {});
         }
         if (operation == "site_release") {
             const auto url = request.at("url").get<std::string>();
@@ -568,11 +567,11 @@ public:
             const auto ranges = request.at("requests").get<unsigned>();
             if (!size || size > 2 * 1024 * 1024 || !ranges || ranges > 64)
                 throw std::runtime_error("Invalid native archive inspection budget");
-            Json args = {{"url", url}, {"budget", size}, {"requests", ranges},
+            nlohmann::ordered_json args = {{"url", url}, {"budget", size}, {"requests", ranges},
                          {"suffix", request.value("suffix", std::size_t{65557})},
                          {"host_zlib", request.at("host_zlib")},
                          {"headers", request.value("headers", false)}, {"cover", request.value("cover", false)}};
-            Json opened;
+            nlohmann::ordered_json opened;
             bool mega = false;
             if ((url.starts_with("https://mega.nz/") || url.starts_with("https://www.mega.nz/") ||
                  url.starts_with("https://mega.co.nz/") || url.starts_with("https://www.mega.co.nz/"))) {
@@ -593,7 +592,7 @@ public:
                 opened = open_mediafire_zip(args);
             }
             if (opened.is_null()) throw std::runtime_error("Native archive reader unavailable");
-            Json report;
+            nlohmann::ordered_json report;
             if (!zip_ || opened.value("format", "") != "zip") {
                 if (!opened.contains("inventory")) {
                     report = {{"format", opened.value("format", "unknown")},
@@ -607,16 +606,16 @@ public:
                     return report;
                 }
                 // Member inventory without a ZIP directory (RAR): same report shape as ZIP.
-                report = Json::object();
+                report = nlohmann::ordered_json::object();
                 for (auto it = opened.begin(); it != opened.end(); ++it) {
                     const auto& key = it.key();
                     if (key == "size" || key == "fetched" || key == "requests" || key == "etag" ||
                         key == "modified" || key == "disposition" || key == "filename") continue;
                     report[key] = it.value();
                 }
-                report["sidecar_candidates"] = Json::array();
-                report["sidecars"] = Json::array();
-                report["catalog_id_candidate_evidence"] = Json::object();
+                report["sidecar_candidates"] = nlohmann::ordered_json::array();
+                report["sidecars"] = nlohmann::ordered_json::array();
+                report["catalog_id_candidate_evidence"] = nlohmann::ordered_json::object();
             } else {
                 report = doujin::archive_inspection::inspect(*zip_,
                     {request.value("headers", false), request.value("cover", false), ranges, 96 * 1024});
@@ -627,7 +626,7 @@ public:
                 ? 0 : filename.find_last_of("/\\") + 1);
             doujin::archive_inspection::catalog_candidate(report["catalog_id_candidate_evidence"],
                 doujin::archive_inspection::catalog_number(name), "archive_filename", name);
-            report["catalog_id_candidates"] = Json::array();
+            report["catalog_id_candidates"] = nlohmann::ordered_json::array();
             for (auto it = report["catalog_id_candidate_evidence"].begin();
                  it != report["catalog_id_candidate_evidence"].end(); ++it)
                 report["catalog_id_candidates"].push_back(it.key());
@@ -644,7 +643,7 @@ public:
             const auto selected = doujin::archive_job::select(db.get(), id);
             // Drop the SQLite connection before any network I/O or file writes.
             db.reset();
-            if (selected.at("status") != "ready") return Json::parse(selected.dump());
+            if (selected.at("status") != "ready") return nlohmann::ordered_json::parse(selected.dump());
             const auto& copy = selected.at("copy");
             if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
             nlohmann::json saved;
@@ -658,7 +657,7 @@ public:
             } else {
                 throw std::runtime_error("Native archive job selected an unsupported provider");
             }
-            return Json::parse(nlohmann::json{{"status", "saved"}, {"archive", std::move(saved)}}.dump());
+            return nlohmann::ordered_json::parse(nlohmann::json{{"status", "saved"}, {"archive", std::move(saved)}}.dump());
         }
         if (operation == "mediafire_download_archive") {
             if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
@@ -690,7 +689,7 @@ public:
             if (!limit || limit > 96 * 1024 + 1 || budget > 2 * 1024 * 1024 || requests > 64)
                 throw std::runtime_error("Invalid native ZIP member read limit");
             zip_->begin_probe(budget, requests);
-            Json result = Json::object();
+            nlohmann::ordered_json result = nlohmann::ordered_json::object();
             try {
                 result["data"] = doujin::encode_hex(zip_->member(request.at("offset").get<std::uint64_t>(), limit));
             } catch (const std::runtime_error& error) {
@@ -722,11 +721,11 @@ public:
                 throw std::runtime_error("Native idle browse HTTPS requires Windows");
 #endif
             };
-            return doujin::browse_step::run(db.get(), now, request.value("state", Json()), fetch);
+            return doujin::browse_step::run(db.get(), now, request.value("state", nlohmann::ordered_json()), fetch);
         }
         if (operation == "catalog_archive_dispatch") {
             const auto& jobs = request.at("jobs");
-            const auto ids = request.value("ids", Json());
+            const auto ids = request.value("ids", nlohmann::ordered_json());
             const auto idle = request.value("idle", false);
             const auto cover = request.value("cover", false);
             const auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
@@ -737,14 +736,14 @@ public:
                 throw std::runtime_error("Native WinHTTP archive probing requires Windows");
 #endif
             const auto fetch = [&, idle](const doujin::archive_dispatch::Task& task,
-                                         const std::stop_token& stop) -> Json {
+                                         const std::stop_token& stop) -> nlohmann::ordered_json {
                 if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
 #ifdef _WIN32
                 // Every archive probe has its OWN transport/ZIP reader; the
                 // publisher's IPC frontend remains on the coordinator thread.
                 if (idle) (void)run({{"operation", "idle_wait"}});
                 if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
-                Json trace = Json::array();
+                nlohmann::ordered_json trace = nlohmann::ordered_json::array();
                 doujin::CatalogHttpTraceScope trace_scope(trace);
                 try {
                 Publisher peer;
@@ -753,7 +752,7 @@ public:
                     {"host_zlib", request.at("host_zlib")},
                     {"headers", task.headers}, {"cover", task.cover},
                     {"budget", 2 * 1024 * 1024}, {"requests", 12}, {"suffix", 65557}});
-                const auto payload = archive.value("cover_payload", Json());
+                const auto payload = archive.value("cover_payload", nlohmann::ordered_json());
                 archive.erase("cover_payload");
                 return {{"archive", std::move(archive)}, {"cover_payload", payload},
                         {"error", nullptr}, {"diagnostics", {{"stage","archive-probe"},{"http",trace}}}};
@@ -772,14 +771,14 @@ public:
             return doujin::archive_dispatch::run(db.get(), jobs, ids,
                 idle ? 1 : request.value("workers", 3), now, fetch,
                 request.value("stream_events", false) ? on_event :
-                    std::function<void(const Json&)>{[](const Json&) {}},
+                    std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}},
                 {}, request.value("headers", true), cover);
         }
         if (operation == "catalog_idle_detail_job") {
             auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            const auto fetch = [&](std::int64_t id) -> Json {
+            const auto fetch = [&](std::int64_t id) -> nlohmann::ordered_json {
                 const std::string url = "https://doujinstyle.com/?p=page&type=1&id=" + std::to_string(id);
                 if (request.contains("fixture_pages")) {
                     const auto& pages = request.at("fixture_pages");
@@ -807,7 +806,7 @@ public:
             };
             return doujin::idle_detail::run(db.get(), now, fetch,
                 request.value("stream_events", false) ? on_event :
-                    std::function<void(const Json&)>{[](const Json&) {}});
+                    std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}});
         }
         if (operation == "catalog_idle_plan") {
             const auto db = doujin::connect(db_path, SQLITE_OPEN_READONLY);
@@ -815,7 +814,7 @@ public:
         }
         if (operation == "catalog_post_attempts") {
             const auto db = doujin::connect(db_path, SQLITE_OPEN_READONLY);
-            auto result = Json::array();
+            auto result = nlohmann::ordered_json::array();
             auto table = doujin::prepare(db.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_post_attempts'");
             if (!doujin::next(table.get())) return result;
             auto rows = doujin::prepare(db.get(), "SELECT release_id,started_at,post_count FROM catalog_post_attempts ORDER BY started_at,release_id LIMIT 1000");
@@ -837,10 +836,10 @@ public:
                 throw std::runtime_error("Native WinHTTP offer discovery is required");
             return doujin::index_dispatch::run(db.get(), request.at("ids"),
                 request.value("workers", 3), now,
-                [](const doujin::offer_executor::Task&, const std::stop_token&) -> Json {
+                [](const doujin::offer_executor::Task&, const std::stop_token&) -> nlohmann::ordered_json {
                     throw std::runtime_error("Native WinHTTP offer discovery is required");
                 }, request.value("stream_events", false) ? on_event :
-                        std::function<void(const Json&)>{[](const Json&) {}});
+                        std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}});
         }
 #endif
         if (operation == "catalog_index_plan") {
@@ -877,9 +876,9 @@ public:
             auto saved = state.at("snapshot");
             if (!doujin::chart_job::valid_snapshot(saved)) saved = nullptr;
             const auto fetched = state.at("fetched").get<std::int64_t>();
-            auto stages = Json::array();
-            auto warnings = Json::array();
-            const auto show = [&](const Json& page, const std::string& source) {
+            auto stages = nlohmann::ordered_json::array();
+            auto warnings = nlohmann::ordered_json::array();
+            const auto show = [&](const nlohmann::ordered_json& page, const std::string& source) {
                 auto db = doujin::connect(path, SQLITE_OPEN_READWRITE);
                 // Database joins and optional prefetch seeding complete before UI notification.
                 const auto event = doujin::chart_job::stage(db.get(), page, period, source, prefetch, now);
@@ -892,9 +891,9 @@ public:
                 try {
                     const auto deadline = std::chrono::steady_clock::now() +
                         std::chrono::seconds(saved.is_null() ? 10 : 0);
-                    Json updated;
+                    nlohmann::ordered_json updated;
                     do {
-                        Json args{{"operation", "site_chart_refresh"}, {"db", path}, {"previous", fetched}};
+                        nlohmann::ordered_json args{{"operation", "site_chart_refresh"}, {"db", path}, {"previous", fetched}};
                         if (request.contains("html")) args["html"] = request["html"];
                         const auto reply = run(args);
                         if (!reply.at("busy").get<bool>()) {
@@ -925,7 +924,7 @@ public:
                                               ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE);
             const auto current = doujin::discovery::snapshot(db.get(), std::string(doujin::discovery::guides));
             const auto snapshot_reply = [](const auto& saved, bool busy, bool updated) {
-                return Json{{"snapshot", saved.page.is_object() ? saved.page : Json()},
+                return nlohmann::ordered_json{{"snapshot", saved.page.is_object() ? saved.page : nlohmann::ordered_json()},
                             {"fetched", saved.fetched}, {"busy", busy}, {"updated", updated}};
             };
             if (operation == "site_chart_snapshot") return snapshot_reply(current, false, false);
@@ -960,7 +959,7 @@ public:
                 return doujin::discovery::search_job_page(db.get(), now, request, browse);
             if (operation == "site_search_job")
                 return doujin::discovery::search_job(db.get(), now, request, browse,
-                    request.value("stream_events", false) ? on_event : std::function<void(const Json&)>{});
+                    request.value("stream_events", false) ? on_event : std::function<void(const nlohmann::ordered_json&)>{});
             return doujin::discovery::chart_page(db.get(), now, request.value("persist", true), fetch);
         }
         const auto flags = SQLITE_OPEN_READWRITE | (operation == "initialize" ? SQLITE_OPEN_CREATE : 0);
@@ -974,7 +973,7 @@ public:
 
 private:
     doujin::IdleGate idle_gate_;
-    Json bangumi_job(const std::string& db_path, const Json& request) {
+    nlohmann::ordered_json bangumi_job(const std::string& db_path, const nlohmann::ordered_json& request) {
         const auto& ids = request.at("ids");
         if (!ids.is_array() || ids.empty() || ids.size() > doujin::bangumi::batch_limit)
             throw std::runtime_error("Bangumi lookup requires one to six release IDs");
@@ -987,18 +986,18 @@ private:
         const auto [output_name, root_key] = canonical_output_and_key(
             std::string(source.begin(), source.end()));
         const auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
-        auto log = Json::array(), references = Json::array(), calls = Json::array();
+        auto log = nlohmann::ordered_json::array(), references = nlohmann::ordered_json::array(), calls = nlohmann::ordered_json::array();
         const auto fixture = request.find("responses");
 #ifdef _WIN32
         // Keep the transport scoped to this job rather than global mutable HTTP state.
         std::unique_ptr<doujin::MediaFireHttp> http;
 #endif
-        const auto fetch = [&](const std::string& path, const Json& body) -> doujin::bangumi::Response {
+        const auto fetch = [&](const std::string& path, const nlohmann::ordered_json& body) -> doujin::bangumi::Response {
             if (fixture != request.end()) {
                 const auto index = calls.size();
                 calls.push_back({{"path", path}, {"body", body}});
                 const auto& reply = fixture->at(index);
-                return {reply.at("status").get<unsigned>(), reply.value("raw", reply.value("json", Json{}).dump())};
+                return {reply.at("status").get<unsigned>(), reply.value("raw", reply.value("json", nlohmann::ordered_json{}).dump())};
             }
 #ifdef _WIN32
             if (!http) http = std::make_unique<doujin::MediaFireHttp>(doujin::http_user_agent, 6000);
@@ -1014,17 +1013,17 @@ private:
             doujin::PublicationLock lock(fs::path(std::u8string(db_path.begin(), db_path.end())));
             const auto published = publish_release(db_path, {{"id", id}, {"output", output_name}, {"root", root_key}});
             for (const auto& entry : published)
-                if (entry.at(1) == true) references.push_back(Json::array({id, entry.at(0)}));
+                if (entry.at(1) == true) references.push_back(nlohmann::ordered_json::array({id, entry.at(0)}));
         }
         return {{"messages", std::move(log)}, {"references", std::move(references)}, {"requests", std::move(calls)}};
     }
 
     // Fetched with its referrer, under the referring page's policy; returns this page's own policy.
-    doujin::discovery::PageFetch site_page(const Json& request, const std::string& url,
+    doujin::discovery::PageFetch site_page(const nlohmann::ordered_json& request, const std::string& url,
                                                   [[maybe_unused]] const std::string& referrer,
                                                   [[maybe_unused]] const std::string& policy) {
         if (request.contains("fixture_pages") || request.contains("html"))
-            return {site_body(request, url), {}, Json::object()};
+            return {site_body(request, url), {}, nlohmann::ordered_json::object()};
 #ifdef _WIN32
         if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
         return site_http_->catalog_page_fetch(url, doujin::catalog_html_limit, doujin::discovery::site_url,
@@ -1034,7 +1033,7 @@ private:
 #endif
     }
 
-    std::string site_body(const Json& request, [[maybe_unused]] const std::string& url) {
+    std::string site_body(const nlohmann::ordered_json& request, [[maybe_unused]] const std::string& url) {
         if (request.contains("fixture_pages")) {
             const auto& pages = request.at("fixture_pages");
             if (!pages.is_object() || pages.size() > 3)
@@ -1061,7 +1060,7 @@ private:
     std::unique_ptr<doujin::CatalogZipRange> zip_;
     std::unique_ptr<doujin::mega::WindowsCipher> mega_cipher_;
 
-    Json open_remote_zip(const Json& args, doujin::CatalogFetch fetch, std::string filename = {}) {
+    nlohmann::ordered_json open_remote_zip(const nlohmann::ordered_json& args, doujin::CatalogFetch fetch, std::string filename = {}) {
         zip_.reset();
         active_zip_ = ZipProvider::none;
         if (!zlib_.load(args.at("host_zlib").get<std::string>())) throw std::runtime_error("Native archive zlib unavailable");
@@ -1078,7 +1077,7 @@ private:
             const auto probe = doujin::archive_inspection::head_probe(*reader, filename,
                 {args.value("headers", false), args.value("cover", false), requests, 96 * 1024});
             auto result = archive_counts(*reader);
-            for (auto it = probe.begin(); it != probe.end(); ++it) result[it.key()] = Json(it.value());
+            for (auto it = probe.begin(); it != probe.end(); ++it) result[it.key()] = nlohmann::ordered_json(it.value());
             if (!filename.empty()) result["filename"] = std::move(filename);
             return result;
         }
@@ -1093,7 +1092,7 @@ private:
         return result;
     }
 
-    Json open_mediafire_zip(const Json& args) {
+    nlohmann::ordered_json open_mediafire_zip(const nlohmann::ordered_json& args) {
         if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
         mega_cipher_.reset();
         auto result = open_remote_zip(args, [this, url = args.at("url").get<std::string>(),
@@ -1110,13 +1109,13 @@ private:
         return result;
     }
 
-    Json open_mega_zip(const Json& args) {
+    nlohmann::ordered_json open_mega_zip(const nlohmann::ordered_json& args) {
         // MEGA API sends the public file HANDLE only; never transmit the fragment key.
         const auto link = doujin::parse_mega_link(args.at("url").get<std::string>());
         if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
         const auto api_url = "https://g.api.mega.co.nz/cs?id=" +
             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        const auto body = Json::array({{{"a", "g"}, {"p", link.handle}, {"g", 1}, {"ssl", 2}}}).dump();
+        const auto body = nlohmann::ordered_json::array({{{"a", "g"}, {"p", link.handle}, {"g", 1}, {"ssl", 2}}}).dump();
         const auto [status, api_reply] = mediafire_->json_request(api_url, body, 65536);
         if (status != 200) throw std::runtime_error("MEGA public-file API returned HTTP " + std::to_string(status));
         auto file = doujin::mega::parse_public_file(api_reply);
@@ -1140,13 +1139,13 @@ private:
         return result;
     }
 
-    Json probe_mediafire_zip(const Json& args) {
+    nlohmann::ordered_json probe_mediafire_zip(const nlohmann::ordered_json& args) {
         if (!zip_) throw std::runtime_error("No open native MediaFire ZIP");
         const auto& members = args.at("members");
         const auto requests = args.at("requests").get<unsigned>();
         if (!members.is_array() || members.size() > 32 || !requests || requests > 64)
             throw std::runtime_error("Invalid native ZIP probe batch");
-        auto observations = Json::array();
+        auto observations = nlohmann::ordered_json::array();
         for (const auto& target : members) {
             const auto offset = target.at(0).get<std::uint64_t>();
             const auto size = target.at(1).get<std::uint64_t>();
@@ -1154,7 +1153,7 @@ private:
             zip_->begin_probe(4096 + 128 * 1024, requests);
             try {
                 const auto data = zip_->member(offset, 4096);
-                observations.push_back(Json(doujin::catalog_audio_prefix(data, suffix, size)));
+                observations.push_back(nlohmann::ordered_json(doujin::catalog_audio_prefix(data, suffix, size)));
             } catch (const doujin::CatalogRangeChanged&) {
                 throw;
             } catch (const doujin::MediaFireRangeError&) {
@@ -1169,11 +1168,11 @@ private:
     }
 #endif
 
-    static std::string read_hex(const Json& request, const char* key, std::size_t limit) {
+    static std::string read_hex(const nlohmann::ordered_json& request, const char* key, std::size_t limit) {
         return doujin::decode_hex(request.at(key).get_ref<const std::string&>(), limit);
     }
 
-    static Json publication_snapshot(const std::string& path, const Json& request) {
+    static nlohmann::ordered_json publication_snapshot(const std::string& path, const nlohmann::ordered_json& request) {
         auto db = doujin::connect(path, SQLITE_OPEN_READONLY);
         // A single read statement observes the release, its selected copy, and tracklists together.
         auto row = doujin::query(db.get(), R"sql(
@@ -1191,7 +1190,7 @@ private:
             ORDER BY (rc.source='doujinstyle' AND rc.current=1) DESC,
                      rc.current DESC, rc.last_seen DESC, c.id
             LIMIT 1
-        )sql", {request.at("id"), request.value("copy_id", Json{}),
+        )sql", {request.at("id"), request.value("copy_id", nlohmann::ordered_json{}),
                 doujin::content::publishable_catalog_formats_json()});
         if (!doujin::next(row.get())) return nullptr;
         const auto url = doujin::string_column(row.get(), 1);
@@ -1200,19 +1199,19 @@ private:
             try { doujin::parse_mega_link(url); }
             catch (const std::runtime_error&) { return nullptr; }
         }
-        auto tracks = Json::array();
+        auto tracks = nlohmann::ordered_json::array();
         // Sorted object keys make track equality independent of the source's field order.
         std::set<nlohmann::json> seen;
         for (const auto& source : nlohmann::json::parse(doujin::string_column(row.get(), 3))) {
             for (const auto& track : source) {
-                if (seen.insert(track).second) tracks.push_back(Json(track));
+                if (seen.insert(track).second) tracks.push_back(nlohmann::ordered_json(track));
             }
         }
-        return Json::array({Json::parse(doujin::string_column(row.get(), 0)), url,
-                            Json::parse(doujin::string_column(row.get(), 2)), std::move(tracks)});
+        return nlohmann::ordered_json::array({nlohmann::ordered_json::parse(doujin::string_column(row.get(), 0)), url,
+                            nlohmann::ordered_json::parse(doujin::string_column(row.get(), 2)), std::move(tracks)});
     }
 
-    static fs::path publication_output(const Json& request) {
+    static fs::path publication_output(const nlohmann::ordered_json& request) {
         const auto name = request.at("output").get<std::string>();
         fs::path path(std::u8string(name.begin(), name.end()));
         if (!path.is_absolute()) throw std::runtime_error("The output path must be absolute");
@@ -1228,7 +1227,7 @@ private:
         return valid_placement(saved, filename) ? saved : std::string{};
     }
 
-    static Json publish_release(const std::string& db_path, const Json& request) {
+    static nlohmann::ordered_json publish_release(const std::string& db_path, const nlohmann::ordered_json& request) {
         const auto snapshot = publication_snapshot(db_path, request);
         if (snapshot.is_null()) return nullptr;
         const auto output = publication_output(request);
@@ -1310,7 +1309,7 @@ private:
     // republish the release from it, so each CUE track's reference carries its own bitrate. Only
     // references whose text changed are returned (for foobar2000 to reload); republishing also
     // heals a stale reference when the catalog already knew.
-    static Json heal_seek_map(const std::string& db_path, const Json& request) {
+    static nlohmann::ordered_json heal_seek_map(const std::string& db_path, const nlohmann::ordered_json& request) {
         const auto& id = request.at("id");
         const auto& crc = request.at("crc32");
         const auto& size = request.at("size");
@@ -1333,16 +1332,16 @@ private:
                 size.get<std::uint64_t>(), doujin::measured::method_version,
                 std::span(reinterpret_cast<const std::uint8_t*>(map.data()), map.size()), now);
         }
-        auto references = Json::array();
+        auto references = nlohmann::ordered_json::array();
         doujin::PublicationLock lock(fs::path(std::u8string(db_path.begin(), db_path.end())));
         const auto published = publish_release(db_path, {{"id", id}, {"output", output_name}, {"root", root_key}});
         if (published.is_array())
             for (const auto& entry : published)
-                if (entry.at(1) == true) references.push_back(Json::array({id, entry.at(0)}));
+                if (entry.at(1) == true) references.push_back(nlohmann::ordered_json::array({id, entry.at(0)}));
         return {{"references", std::move(references)}};
     }
 
-    static Json publish_many(const std::string& db_path, const Json& request) {
+    static nlohmann::ordered_json publish_many(const std::string& db_path, const nlohmann::ordered_json& request) {
         // A single publication lock covers every release in this batch. Keep the
         // existing per-release snapshot and stable filename contracts unchanged.
         (void)publication_output(request);
@@ -1355,11 +1354,11 @@ private:
                 throw std::runtime_error("Publication batch contains an invalid release ID");
         }
         doujin::PublicationLock lock(fs::path(std::u8string(db_path.begin(), db_path.end())));
-        Json results = Json::array();
+        nlohmann::ordered_json results = nlohmann::ordered_json::array();
         std::size_t total = 0, written = 0, skipped = 0;
         for (const auto& id : ids) {
-            Json one = {{"id", id}, {"output", request.at("output")}, {"root", root_key},
-                        {"copy_id", request.value("copy_id", Json())}};
+            nlohmann::ordered_json one = {{"id", id}, {"output", request.at("output")}, {"root", root_key},
+                        {"copy_id", request.value("copy_id", nlohmann::ordered_json())}};
             const auto files = publish_release(db_path, one);
             if (files.is_null()) { ++skipped; continue; }
             for (const auto& entry : files) {
@@ -1368,14 +1367,14 @@ private:
                 const bool changed = entry.at(1).get<bool>();
                 ++total;
                 if (changed) ++written;
-                results.push_back(Json::array({id, entry.at(0), changed}));
+                results.push_back(nlohmann::ordered_json::array({id, entry.at(0), changed}));
             }
         }
         return {{"references", total}, {"written", written},
                 {"skipped_releases", skipped}, {"notifications", std::move(results)}};
     }
 
-    static Json publish(const std::string& db_path, const Json& request) {
+    static nlohmann::ordered_json publish(const std::string& db_path, const nlohmann::ordered_json& request) {
         const auto output = publication_output(request);
         const auto root_key = request.at("root").get<std::string>();
         std::vector<Reference> references;
@@ -1390,7 +1389,7 @@ private:
         return publish_references(db_path, output, root_key, references);
     }
 
-    static Json publish_references(const std::string& db_path, const fs::path& output,
+    static nlohmann::ordered_json publish_references(const std::string& db_path, const fs::path& output,
                                    const std::string& root_key, std::vector<Reference>& references) {
         fs::create_directories(output);
         if (!references.empty() && !root_key.empty()) {
@@ -1421,9 +1420,9 @@ private:
                 }
             }
         }
-        auto result = Json::array();
+        auto result = nlohmann::ordered_json::array();
         for (const auto& reference : references)
-            result.push_back(Json::array({reference.relative, reference.changed}));
+            result.push_back(nlohmann::ordered_json::array({reference.relative, reference.changed}));
         return result;
     }
 
@@ -1680,7 +1679,7 @@ int native_foreground(const std::vector<std::string>& args) {
         options.output = canonical;
         options.root = root;
 
-        Json legacy = Json::array();
+        nlohmann::ordered_json legacy = nlohmann::ordered_json::array();
         if (fs::is_regular_file(cache)) {
             auto prior = doujin::connect(options.db, SQLITE_OPEN_READONLY);
             legacy = doujin::legacy_links::snapshot(prior.get());
@@ -1715,10 +1714,10 @@ int native_foreground(const std::vector<std::string>& args) {
             catch (const std::exception&) { serialized_emit("Artwork cache unavailable; continuing foreground job."); }
         }
         auto read_db = doujin::connect(options.db, SQLITE_OPEN_READONLY);
-        const auto submit = [&](const Json& command, const std::function<void(const Json&)>& event) {
+        const auto submit = [&](const nlohmann::ordered_json& command, const std::function<void(const nlohmann::ordered_json&)>& event) {
             return worker.run(command, event);
         };
-        const auto read_listing = [&](std::int64_t id) -> Json {
+        const auto read_listing = [&](std::int64_t id) -> nlohmann::ordered_json {
             return doujin::document(read_db.get(), "SELECT listing FROM releases WHERE id=?", id);
         };
         const auto schedule_artwork = [&](std::int64_t id, std::string url) {
@@ -1851,7 +1850,7 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         const auto [canonical, root] = canonical_output_and_key(options.output);
         options.output = canonical;
         options.root = root;
-        auto legacy = Json::array();
+        auto legacy = nlohmann::ordered_json::array();
         if (fs::is_regular_file(cache)) {
             auto prior = doujin::connect(options.db, SQLITE_OPEN_READONLY);
             legacy = doujin::legacy_links::snapshot(prior.get());
@@ -1871,10 +1870,10 @@ int native_explicit_archive(const std::vector<std::string>& args) {
                 std::fputc('\n', stdout) == EOF || std::fflush(stdout) != 0)
                 throw std::runtime_error("Native archive progress pipe closed");
         };
-        const auto submit = [&](const Json& request, const std::function<void(const Json&)>& event) {
+        const auto submit = [&](const nlohmann::ordered_json& request, const std::function<void(const nlohmann::ordered_json&)>& event) {
             return worker.run(request, event);
         };
-        const auto read_listing = [&](std::int64_t id) -> Json {
+        const auto read_listing = [&](std::int64_t id) -> nlohmann::ordered_json {
             return doujin::document(reader.get(), "SELECT listing FROM releases WHERE id=?", id);
         };
         if (options.action == doujin::explicit_job::Action::download)
@@ -1936,7 +1935,7 @@ int worker_main(const std::vector<std::string>& args) {
                     throw std::runtime_error("Native idle stdout closed");
             };
             doujin::idle_frontend::run(options,
-                [&](const Json& command, const std::function<void(const Json&)>& event) {
+                [&](const nlohmann::ordered_json& command, const std::function<void(const nlohmann::ordered_json&)>& event) {
                     return worker.run(command, event);
                 }, emit, [&](const std::string& directory, std::int64_t release, const std::string& hex) {
                     write_archive_cover(directory, release, hex);
@@ -1953,7 +1952,7 @@ int worker_main(const std::vector<std::string>& args) {
         try {
             if (args.size() < 5 || args.size() > 4 + doujin::bangumi::batch_limit)
                 throw std::runtime_error("Expected catalog path, output path, and one to six release IDs");
-            auto ids = Json::array();
+            auto ids = nlohmann::ordered_json::array();
             for (std::size_t i = 4; i < args.size(); ++i) {
                 const auto& text = args[i];
                 std::int64_t id = 0;
@@ -1993,8 +1992,8 @@ int worker_main(const std::vector<std::string>& args) {
     // *after* SQLite commits. The last frame for each request is result/error.
     // An interrupted process may leave committed progress but never a false
     // success frame. Consumers must not automatically replay POSTs.
-    const auto frame = [](const Json& value) {
-        const auto bytes = value.dump(-1, ' ', false, Json::error_handler_t::replace);
+    const auto frame = [](const nlohmann::ordered_json& value) {
+        const auto bytes = value.dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
         if (std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size() ||
             std::fputc('\n', stdout) == EOF || std::fflush(stdout) != 0)
             throw std::runtime_error("Catalog event pipe closed");
@@ -2002,26 +2001,26 @@ int worker_main(const std::vector<std::string>& args) {
     std::string line;
     bool oversized = false;
     while (read_catalog_frame(line, oversized)) {
-        Json response;
+        nlohmann::ordered_json response;
         try {
             if (oversized) {
                 std::string{}.swap(line);
                 throw std::runtime_error("Catalog request exceeds the frame limit.");
             }
             if (line.find('\0') != line.npos) throw std::runtime_error("Catalog request contains a raw NUL byte.");
-            auto request = Json::parse(line, [](int depth, Json::parse_event_t, const Json&) {
+            auto request = nlohmann::ordered_json::parse(line, [](int depth, nlohmann::ordered_json::parse_event_t, const nlohmann::ordered_json&) {
                 if (depth > catalog_json_depth_limit)
                     throw std::runtime_error("Catalog request exceeds the JSON nesting limit.");
                 return true;
             });
-            response = Json{{"result", publisher.run(request, [&](const Json& event) {
-                frame(Json{{"event", event}});
+            response = nlohmann::ordered_json{{"result", publisher.run(request, [&](const nlohmann::ordered_json& event) {
+                frame(nlohmann::ordered_json{{"event", event}});
             })}};
-        } catch (const Json::exception&) {
+        } catch (const nlohmann::ordered_json::exception&) {
             // Parser diagnostics can contain pieces of a share URL or its key.
-            response = Json{{"error", "Invalid catalog request or stored catalog data."}};
+            response = nlohmann::ordered_json{{"error", "Invalid catalog request or stored catalog data."}};
         } catch (const std::exception& error) {
-            response = Json{{"error", error.what()}};
+            response = nlohmann::ordered_json{{"error", error.what()}};
         }
         try { frame(response); }
         catch (const std::exception&) { return 3; }

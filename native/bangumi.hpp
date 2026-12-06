@@ -46,7 +46,7 @@ inline void add_event_ids(StringSet& ids, const std::vector<std::string>& values
     }
 }
 
-inline StringSet release_events(const Json& release) {
+inline StringSet release_events(const nlohmann::ordered_json& release) {
     StringSet result;
     add_event_ids(result, projection::strings(get(release, "tags")));
     for (const auto& event : get(release, "events"))
@@ -79,12 +79,12 @@ inline bool overlaps(const StringSet& a, const StringSet& b) {
 }
 
 using Infobox = std::map<std::string, std::vector<std::string>>;
-inline Infobox infobox(const Json& subject) {
+inline Infobox infobox(const nlohmann::ordered_json& subject) {
     Infobox result;
     for (const auto& entry : get(subject, "infobox")) {
         auto key = projection::normalized(text(get(entry, "key")));
         if (key.empty()) continue;
-        const auto append = [&](const Json& field) {
+        const auto append = [&](const nlohmann::ordered_json& field) {
             if (auto value = projection::trim(text(field)); !value.empty()) result[key].push_back(std::move(value));
         };
         const auto& value = get(entry, "value");
@@ -103,12 +103,12 @@ inline std::vector<std::string> values(const Infobox& box, std::initializer_list
     return result;
 }
 
-inline bool same_title(std::string_view normalized, const Json& subject) {
+inline bool same_title(std::string_view normalized, const nlohmann::ordered_json& subject) {
     return projection::normalized(text(get(subject, "name"))) == normalized ||
         projection::normalized(text(get(subject, "name_cn"))) == normalized;
 }
 
-inline Json match(const Json& release, const Json& subject, std::string_view title,
+inline nlohmann::ordered_json match(const nlohmann::ordered_json& release, const nlohmann::ordered_json& subject, std::string_view title,
                   const StringSet& observed, const StringSet& local_events, const std::string& local_date) {
     const auto& type = get(subject, "type");
     if (!type.is_number_integer() || type != 3 || !same_title(title, subject)) return nullptr;
@@ -136,12 +136,12 @@ inline Json match(const Json& release, const Json& subject, std::string_view tit
     if ((!local_events.empty() && !events.empty() && !same_event) || (dates_known && !same_date) ||
         (!catalogs.empty() && !observed.empty() && !same_catalog) || (!same_event && !same_catalog && !same_date) ||
         labels.size() > 1 || catalogs.size() > 1) return nullptr;
-    auto result = Json::object();
+    auto result = nlohmann::ordered_json::object();
     if (!labels.empty()) result["publisher"] = labels.front();
     if (!catalogs.empty()) result["catalog_id"] = *catalogs.begin();
     if (!released.empty()) result["release_date"] = std::move(released);
     events.insert(local_events.begin(), local_events.end());
-    if (auto entries = discovery::events_for(Json(events)); !entries.empty()) result["events"] = std::move(entries);
+    if (auto entries = discovery::events_for(nlohmann::ordered_json(events)); !entries.empty()) result["events"] = std::move(entries);
     return result;
 }
 
@@ -157,27 +157,27 @@ public:
 };
 
 template<typename Fetch>
-Json get_json(Fetch& fetch, const std::string& path, const Json& payload = nullptr) {
+nlohmann::ordered_json get_json(Fetch& fetch, const std::string& path, const nlohmann::ordered_json& payload = nullptr) {
     auto response = fetch(path, payload);
     if (response.status != 200) throw HttpError(response.status);
     if (response.body.size() > body_limit) throw std::runtime_error("Bangumi response exceeded its byte limit");
-    return Json::parse(response.body, [](int depth, Json::parse_event_t, const Json&) {
+    return nlohmann::ordered_json::parse(response.body, [](int depth, nlohmann::ordered_json::parse_event_t, const nlohmann::ordered_json&) {
         if (depth > 64) throw std::runtime_error("Bangumi response exceeds the JSON nesting limit");
         return true;
     });
 }
 
 template<typename Fetch>
-Json find_release(Fetch& fetch, const Json& release, const StringSet& catalogs,
+nlohmann::ordered_json find_release(Fetch& fetch, const nlohmann::ordered_json& release, const StringSet& catalogs,
                   const StringSet& events, const std::string& date) {
     const auto title = text(get(release, "album"));
     const auto normalized = projection::normalized(title);
     if (normalized.empty()) return nullptr;
-    Json search;
+    nlohmann::ordered_json search;
     std::string_view key = "data";
     try {
         search = get_json(fetch, "/v0/search/subjects?limit=8",
-                          {{"keyword", title}, {"sort", "match"}, {"filter", {{"type", Json::array({3})}}}});
+                          {{"keyword", title}, {"sort", "match"}, {"filter", {{"type", nlohmann::ordered_json::array({3})}}}});
     } catch (const HttpError& error) {
         if (error.status != 401 && error.status != 403 && error.status != 404 && error.status != 405) throw;
         search = get_json(fetch, "/search/subject/" + discovery::percent_encode(title) + "?type=3&max_results=8");
@@ -186,7 +186,7 @@ Json find_release(Fetch& fetch, const Json& release, const StringSet& catalogs,
     const auto& hits = get(search, key.data());
     if (!hits.is_array()) return nullptr;
     std::set<std::int64_t> seen;
-    Json result;
+    nlohmann::ordered_json result;
     bool ambiguous = false;
     for (std::size_t i = 0; i < std::min(hits.size(), search_limit); ++i) {
         const auto& hit = hits.at(i);
@@ -204,16 +204,16 @@ Json find_release(Fetch& fetch, const Json& release, const StringSet& catalogs,
     return result;
 }
 
-inline StringSet archive_catalogs(sqlite3* db, const Json& release) {
+inline StringSet archive_catalogs(sqlite3* db, const nlohmann::ordered_json& release) {
     if (auto explicit_code = projection::catalog_number(text(get(release, "catalog_id"))); !explicit_code.empty())
         return {std::move(explicit_code)};
     StringSet tagged, hints;
     auto copies = query(db, "SELECT DISTINCT c.archive FROM copies c JOIN release_copies rc ON c.id=rc.copy_id "
                             "WHERE rc.release_id=? AND c.archive IS NOT NULL AND c.archive<>''", {release.at("id")});
     while (next(copies.get())) {
-        const auto archive = Json::parse(string_column(copies.get(), 0));
+        const auto archive = nlohmann::ordered_json::parse(string_column(copies.get(), 0));
         StringSet codes;
-        const auto collect = [&](const Json& probe) {
+        const auto collect = [&](const nlohmann::ordered_json& probe) {
             for (const auto field : catalog_number_tags)
                 for (const auto& value : projection::strings(get(get(probe, "tags"), field)))
                     if (auto code = projection::catalog_number(value); !code.empty()) codes.insert(std::move(code));
@@ -228,7 +228,7 @@ inline StringSet archive_catalogs(sqlite3* db, const Json& release) {
 }
 
 // Keep the separators and ASCII escaping used for Python's existing evidence hashes.
-inline std::string evidence_json(const Json& values) {
+inline std::string evidence_json(const nlohmann::ordered_json& values) {
     std::string result = "[";
     for (const auto& value : values) {
         if (result.size() > 1) result += ", ";
@@ -240,7 +240,7 @@ inline std::string evidence_json(const Json& values) {
 
 class LookupLease {
 public:
-    LookupLease(sqlite3* db, const Json& id, sqlite3_int64 now) : db_(db),
+    LookupLease(sqlite3* db, const nlohmann::ordered_json& id, sqlite3_int64 now) : db_(db),
         request_{{"provider", "bangumi"}, {"id", id}, {"now", now}, {"expires", now + lease_ttl}} {
         std::random_device random;
         std::array<std::random_device::result_type, 4> entropy{};
@@ -259,7 +259,7 @@ public:
 
     bool held() const { return held_; }
 
-    bool commit(const Json& prior, const Json& record, sqlite3_int64 now) {
+    bool commit(const nlohmann::ordered_json& prior, const nlohmann::ordered_json& record, sqlite3_int64 now) {
         Transaction tx(db_);
         auto owner = query(db_, "SELECT 1 FROM catalog_lookup_claims WHERE provider=? AND release_id=? AND token=?",
                            {request_.at("provider"), request_.at("id"), request_.at("token")});
@@ -276,12 +276,12 @@ public:
 
 private:
     sqlite3* db_;
-    Json request_;
+    nlohmann::ordered_json request_;
     bool held_ = false;
 };
 
 template<typename Fetch, typename Emit>
-void enrich(sqlite3* db, const Json& ids, Fetch fetch, Emit emit) {
+void enrich(sqlite3* db, const nlohmann::ordered_json& ids, Fetch fetch, Emit emit) {
     for (const auto& id : ids) {
         const auto now = unix_seconds();
         const auto release = document(db, "SELECT listing FROM releases WHERE id=?", id);
@@ -292,8 +292,8 @@ void enrich(sqlite3* db, const Json& ids, Fetch fetch, Emit emit) {
         const auto events = release_events(release);
         const auto date = format_release_date(projection::trim(text(get(release, "release_date"))));
         if (catalogs.empty() && events.empty() && date.empty()) continue;
-        const auto stamp = sha256_key(evidence_json(Json::array({release.at("album"), get(release, "artist"),
-            get(release, "album_artist"), get(release, "release_date"), Json(catalogs), Json(events)})));
+        const auto stamp = sha256_key(evidence_json(nlohmann::ordered_json::array({release.at("album"), get(release, "artist"),
+            get(release, "album_artist"), get(release, "release_date"), nlohmann::ordered_json(catalogs), nlohmann::ordered_json(events)})));
         if (stamp.empty()) throw std::runtime_error("Could not hash Bangumi lookup evidence");
         const auto& checked = get(prior, "checked");
         const auto& evidence = get(prior, "evidence");
@@ -303,7 +303,7 @@ void enrich(sqlite3* db, const Json& ids, Fetch fetch, Emit emit) {
         if (!lease.held()) continue;
         const auto current = document(db, "SELECT listing FROM releases WHERE id=?", id);
         if (get(get(current, "external_lookup"), "bangumi") != prior) continue;
-        Json record;
+        nlohmann::ordered_json record;
         try {
             record = find_release(fetch, release, catalogs, events, date);
         } catch (const HttpError& error) {
@@ -316,7 +316,7 @@ void enrich(sqlite3* db, const Json& ids, Fetch fetch, Emit emit) {
         }
         const auto matched = record.is_object();
         if (!matched) {
-            record = truthy(get(prior, "url")) && (evidence.is_null() || evidence == stamp) ? prior : Json::object();
+            record = truthy(get(prior, "url")) && (evidence.is_null() || evidence == stamp) ? prior : nlohmann::ordered_json::object();
         }
         record["checked"] = now;
         record["evidence"] = stamp;
@@ -327,7 +327,7 @@ void enrich(sqlite3* db, const Json& ids, Fetch fetch, Emit emit) {
     }
 }
 
-inline Json idle_candidates(sqlite3* db, sqlite3_int64 now) {
+inline nlohmann::ordered_json idle_candidates(sqlite3* db, sqlite3_int64 now) {
     const auto lookup_sql = std::string(R"sql(
         SELECT r.id FROM releases r
         WHERE COALESCE(json_extract(r.listing, '$.external_lookup.bangumi.checked'), 0) <
@@ -340,7 +340,7 @@ inline Json idle_candidates(sqlite3* db, sqlite3_int64 now) {
         ORDER BY r.id DESC LIMIT ?
     )sql");
     auto rows = query(db, lookup_sql.c_str(), {now - miss_ttl, now - match_ttl, batch_limit});
-    auto result = Json::array();
+    auto result = nlohmann::ordered_json::array();
     while (next(rows.get())) result.push_back(sqlite3_column_int64(rows.get(), 0));
     return result;
 }

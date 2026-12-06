@@ -13,7 +13,6 @@
 #include <string_view>
 
 namespace doujin::browse_step {
-using Json = doujin::Json;
 inline constexpr std::size_t max_relocations = 8;
 inline constexpr std::string_view home = "https://doujinstyle.com/?p=home&page=0";
 
@@ -26,15 +25,15 @@ inline std::int64_t offset(const std::string& url) {
         throw std::runtime_error("Idle browse offset out of range");
     return *parsed;
 }
-inline Json checkpoint(sqlite3* db) {
+inline nlohmann::ordered_json checkpoint(sqlite3* db) {
     auto row = query(db, "SELECT snapshot FROM backfill_checkpoint WHERE id=1");
     if (!next(row.get())) return nullptr;
-    auto result = Json::parse(string_column(row.get(), 0), nullptr, false);
+    auto result = nlohmann::ordered_json::parse(string_column(row.get(), 0), nullptr, false);
     if (!result.is_object()) throw std::runtime_error("Invalid stored browse checkpoint");
     return result;
 }
-inline Json state(const std::string& target, std::string referrer, std::string policy,
-                  Json anchor = nullptr, std::size_t relocations = 0) {
+inline nlohmann::ordered_json state(const std::string& target, std::string referrer, std::string policy,
+                  nlohmann::ordered_json anchor = nullptr, std::size_t relocations = 0) {
     (void)offset(target);
     if (!referrer.empty() && !discovery::site_url(referrer))
         throw std::runtime_error("Invalid idle browse referrer");
@@ -58,11 +57,11 @@ inline Json state(const std::string& target, std::string referrer, std::string p
 // Fetch(url, referrer, policy) returns {HTML bytes, HTTP Referrer-Policy}.
 // A test fetch can supply fixture pages; Windows supplies bounded WinHTTP.
 template<class Fetch>
-Json run(sqlite3* db, std::int64_t now, const Json& requested, Fetch fetch,
+nlohmann::ordered_json run(sqlite3* db, std::int64_t now, const nlohmann::ordered_json& requested, Fetch fetch,
          const std::stop_token& stop = {}) {
     if (stop.stop_requested()) throw std::runtime_error("Native browse cancelled");
     if (now < 0) throw std::runtime_error("Invalid browse observation timestamp");
-    Json current;
+    nlohmann::ordered_json current;
     if (requested.is_null()) {
         auto saved = checkpoint(db);
         if (saved.is_object()) {
@@ -84,12 +83,12 @@ Json run(sqlite3* db, std::int64_t now, const Json& requested, Fetch fetch,
                                     {"message", "Located the oldest observed browse page."}};
             // Reuse the fetched head on the single-page case.
             const auto page = discovery::listing(body.first, 20, true);
-            auto ids = Json::array();
+            auto ids = nlohmann::ordered_json::array();
             for (const auto& row : page.at("releases")) ids.push_back(row.at("id"));
             if (stop.stop_requested()) throw std::runtime_error("Native browse cancelled before commit");
             ingest(db, "page", {{"url", std::string(home)}, {"page", page}, {"now", now},
                 {"checkpoint", {{"url", std::string(home)}, {"referrer", ""}, {"ids", ids},
-                    {"referrer_policy", body.second}, {"complete", true}}}, {"seeds", Json::array()}});
+                    {"referrer_policy", body.second}, {"complete", true}}}, {"seeds", nlohmann::ordered_json::array()}});
             return {{"done", true}, {"state", nullptr}, {"saved", 0},
                 {"message", "Idle backfill reached the newest page."}};
         }
@@ -97,7 +96,7 @@ Json run(sqlite3* db, std::int64_t now, const Json& requested, Fetch fetch,
         if (!requested.is_object()) throw std::runtime_error("Malformed idle browse state");
         current = state(requested.at("target").get<std::string>(),
             requested.at("referrer").get<std::string>(), requested.at("policy").get<std::string>(),
-            requested.value("anchor", Json()), requested.at("relocations").get<std::size_t>());
+            requested.value("anchor", nlohmann::ordered_json()), requested.at("relocations").get<std::size_t>());
     }
     const auto target = current.at("target").get<std::string>();
     const auto referrer = current.at("referrer").get<std::string>();
@@ -106,7 +105,7 @@ Json run(sqlite3* db, std::int64_t now, const Json& requested, Fetch fetch,
     const auto response = fetch(target, referrer, policy);
     const auto page = discovery::listing(response.first, 20, true);
     const auto links = discovery::browse_links(response.first, target, response.second);
-    auto ids = Json::array();
+    auto ids = nlohmann::ordered_json::array();
     for (const auto& row : page.at("releases")) ids.push_back(row.at("id"));
     const auto anchor = current.at("anchor");
     if (anchor.is_array()) {
@@ -115,7 +114,7 @@ Json run(sqlite3* db, std::int64_t now, const Json& requested, Fetch fetch,
             if (!id.is_number_integer() || id <= 0) throw std::runtime_error("Invalid browse checkpoint anchor ID");
             prior.insert(id.get<std::int64_t>());
         }
-        Json overlap = Json::array(), ordered = Json::array();
+        nlohmann::ordered_json overlap = nlohmann::ordered_json::array(), ordered = nlohmann::ordered_json::array();
         for (const auto& id : ids) if (prior.contains(id.get<std::int64_t>())) overlap.push_back(id);
         for (const auto& id : anchor) if (std::find(overlap.begin(), overlap.end(), id) != overlap.end()) ordered.push_back(id);
         if (overlap.size() < std::min<std::size_t>(3, prior.size()) || overlap != ordered) {
@@ -147,13 +146,13 @@ Json run(sqlite3* db, std::int64_t now, const Json& requested, Fetch fetch,
     const auto complete = page_offset == 0;
     if (!complete && !links.contains(std::to_string(page_offset - 1)))
         throw std::runtime_error("Observed navigation does not include the next newer page");
-    const auto next = complete ? Json() : links.at(std::to_string(page_offset - 1));
+    const auto next = complete ? nlohmann::ordered_json() : links.at(std::to_string(page_offset - 1));
     if (stop.stop_requested()) throw std::runtime_error("Native browse cancelled before commit");
     ingest(db, "page", {{"url", target}, {"page", page}, {"now", now},
         {"checkpoint", {{"url", target}, {"referrer", referrer}, {"ids", ids},
-            {"referrer_policy", policy}, {"complete", complete}}}, {"seeds", Json::array()}});
+            {"referrer_policy", policy}, {"complete", complete}}}, {"seeds", nlohmann::ordered_json::array()}});
     return {{"done", complete}, {"saved", page_offset}, {"rows", page.at("rows_on_page")},
-            {"state", complete ? Json() : state(next.at(0).template get<std::string>(), target,
+            {"state", complete ? nlohmann::ordered_json() : state(next.at(0).template get<std::string>(), target,
                 next.at(1).template get<std::string>())},
             {"message", complete ? "Idle backfill reached the newest page." : "Idle catalog page saved."}};
 }

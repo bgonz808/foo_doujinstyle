@@ -13,7 +13,6 @@
 #include <vector>
 
 namespace doujin::index_plan {
-using Json = nlohmann::json;
 inline constexpr std::int64_t retry_ttl = 86400;
 inline constexpr std::int64_t offer_ttl = 30 * 86400;
 inline constexpr std::size_t max_ids = 512;
@@ -23,7 +22,7 @@ inline constexpr std::size_t max_ids = 512;
 // boundary and all candidate URLs must be revalidated here.
 inline bool usable(const std::string& url, const std::string& host, const std::string& offer) {
     if (url.size() > 8192 || offer.size() > 65536) return false;
-    const auto record = Json::parse(offer, nullptr, false);
+    const auto record = nlohmann::json::parse(offer, nullptr, false);
     if (!record.is_object()) return false;
     if (host == "mediafire.com") {
         try { return mediafire_index_url(url, true) || mediafire_index_url(url, false); }
@@ -36,7 +35,7 @@ inline bool usable(const std::string& url, const std::string& host, const std::s
     return false;
 }
 
-inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_offers) {
+inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_t now, bool include_offers) {
     if (!ids.is_array() || ids.empty() || ids.size() > max_ids || now < 0)
         throw std::runtime_error("Invalid catalog indexing job selection");
     std::set<std::int64_t> dedup;
@@ -56,7 +55,7 @@ inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_
             check(db, sqlite3_bind_int64(stmt, first++, id.get<std::int64_t>()));
     };
 
-    auto offers = Json::array();
+    auto offers = nlohmann::json::array();
     if (include_offers) {
         const auto sql = "SELECT id FROM releases WHERE (offer_checked IS NULL OR "
             "(offer_error IS NOT NULL AND offer_checked < ?) OR "
@@ -114,7 +113,7 @@ inline Json select(sqlite3* db, const Json& ids, std::int64_t now, bool include_
     check(db, sqlite3_bind_int64(statement.get(), 1, now - retry_ttl));
     check(db, sqlite3_bind_int64(statement.get(), 2, now - offer_ttl));
     bind_ids(statement.get(), 3);
-    auto archives = Json::array();
+    auto archives = nlohmann::json::array();
     while (next(statement.get())) {
         const auto id = sqlite3_column_int64(statement.get(), 0);
         const auto url = string_column(statement.get(), 1);
