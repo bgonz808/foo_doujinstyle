@@ -101,6 +101,7 @@ std::string release_id_from_filename(std::string_view path);
 std::string release_id_from_reference_path(std::string_view path);
 std::string_view referrer_policy(std::string_view value);
 std::string navigation_referrer(std::string_view source, std::string_view target, std::string_view policy = {});
+std::string navigation_request_headers(std::string_view referring, std::string_view target);
 ContentRange parse_content_range(std::string_view header);
 void validate_url(std::string_view url);
 std::string encode_hex(std::string_view text);

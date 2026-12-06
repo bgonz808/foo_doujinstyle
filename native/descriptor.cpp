@@ -566,6 +566,31 @@ std::string navigation_referrer(std::string_view source, std::string_view target
     return origin + (source[path] == '?' ? "/" : "") + std::string(source.substr(path));
 }
 
+std::string navigation_request_headers(std::string_view referring, std::string_view target) {
+    const auto site = [](std::string_view url) {
+        const auto origin = http_origin(url);
+        auto host = origin.substr(origin.find("://") + 3);
+        host = host.substr(0, host.find(':'));
+        const auto last = host.rfind('.');
+        const auto second = last == host.npos || last == 0 ? host.npos : host.rfind('.', last - 1);
+        return second == host.npos ? host : host.substr(second + 1);
+    };
+    std::string relation = "none";
+    if (!referring.empty()) {
+        validate_url(referring);
+        validate_url(target);
+        relation = http_origin(referring) == http_origin(target) ? "same-origin"
+                 : site(referring) == site(target) ? "same-site" : "cross-site";
+    }
+    return "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n"
+           "Accept-Language: en-US,en;q=0.9,ja;q=0.8\r\n"
+           "Sec-Fetch-Site: " + relation + "\r\n"
+           "Sec-Fetch-Mode: navigate\r\n"
+           "Sec-Fetch-Dest: document\r\n"
+           "Sec-Fetch-User: ?1\r\n"
+           "Upgrade-Insecure-Requests: 1\r\n";
+}
+
 Descriptor parse_descriptor(std::string_view text) {
     if (text.size() > 65536) throw std::runtime_error("descriptor is too large");
     if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
