@@ -136,7 +136,8 @@ inline Json project(const Json& members) {
             member.value("alternate_name", std::string()).size() > 4096)
             throw std::runtime_error("ZIP filename evidence exceeds size limit");
         const bool warning = member.value("name_warning", false);
-        if (!raw.empty() && (raw != [&] {
+        const bool inferred = member.value("encoding", std::string()) == "utf-8-inferred";
+        if (!raw.empty() && (inferred || raw != [&] {
                 static constexpr char digits[] = "0123456789abcdef";
                 std::string hex; hex.reserve(name.size() * 2);
                 for (unsigned char byte : name) { hex.push_back(digits[byte >> 4]); hex.push_back(digits[byte & 15]); }

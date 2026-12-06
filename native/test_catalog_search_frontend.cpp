@@ -66,8 +66,8 @@ int main() {
     auto emit = [&](std::string text) { output.push_back(std::move(text)); };
     const auto totals = run(options, submit, emit,
         [&](std::int64_t) -> Json { return row; },
-        [&](std::int64_t, std::string) {},
-        [&](std::int64_t, std::string) {});
+        [&](std::int64_t, const std::string&) {},
+        [&](std::int64_t, const std::string&) {});
     assert(totals.listings == 1 && totals.references_written == 1);
     assert(totals.releases_with_tracks == 1);
     assert(totals.archives_attempted == 0);
@@ -94,7 +94,7 @@ int main() {
         Options invalid = options;
         invalid.pages = 4;
         (void)run(invalid, broken, emit, [&](std::int64_t) -> Json { return row; },
-                  [&](std::int64_t, std::string) {}, [&](std::int64_t, std::string) {});
+                  [&](std::int64_t, const std::string&) {}, [&](std::int64_t, const std::string&) {});
     } catch (const std::runtime_error&) { rejected = true; }
     assert(rejected);
 }

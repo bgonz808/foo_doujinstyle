@@ -171,7 +171,7 @@ inline Json commit(sqlite3* db, const Completed& finished, std::int64_t now) {
 // during an SQLite transaction, the committed result is still emitted once.
 template<class Fetch, class Report>
 Json run(sqlite3* db, const Json& jobs, const Json& ids, int workers, std::int64_t now,
-         Fetch fetch, Report report, std::stop_token stop = {},
+         Fetch fetch, const Report& report, std::stop_token stop = {},
          bool headers = true, bool cover = false) {
     if (workers < 1 || workers > max_parallel || now < 0)
         throw std::runtime_error("Invalid native archive execution budget");

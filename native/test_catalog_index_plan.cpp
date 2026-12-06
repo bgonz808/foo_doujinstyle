@@ -6,6 +6,18 @@
 #include <string>
 
 int main() {
+    {
+        // Idle reads a directory again when its names were decoded by older rules or show mojibake.
+        using doujin::idle_plan::stale_names;
+        const nlohmann::json stale = {{"inventory", {{{"path", "\xcf\x83\xe2\x95\x96\xc3\xad.m4a"},
+            {"zip_name", {{"raw", "e5b7a12e6d3461"}, {"encoding", "cp437"}}}}}}};
+        const nlohmann::json healed = {{"inventory", {{{"path", "\xe5\xb7\xa1.m4a"},
+            {"zip_name", {{"raw", "e5b7a12e6d3461"}, {"encoding", "utf-8-inferred"}}}}}}};
+        const nlohmann::json garbled = {{"inventory", {{{"path", "Caf\xc3\x83\xc2\xa9.mp3"}}}}};
+        const nlohmann::json broken = {{"inventory", {{{"path", "a.mp3"}, {"zip_name", {{"raw", "zz"}, {"encoding", "cp437"}}}}}}};
+        assert(stale_names(stale) && !stale_names(healed) && stale_names(garbled) && !stale_names(broken));
+        assert(!stale_names(nlohmann::json::object()));
+    }
     const auto db = doujin::connect(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
     auto exec = [&](const char* sql) {
         char* error = nullptr;

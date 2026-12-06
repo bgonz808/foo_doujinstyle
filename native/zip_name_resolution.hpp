@@ -83,6 +83,27 @@ inline bool is_ascii(std::string_view raw) {
     return true;
 }
 
+// Recorded as CP437 by older rules although the bytes are UTF-8: the archive needs re-reading.
+inline bool stale_cp437(std::string_view raw, std::string_view encoding) {
+    return encoding == "cp437" && !is_ascii(raw) && valid_utf8(raw);
+}
+
+// Decoded text that shows the usual marks of the wrong code page: two or more CP437 graphics,
+// Greek or math symbols, or UTF-8 read as Latin-1.
+inline bool looks_mojibake(std::string_view text) {
+    std::vector<std::uint32_t> points;
+    if (!valid_utf8(text, &points)) return false;
+    std::size_t graphics = 0;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto code = points[i];
+        graphics += (code >= 0x2500 && code <= 0x259f) || (code >= 0x0391 && code <= 0x03c9) ||
+                    (code >= 0x2219 && code <= 0x2321);
+        if (code == 0x00c3 && i + 1 < points.size() && points[i + 1] >= 0x0080 && points[i + 1] <= 0x00bf) return true;
+        if (code == 0x00e2 && i + 1 < points.size() && points[i + 1] == 0x20ac) return true;
+    }
+    return graphics >= 2;
+}
+
 inline std::optional<std::string> decode_cp932(std::string_view raw) {
     if (raw.empty()) return {};
 #ifdef _WIN32
@@ -147,6 +168,7 @@ inline std::vector<Resolved> resolve(std::span<const Evidence> input) {
     struct Candidate {
         std::optional<std::string> native;
         std::optional<std::string> unicode;
+        std::optional<std::string> utf8;
         std::optional<std::string> cp932;
         bool warning = false;
         bool japanese = false;
@@ -158,7 +180,9 @@ inline std::vector<Resolved> resolve(std::span<const Evidence> input) {
         Candidate entry;
         entry.native = (record.flags & 0x800) ? decode_utf8(record.raw) : std::nullopt;
         entry.unicode = !record.unicode_path.empty() ? decode_utf8(record.unicode_path) : std::nullopt;
-        const auto cp932 = !(record.flags & 0x800) && !is_ascii(record.raw)
+        // Many tools write UTF-8 names without the UTF-8 flag; valid non-ASCII UTF-8 is read as UTF-8.
+        entry.utf8 = !(record.flags & 0x800) && !is_ascii(record.raw) ? decode_utf8(record.raw) : std::nullopt;
+        const auto cp932 = !(record.flags & 0x800) && !is_ascii(record.raw) && !entry.utf8
             ? decode_cp932(record.raw) : std::nullopt;
         bool kana = false;
         const auto count = cp932 ? japanese_count(*cp932, &kana) : 0;
@@ -178,6 +202,7 @@ inline std::vector<Resolved> resolve(std::span<const Evidence> input) {
         if (item.native) output.push_back({*item.native, "utf-8", item.warning,
                                         item.unicode && *item.unicode != *item.native ? *item.unicode : ""});
         else if (item.unicode) output.push_back({*item.unicode, "unicode-path", item.warning, ""});
+        else if (item.utf8) output.push_back({*item.utf8, "utf-8-inferred", item.warning, ""});
         else if (japanese_archive && item.cp932) output.push_back({*item.cp932, "cp932-inferred", item.warning, ""});
         else output.push_back({decode_cp437(input[at].raw), "cp437", item.warning, ""});
     }

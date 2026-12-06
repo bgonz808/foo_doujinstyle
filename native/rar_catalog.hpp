@@ -177,7 +177,7 @@ inline std::string slashes(std::string name) {
 }
 
 // Empty result: the reader cannot supply the whole header (caller marks the catalog incomplete).
-inline std::string read_exact(const Read& read, std::uint64_t at, std::size_t length, std::string first) {
+inline std::string read_exact(const Read& read, std::uint64_t at, std::size_t length, const std::string& first) {
     if (first.size() >= length) return first.substr(0, length);
     auto full = read(at, length);
     if (full.size() < length) return {};
@@ -202,7 +202,7 @@ inline Catalog walk4(const Read& read, std::uint64_t size, std::size_t max_membe
         const auto flags = static_cast<unsigned>(le(first, 3, 2));
         const auto hsize = static_cast<std::size_t>(le(first, 5, 2));
         if (hsize < 7 || hsize > size - pos) fail("RAR4 header size out of bounds");
-        const auto header = read_exact(read, pos, hsize, std::move(first));
+        const auto header = read_exact(read, pos, hsize, first);
         if (header.empty()) { cat.complete = false; return cat; }
         if ((crc32(std::string_view(header).substr(2)) & 0xffff) != crc) fail("RAR4 header CRC mismatch");
         std::uint64_t add = 0;
@@ -279,7 +279,7 @@ inline Catalog walk5(const Read& read, std::uint64_t size, std::size_t max_membe
         if (header_size == 0 || header_size > max_rar5_header) fail("RAR5 header size out of bounds");
         const auto total = at + static_cast<std::size_t>(header_size);
         if (total > size - pos) fail("RAR header truncated");
-        const auto header = read_exact(read, pos, total, std::move(first));
+        const auto header = read_exact(read, pos, total, first);
         if (header.empty()) { cat.complete = false; return cat; }
         if (crc32(std::string_view(header).substr(4)) != crc) fail("RAR5 header CRC mismatch");
         const auto type = vint(header, at);

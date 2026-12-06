@@ -50,7 +50,7 @@ int main() {
         std::vector<int> reported;
         const auto result = doujin::index_dispatch::run(db.get(), Json::array({1,2,3,4,5,6,7,8}),
             3, 1'000'000,
-            [&](const Task& task, std::stop_token stop) -> Json {
+            [&](const Task& task, const std::stop_token& stop) -> Json {
                 assert(!stop.stop_requested());
                 ++fetched;
                 const auto now = ++active;
@@ -85,7 +85,7 @@ int main() {
         std::stop_source stop;
         int reported = 0;
         const auto result = doujin::index_dispatch::run(db.get(), Json::array({1,2,3,4,5,6,7,8}),
-            2, 1'000'000, [&](const Task& task, std::stop_token) { return good(task); },
+            2, 1'000'000, [&](const Task& task, const std::stop_token&) { return good(task); },
             [&](const Json&) { ++reported; stop.request_stop(); }, stop.get_token());
         assert(result.at("cancelled").get<bool>());
         assert(reported == 1 && result.at("events").size() == 1);
@@ -107,7 +107,7 @@ int main() {
         }, &hook);
         int reported = 0;
         const auto result = doujin::index_dispatch::run(db.get(), Json::array({1,2}),
-            1, 1'000'000, [&](const Task& task, std::stop_token) { return good(task); },
+            1, 1'000'000, [&](const Task& task, const std::stop_token&) { return good(task); },
             [&](const Json&) { ++reported; }, stop.get_token());
         assert(hook.fired && result.at("cancelled").get<bool>());
         assert(reported == 1 && result.at("events").size() == 1);
@@ -119,7 +119,7 @@ int main() {
         int fetched = 0;
         const auto limited = doujin::index_dispatch::run(db.get(), Json::array({1,2,3,4,5,6,7,8}),
             1, 1'000'000,
-            [&](const Task& task, std::stop_token) -> Json {
+            [&](const Task& task, const std::stop_token&) -> Json {
                 ++fetched;
                 assert(task.id == 8);  // SQL selects latest unobserved release first
                 return {{"observation", nullptr}, {"offers", Json::array()},
@@ -132,10 +132,10 @@ int main() {
     }
     {
         auto db = database();
-        for (auto invalid : {Json::array({1,1}), Json::array({-1}), Json::array({100}), Json::array()}) {
+        for (const auto& invalid : {Json::array({1,1}), Json::array({-1}), Json::array({100}), Json::array()}) {
             bool rejected = false;
             try { (void)doujin::index_dispatch::run(db.get(), invalid, 3, 1'000'000,
-                  [](const Task& task, std::stop_token) { return good(task); }, [](const Json&) {}); }
+                  [](const Task& task, const std::stop_token&) { return good(task); }, [](const Json&) {}); }
             catch (const std::runtime_error&) { rejected = true; }
             assert(rejected);
         }

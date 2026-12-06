@@ -128,7 +128,7 @@ Json search_job_page(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch 
 // the earlier pages with their deduplicated release identities intact.
 // The helper owns URL construction, pagination, and stop/continue decisions.
 template<typename Fetch, typename Report>
-Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch, Report report) {
+Json search_job(sqlite3* db, sqlite3_int64 now, const Json& request, Fetch fetch, const Report& report) {
     const auto& original = request.at("query").get_ref<const std::string&>();
     const auto pages = request.at("pages").get<int>();
     if (original.empty() || original.size() > 2048 || pages < 1 || pages > static_cast<int>(search_page_limit))

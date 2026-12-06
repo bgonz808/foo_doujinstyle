@@ -26,6 +26,7 @@ int main() {
     std::vector<Clock::time_point> slots(40);
     {
         std::vector<std::jthread> threads;
+        threads.reserve(slots.size());
         for (std::size_t i = 0; i < slots.size(); ++i)
             threads.emplace_back([&, i] { slots[i] = shared.reserve(t0); });
     }
