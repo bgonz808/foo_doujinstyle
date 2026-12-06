@@ -1262,6 +1262,11 @@ public:
                     }
                 release(*mine, settings);
             } else {
+                // A stream heading into this reader's bytes ends here, whether or not this reader streams.
+                for (auto& stream : streams_)
+                    if (stream.downloading)
+                        if (const auto cut = doujin::stream::cut_before(stream.received, stream.end, at))
+                            stream.end = *cut;
                 start_stream(token, at, sequential, klass, end, demand, settings, window);
             }
         }

@@ -39,6 +39,12 @@ inline std::uint64_t end_before(std::uint64_t start, std::uint64_t end, const st
     return end;
 }
 
+// A stream not yet at `at` ends there when another reader reads at `at`.
+inline std::optional<std::uint64_t> cut_before(std::uint64_t received, std::uint64_t end, std::uint64_t at) {
+    if (received <= at && at < end) return at;
+    return std::nullopt;
+}
+
 // A stream keeps [front, received) and will reach a window past it soon.
 inline bool joins(std::uint64_t at, std::uint64_t front, std::uint64_t received, std::uint64_t window) {
     return front <= at && at < received + window;
