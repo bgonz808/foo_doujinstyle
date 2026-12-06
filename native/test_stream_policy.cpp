@@ -50,6 +50,12 @@ int main() {
     warm.bulk_at_once = false;
     assert(!doujin::stream::should_start(warm, ReadClass::bulk, 0));
 
+    // A run whose length is known up front (an inflater catching up to a CUE track) streams at
+    // once, whatever its class.
+    assert(doujin::stream::should_start(settings, ReadClass::interactive, 0, settings.start_after));
+    assert(!doujin::stream::should_start(settings, ReadClass::interactive, 0, settings.start_after - 1));
+    assert(!doujin::stream::should_start(off, ReadClass::interactive, 0, settings.start_after));
+
     // A stream ends where another stream began: that reader (the next CUE track) has those bytes.
     const std::vector<std::uint64_t> origins{50 * mib, 10 * mib, 200 * mib};
     assert(doujin::stream::end_before(20 * mib, 100 * mib, origins) == 50 * mib);
