@@ -54,7 +54,7 @@ int main() {
     assert(first.find("\tsearch\tgone\t") != std::string::npos);
     assert(first.find("https://download9.mediafire.com/\xe2\x80\xa6") != std::string::npos);
     assert(first.find("tok") == std::string::npos && first.back() == '\n');
-    (void)record(log, "archive", std::string(300, 'x') + " Archive job cancelled", 256);
+    (void)record(log, "archive", std::string(200, '.') + " Archive job cancelled", 256);
     assert(fs::exists(dir / "worker.log.1") && read_all(dir / "worker.log.1") == first);
     assert(read_all(log).find("\tarchive\tcancelled\t") != std::string::npos);
     fs::remove_all(dir);

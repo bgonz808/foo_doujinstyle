@@ -7,6 +7,7 @@
 #include "bangumi.hpp"
 #include "catalog_zip_range.hpp"
 #include "descriptor.hpp"
+#include "failure_report.hpp"
 #include "reference_projection.hpp"
 #include "sha256.hpp"
 #include "mediafire_http.hpp"
@@ -1593,6 +1594,29 @@ void write_archive_cover(const std::string& directory, std::int64_t release, con
                               fs::path(std::u8string(filename.begin(), filename.end())), bytes);
 }
 
+// The failure log sits beside the catalog a job was given (--cache, or Bangumi's catalog argument).
+fs::path failure_log(const std::vector<std::string>& args) {
+    std::string catalog;
+    for (std::size_t i = 1; i + 1 < args.size() && catalog.empty(); ++i)
+        if (args[i] == "--cache") catalog = args[i + 1];
+    if (catalog.empty() && args.size() >= 3 && args[1] == "--bangumi") catalog = args[2];
+    const auto path = fs::path(std::u8string(catalog.begin(), catalog.end()));
+    return path.is_absolute() ? path.parent_path() / "worker.log" : fs::path();
+}
+
+// "<what>: <kind>. Details: <log>"; the masked reason is in the log, never in the message.
+std::string failure_line(std::string_view what, std::string_view job, const std::vector<std::string>& args,
+                         const std::exception& error) {
+    const auto log = failure_log(args);
+    const auto found = log.empty() ? doujin::failure::kind(error.what()) : doujin::failure::record(log, job, error.what());
+    auto line = std::string(what) + ": " + std::string(found) + ".";
+    if (!log.empty()) {
+        const auto text = log.u8string();
+        line += " Details: " + std::string(text.begin(), text.end());
+    }
+    return line + "\n";
+}
+
 int native_foreground(const std::vector<std::string>& args) {
     try {
         doujin::search_frontend::Options options;
@@ -1741,10 +1765,7 @@ int native_foreground(const std::vector<std::string>& args) {
             std::to_string(result.listings) + " releases have published tracks.");
         return 0;
     } catch (const std::exception& exc) {
-        // Provider exceptions may include URLs, secrets or arbitrary HTML.
-        // Redact the diagnostic in the UI; immutable ETW evidence remains local.
-        std::fputs("Search stopped: Foreground operation failed; inspect local diagnostics.\n", stdout);
-        (void)exc;
+        std::fputs(failure_line("Search stopped", "search", args, exc).c_str(), stdout);
         return 2;
     }
 }
@@ -1764,8 +1785,8 @@ int native_catalog_read(const std::vector<std::string>& args) {
                 throw std::runtime_error("output");
         }
         return std::fflush(stdout) == 0 ? 0 : 2;
-    } catch (const std::exception&) {
-        std::fputs("Catalog read unavailable.\n", stderr);
+    } catch (const std::exception& exc) {
+        std::fputs(failure_line("Catalog read unavailable", "catalog read", args, exc).c_str(), stderr);
         return 2;
     }
 }
@@ -1806,8 +1827,8 @@ int native_heal_seek_map(const std::vector<std::string>& args) {
         for (const auto& entry : result.at("references"))
             std::printf("\x19%s\t%s\n", entry.at(0).dump().c_str(), entry.at(1).get_ref<const std::string&>().c_str());
         return std::fflush(stdout) == 0 ? 0 : 2;
-    } catch (const std::exception&) {
-        std::fputs("Seek map heal unavailable.\n", stderr);
+    } catch (const std::exception& exc) {
+        std::fputs(failure_line("Seek map heal unavailable", "seek map heal", args, exc).c_str(), stderr);
         return 2;
     }
 }
@@ -1882,10 +1903,8 @@ int native_explicit_archive(const std::vector<std::string>& args) {
             doujin::explicit_job::repair(options, submit, read_listing, emit,
                 [&](std::int64_t id, const std::string& hex) { write_archive_cover(options.artwork, id, hex); });
         return 0;
-    } catch (const std::exception&) {
-        // Provider exception text can include MEGA keys or signed MediaFire
-        // URLs. Never put it into the Search dialog / exported diagnostics.
-        std::fputs("Archive action stopped: operation failed; see local diagnostics.\n", stdout);
+    } catch (const std::exception& exc) {
+        std::fputs(failure_line("Archive action stopped", "archive action", args, exc).c_str(), stdout);
         return 2;
     }
 }
@@ -1968,8 +1987,8 @@ int worker_main(const std::vector<std::string>& args) {
                 std::printf("\x19%s\t%s\n", entry.at(0).dump().c_str(), entry.at(1).get_ref<const std::string&>().c_str());
             if (std::fflush(stdout) != 0) return 3;
             return 0;
-        } catch (const std::exception&) {
-            std::fputs("Bangumi catalog job could not complete.\n", stderr);
+        } catch (const std::exception& exc) {
+            std::fputs(failure_line("Bangumi catalog job could not complete", "bangumi", args, exc).c_str(), stderr);
             return 2;
         }
     }
