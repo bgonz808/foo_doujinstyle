@@ -2900,6 +2900,7 @@ public:
         if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
+        const doujin::timeline::ReadTimer timer;
         auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::bulk ? doujin::ReadClass::bulk
             : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
@@ -2915,7 +2916,7 @@ public:
             klass = doujin::follower_class(decision);
         }
         const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
-        doujin::timeline::note_delivered(done);
+        timer.done(done);
         if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
         sequential_ = done != 0;
@@ -3114,6 +3115,7 @@ public:
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
         if (buffered_.is_valid()) return buffered_->read(buffer, bytes, abort);
+        const doujin::timeline::ReadTimer timer;
         const auto requested = static_cast<t_size>(std::min<std::uint64_t>(bytes, entry_.size - position_));
         if (!budget_.allow_read(position_, requested)) {
             console::print(("DoujinStyle: decoder startup blocked read at member byte " + std::to_string(position_) +
@@ -3129,6 +3131,7 @@ public:
             done = stored_->read(buffer, requested, abort);
         }
         position_ += done;
+        timer.done(done);
         return done;
     }
 
