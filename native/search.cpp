@@ -3842,10 +3842,29 @@ private:
     }
 
     // Play now runs the default action on the first added track, so the user's settings apply.
-    void to_playlist(const std::vector<int>& rows, bool play) {
+    // Releases without published tracks are indexed first; Play or Add then continues by release ID.
+    void to_playlist(const std::vector<int>& rows, bool play, bool index_first = true) {
+        std::vector<std::wstring> ids, unindexed;
+        for (const int index : rows) {
+            if (index < 0 || static_cast<std::size_t>(index) >= visible_.size()) continue;
+            ids.push_back(visible_row(index).id);
+            if (visible_row(index).tracks.empty()) unindexed.push_back(ids.back());
+        }
+        if (index_first && !unindexed.empty() && index_then_ids_.empty()) {
+            index_then_ids_ = std::move(ids);
+            index_then_play_ = play;
+            index_queue_ = std::move(unindexed);
+            if (process_.value && !idle_running_) {
+                append(L"Indexing starts when the current job ends.");
+                return;
+            }
+            if (idle_running_) finish();
+            start_next_index();
+            return;
+        }
         const auto handles = tracks_of(rows);
         if (handles.get_count() == 0) {
-            append(L"Selected releases have no published tracks yet: index them first.");
+            append(L"Selected releases have no playable tracks; the log above says why.");
             return;
         }
         const auto manager = playlist_manager::get();
@@ -4002,13 +4021,10 @@ private:
         // The menu acts on the selection when the clicked row is in it, else on that row.
         auto rows = selection();
         if (std::find(rows.begin(), rows.end(), item) == rows.end()) rows = {static_cast<int>(item)};
-        bool published = false;
-        for (const int row : rows)
-            if (row >= 0 && static_cast<std::size_t>(row) < visible_.size() && !visible_row(row).tracks.empty()) published = true;
         const auto menu = CreatePopupMenu();
         if (!menu) return;
-        AppendMenuW(menu, published ? MF_STRING : MF_GRAYED, 4, L"&Play now\tEnter");
-        AppendMenuW(menu, published ? MF_STRING : MF_GRAYED, 5, L"&Add to current playlist");
+        AppendMenuW(menu, MF_STRING, 4, L"&Play now\tEnter");
+        AppendMenuW(menu, MF_STRING, 5, L"&Add to current playlist");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 1, L"&Download archive to Downloads");
         AppendMenuW(menu, MF_STRING, 2, L"&Open release\tCtrl+Enter");
@@ -4021,16 +4037,7 @@ private:
         if (selected == 2) open_release_url(id);
         if (selected == 3 && (!process_.value || idle_running_)) {
             if (idle_running_) finish();
-            const auto cache = configured_path(cache_path, default_catalog);
-            track_folder_ = configured_path(export_path, default_output);
-            if (!cache.is_absolute() || !track_folder_.is_absolute())
-                throw std::runtime_error("Set full paths in Preferences → Tools → DoujinStyle.");
-            append(L"Rechecking archive headers for release " + id + L"…");
-            auto arguments = L" --repair-release " + quote_command_arg(id) +
-                L" --output " + quote_command_arg(track_folder_.wstring()) +
-                L" --art-cache " + quote_command_arg((profile_directory() / L"Artwork").wstring());
-            launch_worker(cache, arguments, false);
-            repairing_release_ = id;
+            start_repair(id);
         }
         if (selected != 1) return;
         if (idle_running_) finish();
@@ -4040,6 +4047,41 @@ private:
             return;
         }
         start_download(id);
+    }
+
+    void start_repair(const std::wstring& id) {
+        const auto cache = configured_path(cache_path, default_catalog);
+        track_folder_ = configured_path(export_path, default_output);
+        if (!cache.is_absolute() || !track_folder_.is_absolute())
+            throw std::runtime_error("Set full paths in Preferences → Tools → DoujinStyle.");
+        append(L"Rechecking archive headers for release " + id + L"…");
+        auto arguments = L" --repair-release " + quote_command_arg(id) +
+            L" --output " + quote_command_arg(track_folder_.wstring()) +
+            L" --art-cache " + quote_command_arg((profile_directory() / L"Artwork").wstring());
+        launch_worker(cache, arguments, false);
+        repairing_release_ = id;
+    }
+
+    void start_next_index() {
+        auto id = std::move(index_queue_.front());
+        index_queue_.erase(index_queue_.begin());
+        append(L"Indexing release " + id + L" first…");
+        start_repair(id);
+    }
+
+    // After the last queued release is indexed, the Play or Add that queued them goes ahead.
+    bool continue_index_then_play() {
+        if (!index_queue_.empty()) {
+            start_next_index();
+            return true;
+        }
+        if (index_then_ids_.empty()) return false;
+        const auto ids = std::exchange(index_then_ids_, {});
+        std::vector<int> rows;
+        for (std::size_t index = 0; index < visible_.size(); ++index)
+            if (std::find(ids.begin(), ids.end(), visible_row(index).id) != ids.end()) rows.push_back(static_cast<int>(index));
+        to_playlist(rows, index_then_play_, false);
+        return false;
     }
 
     void start_download(const std::wstring& id) {
@@ -4560,6 +4602,7 @@ private:
         if (refresh_tags) start_tag_suggestions();
         if (index_visible_) refresh_index();
         reload_updated_tracks(updated);
+        if (continue_index_then_play()) return;
         if (!download_queue_.empty()) {
             auto id = std::move(download_queue_.front());
             download_queue_.erase(download_queue_.begin());
@@ -4903,6 +4946,8 @@ private:
     std::size_t search_page_ = 0, search_pages_ = 0;  // page progress while a search fetches
     bool projection_dirty_ = false, facets_dirty_ = false;
     std::vector<std::wstring> download_queue_;
+    std::vector<std::wstring> index_queue_, index_then_ids_;
+    bool index_then_play_ = false;
     Handle job_, process_, read_;
     Handle charts_job_, charts_process_, charts_read_;
     fs::path worker_, art_folder_, track_folder_;
