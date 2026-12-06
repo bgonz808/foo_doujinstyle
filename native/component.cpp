@@ -1716,10 +1716,9 @@ private:
             auto start = doujin::fetch_start(at, read_ahead, klass, block_size);
             auto window = read_ahead ? read_ahead : std::min(wanted, exact_range_limit);
             int reason = read_ahead ? window_reason_.load(std::memory_order_relaxed) : 4;
-            // Playback and conversion reads asked exactly (starts, seeks, an inflater's input) reach as
-            // far as beats another round trip to this host, filling whole cache blocks.
-            if (!read_ahead && reach_percent.get() > 0 && klass != doujin::ReadClass::metadata &&
-                klass != doujin::ReadClass::background) {
+            // Playback and conversion reads (start and seek windows, an inflater's input, streaming
+            // windows) reach as far as beats another round trip to this host, filling whole cache blocks.
+            if (reach_percent.get() > 0 && doujin::reaches(klass)) {
                 const auto key = reuse_key();
                 const auto reached = doujin::link::reach(
                     doujin::link::registry().estimate(key), !doujin::connection_reuse::registry().reuse(key), at, window,

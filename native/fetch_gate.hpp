@@ -63,6 +63,12 @@ inline std::uint64_t class_read_ahead(ReadClass klass, std::uint64_t sequential_
     }
 }
 
+// Playback and conversion reads reach past what they ask (link::reach); metadata and background
+// reads stay as asked.
+inline bool reaches(ReadClass klass) {
+    return klass == ReadClass::interactive || klass == ReadClass::streaming || klass == ReadClass::bulk;
+}
+
 // Where a windowed fetch begins. A start/seek read begins exactly at the start position (aligning
 // down would spend the window on bytes before the track); streaming and background windows
 // align down to the cache block while that stays within the window; exact reads never move.
