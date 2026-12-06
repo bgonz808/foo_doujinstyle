@@ -79,6 +79,13 @@ int main() {
     assert(!doujin::stream::over_budget(settings, 100 * mib - settings.max_lead - settings.keep_behind, 100 * mib));
     assert(doujin::stream::over_budget(settings, 100 * mib - settings.max_lead - settings.keep_behind - 1, 100 * mib));
 
+    // A reader starting ahead of a stream (the next CUE track, read by another converter thread with
+    // or without a stream of its own) cuts that stream at its position; a stream already past it is
+    // joined instead, and one that ends before it is left alone.
+    assert(doujin::stream::cut_before(10 * mib, 100 * mib, 50 * mib).value_or(0) == 50 * mib);
+    assert(!doujin::stream::cut_before(60 * mib, 100 * mib, 50 * mib).has_value());
+    assert(!doujin::stream::cut_before(10 * mib, 100 * mib, 100 * mib).has_value());
+
     // A stream whose readers all left waits grace_seconds for a reader to take it over.
     assert(!doujin::stream::grace_over(settings, settings.grace_seconds - 0.1));
     assert(doujin::stream::grace_over(settings, settings.grace_seconds + 0.1));
