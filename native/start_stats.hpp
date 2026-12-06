@@ -35,7 +35,8 @@ enum class Storage : std::uint8_t { stored, compressed, rar, plain };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
 enum class Kind : std::uint8_t {
-    file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window, unused
+    file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window, unused,
+    refetched, saved
 };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
@@ -71,11 +72,20 @@ inline constexpr std::array<const char*, priors> throughput_category_names{"New 
 // Unused stream bytes: bytes = received, requests = readers that read from the stream.
 inline constexpr std::array<const char*, priors> unused_category_names{"Reader closed", "Reader moved away",
                                                                        "Reader idle", "Stream ended", "", "", "", ""};
+// Refetched bytes: requested again recently (waste) or after eviction (the budget's cost).
+inline constexpr std::array<const char*, priors> refetched_category_names{"Recent duplicate", "Re-read after eviction",
+                                                                          "", "", "", "", "", ""};
+// Saved bytes: one sample per reader as it closes; bytes = all it read, requests = its reads.
+inline constexpr std::array<const char*, priors> saved_category_names{"From cache or a stream", "Joined a read in flight",
+                                                                      "", "", "", "", "", ""};
 inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
                                                                        "Maximum", "Reader's own", "", "", ""};
 
 // Cursor and Window samples are bytes; Throughput is bytes per second; every other kind is microseconds.
-inline bool measures_bytes(Kind kind) { return kind == Kind::cursor || kind == Kind::window || kind == Kind::unused; }
+inline bool measures_bytes(Kind kind) {
+    return kind == Kind::cursor || kind == Kind::window || kind == Kind::unused || kind == Kind::refetched ||
+           kind == Kind::saved;
+}
 inline bool measures_rate(Kind kind) { return kind == Kind::throughput; }
 
 inline bool from_playback(Kind kind) { return kind != Kind::paint; }
@@ -86,7 +96,7 @@ inline std::size_t category_count(Kind kind) {
     case Kind::stage: return 8;
     case Kind::window: case Kind::request: return 5;
     case Kind::throughput: return 3;
-    case Kind::first_byte: return 2;
+    case Kind::first_byte: case Kind::refetched: case Kind::saved: return 2;
     default: return 4;
     }
 }
@@ -101,14 +111,17 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::throughput) return throughput_category_names;
     if (kind == Kind::window) return window_category_names;
     if (kind == Kind::unused) return unused_category_names;
+    if (kind == Kind::refetched) return refetched_category_names;
+    if (kind == Kind::saved) return saved_category_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 13> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+inline constexpr std::array<const char*, 15> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
                                                         "Stage", "Headroom", "Cursor", "Paint", "First byte",
-                                                        "Throughput", "Window", "Unused stream bytes"};
+                                                        "Throughput", "Window", "Unused stream bytes",
+                                                        "Refetched bytes", "Saved bytes"};
 
 // A start that names no track.
 inline constexpr std::uint32_t no_track = std::numeric_limits<std::uint32_t>::max();

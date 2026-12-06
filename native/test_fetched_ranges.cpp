@@ -28,6 +28,16 @@ int main() {
     const auto mixed = ranges.overlap(1000, 3499, t0 + 130s, 60s);
     assert(mixed.recent == 2000 && mixed.older == 500);
 
+    // One fetch over several older ranges takes over all of them.
+    FetchedRanges spread;
+    spread.add(0, 10, t0);
+    spread.add(20, 30, t0 + 10s);
+    spread.add(40, 50, t0 + 20s);
+    spread.add(5, 45, t0 + 200s);
+    const auto spread_all = spread.overlap(0, 50, t0 + 210s, 60s);
+    assert(spread_all.recent == 41 && spread_all.older == 10);
+    assert(spread.size() == 3);
+
     // Bounded: past the cap the oldest ranges are forgotten.
     FetchedRanges small(2);
     small.add(0, 99, t0);
