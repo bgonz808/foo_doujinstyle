@@ -1199,8 +1199,9 @@ public:
 
     // Sequential readers share one long request per run of bytes (hosts that close every connection
     // make each window pay connect, TLS and slow start). Every read reports here.
+    // `demand`: bytes the reader is known to need in order from `at` (0 when unknown).
     void stream_reader(const void* token, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
-                       std::uint64_t end) {
+                       std::uint64_t end, std::uint64_t demand = 0) {
         const auto settings = stream_settings();
         const auto window = stream_window();
         const auto now = std::chrono::steady_clock::now();
@@ -1240,7 +1241,7 @@ public:
                     }
                 release(*mine, settings);
             } else {
-                start_stream(token, at, sequential, klass, end, settings, window);
+                start_stream(token, at, sequential, klass, end, demand, settings, window);
             }
         }
         for (auto& stream : done) stream.thread.join();
@@ -1395,9 +1396,10 @@ private:
 
     // Under cache_mutex_.
     void start_stream(const void* token, std::uint64_t at, std::uint64_t sequential, doujin::ReadClass klass,
-                      std::uint64_t end, const doujin::stream::Settings& settings, std::uint64_t window) {
+                      std::uint64_t end, std::uint64_t demand, const doujin::stream::Settings& settings,
+                      std::uint64_t window) {
         if (!size_ || stats_host_ == doujin::stats::Host::mega || stream_failures_ >= 3 ||
-            !doujin::stream::should_start(settings, klass, sequential))
+            !doujin::stream::should_start(settings, klass, sequential, demand))
             return;
         const auto downloading = static_cast<std::size_t>(
             std::count_if(streams_.begin(), streams_.end(), [](const Stream& stream) { return stream.downloading; }));
@@ -1900,8 +1902,8 @@ private:
         }
     }
     Span tail_{};
-    // Shared by every reader of this archive: 16 MiB total, 1 MiB of it kept for run starts.
-    doujin::SpanCache spans_{16, 16 * stream_block_size, 1024 * 1024};
+    // Shared by every reader of this archive: 16 MiB in blocks, 2 MiB of it for run starts.
+    doujin::SpanCache spans_{block_size, 16 * 1024 * 1024, 2 * 1024 * 1024};
 };
 
 // Archive sessions kept between tracks (session_linger.hpp): the next track of the same archive
@@ -2464,9 +2466,14 @@ private:
             auto input_window = doujin::deflate_input_window(need, playback, sequential, lane.fetched - lane.opened);
             if (klass == doujin::ReadClass::background) input_window = std::min(input_window, doujin::background_window);
             input_window = resource_->sized_window(static_cast<std::size_t>(input_window), klass);
-            if (playback || klass == doujin::ReadClass::bulk)
+            if (playback || klass == doujin::ReadClass::bulk) {
+                const auto demand = entry_.size ? static_cast<std::uint64_t>(static_cast<double>(need) *
+                                                                             static_cast<double>(entry_.packed_size) /
+                                                                             static_cast<double>(entry_.size))
+                                                : need;
                 resource_->stream_reader(&lane, entry_.offset + lane.fetched, lane.fetched - lane.opened, klass,
-                                         entry_.offset + entry_.packed_size);
+                                         entry_.offset + entry_.packed_size, demand);
+            }
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {
                 budget->reject();
