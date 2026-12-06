@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include "units.hpp"
 
 namespace doujin::idle_plan {
 inline constexpr int browse = 1, details = 2, links = 4, zip = 8, tags = 16, covers = 32;
@@ -96,7 +97,7 @@ inline nlohmann::json select(sqlite3* db, int layers, std::int64_t now) {
         nlohmann::json archive = nullptr;
         if (sqlite3_column_type(rows.get(), 4) != SQLITE_NULL) {
             const auto raw = doujin::string_column(rows.get(), 4);
-            if (raw.size() > 2 * 1024 * 1024) continue;
+            if (raw.size() > doujin::mib(2)) continue;
             archive = nlohmann::json::parse(raw, nullptr, false);
         }
         if (!archive.is_object()) archive = nlohmann::json::object();

@@ -167,7 +167,7 @@ private:
             counts_.insert(counts_.begin(), static_cast<std::size_t>(first_ - k), Count{0});
             first_ = k;
         } else if (k >= last()) {
-            counts_.resize(static_cast<std::size_t>(k - first_ + 1), Count{0});
+            counts_.resize(static_cast<std::size_t>(k - first_ + 1), Count{0});  // NOLINT(bugprone-misplaced-widening-cast): k >= last()
         }
     }
 

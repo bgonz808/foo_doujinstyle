@@ -39,7 +39,7 @@ int main() {
     assert(first == 1 && last == Book::kept + 6);
     assert(!book.find(first) && !book.find(first + 5));
     assert(book.find(first + 6) && book.find(last));
-    assert(book.find(last)->text().find("start " + std::to_string(Book::kept + 5)) != std::string::npos);
+    assert(book.find(last)->text().find("start " + std::to_string(Book::kept + 5)) != std::string::npos);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(!book.find(0));
 
     // A start carries its timeline's id into the starts list.

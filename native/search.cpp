@@ -448,7 +448,7 @@ Bitmap decode_image(pfc::com_ptr_t<IWICImagingFactory>& wic, const fs::path& pat
         return {};
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof info.bmiHeader;
-    info.bmiHeader.biWidth = size;
+    info.bmiHeader.biWidth = size;  // NOLINT(bugprone-narrowing-conversions): icon-sized
     info.bmiHeader.biHeight = -static_cast<LONG>(size);
     info.bmiHeader.biPlanes = 1;
     info.bmiHeader.biBitCount = 32;
@@ -478,7 +478,7 @@ HICON site_icon() {
     const auto bitmap = decode_image(wic, profile_directory() / L"Artwork" / L"site-icon.img", size);
     if (!bitmap) return nullptr;
     const auto stride = ((size + 15) / 16) * 2;
-    std::vector<unsigned char> mask_bits(stride * size, 0);
+    std::vector<unsigned char> mask_bits(stride * size, 0);  // NOLINT(bugprone-implicit-widening-of-multiplication-result): icon-sized
     const auto mask = CreateBitmap(static_cast<int>(size), static_cast<int>(size), 1, 1, mask_bits.data());
     if (!mask) return nullptr;
     ICONINFO info{TRUE, 0, 0, mask, bitmap.get()};
@@ -1012,14 +1012,14 @@ public:
         } else {
             text = std::to_wstring(all.total()) + noun;
             if (all.total()) {
-                text += L" \x00b7 median " + value(*all.quantile(0.5));
+                text += L" \x00b7 median " + value(*all.quantile(0.5));  // NOLINT(bugprone-unchecked-optional-access): samples are never NaN
                 // Kaplan-Meier: cancellations as "at least this long" (owner decision 2026-12-04).
                 if (cancelled) {
                     const auto corrected = doujin::stats::km_quantile(all, cancelled_all_, 0.5);
                     text += L" (" + (corrected ? value(*corrected) : std::wstring(L"\x2014")) + L" \x00b7 " +
                             std::to_wstring(cancelled) + L" cancelled)";
                 }
-                text += L" \x00b7 p95 " + value(*all.quantile(0.95));
+                text += L" \x00b7 p95 " + value(*all.quantile(0.95));  // NOLINT(bugprone-unchecked-optional-access): samples are never NaN
             } else if (cancelled) {
                 text += L" \x00b7 " + std::to_wstring(cancelled) + L" cancelled";
             }
@@ -1449,7 +1449,7 @@ private:
             auto label = category_names[prior] + L" " + std::to_wstring(values.total());
             if (what == What::stages && binned_.skipped[prior])
                 label += L" \x00b7 skipped " + std::to_wstring(binned_.skipped[prior]);
-            if (values.total()) label += L" \x00b7 " + value(*values.quantile(0.5));
+            if (values.total()) label += L" \x00b7 " + value(*values.quantile(0.5));  // NOLINT(bugprone-unchecked-optional-access): samples are never NaN
             const int swatch = std::max(text_height - 4, 6);
             const int width = swatch + 4 + extent(label).cx;
             if (x > 0 && x + width > client.right) {
@@ -1482,7 +1482,7 @@ private:
         std::vector<std::size_t> spanned;
         for (std::size_t series = 0; series < boxes.size(); ++series)
             if (boxes[series]) {
-                spans.push_back({boxes[series]->low, boxes[series]->high});
+                spans.push_back({boxes[series]->low, boxes[series]->high});  // NOLINT(bugprone-unchecked-optional-access): checked above
                 spanned.push_back(series);
             }
         const auto packed = doujin::charts::pack_rows(spans, 4);
@@ -2904,7 +2904,7 @@ private:
         ListView_SetExtendedListViewStyle(grid, LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
         const auto get_dpi = reinterpret_cast<UINT(WINAPI*)(HWND)>(
             GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-        dpi_ = get_dpi ? get_dpi(window_) : 96;
+        dpi_ = get_dpi ? get_dpi(window_) : 96;  // NOLINT(bugprone-narrowing-conversions): a DPI
         cover_pixels_ = MulDiv(144, dpi_, 96);
         control(L"STATIC", L"Catalog coverage", SS_NOPREFIX, id_coverage_label, 12, 72, 210, 11);
         control(L"STATIC", L"Idle backfill (next run)", SS_NOPREFIX, id_idle_layers, 12, 36, 126, 12);
@@ -4284,7 +4284,7 @@ private:
         track_folder_ = location_->track_folder;
         SetDlgItemTextW(window_, id_query, location_->query.c_str());
         fill_suggestions();
-        SendDlgItemMessageW(window_, id_pages, CB_SETCURSEL, location_->pages, 0);
+        SendDlgItemMessageW(window_, id_pages, CB_SETCURSEL, location_->pages, 0);  // NOLINT(bugprone-unchecked-optional-access): restore_visit sets it
         rows_ = std::move(entry.rows);
         for (auto& row : rows_) row.tile_image = I_IMAGENONE;
         result_filter_ = std::move(entry.filter);

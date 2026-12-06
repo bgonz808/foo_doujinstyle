@@ -286,8 +286,8 @@ inline ViewPlot lay_out(const stats::Binned& binned, const View& view, int left,
     const auto all = binned.overall ? *binned.overall : all_priors(binned.completed);
     if (all.total()) {
         if (categories > 1) plot.boxes[stats::priors] = box_of(all);  // one category: its row says it all
-        plot.median_x = pixel(*all.quantile(0.5));
-        plot.p95_x = pixel(*all.quantile(0.95));
+        plot.median_x = pixel(*all.quantile(0.5));  // NOLINT(bugprone-unchecked-optional-access): samples are never NaN
+        plot.p95_x = pixel(*all.quantile(0.95));  // NOLINT(bugprone-unchecked-optional-access): samples are never NaN
     }
     if (const auto cancelled = all_priors(binned.cancelled); cancelled.total())
         plot.km_median = stats::km_quantile(all, cancelled, 0.5);

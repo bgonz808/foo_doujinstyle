@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <stdexcept>
+#include "units.hpp"
 
 namespace {
 template <class Fn> void bad(Fn fn) {
@@ -29,7 +30,7 @@ int main() {
              std::string(100, ']')); });
     bad([] { doujin::mega::parse_public_file(R"({"g":"https://a.userstorage.mega.nz/a","s":1,"at":"abc","nested":[[[[[[})"); });
     bad([&] { doujin::mega::range_url(file, file.size, 1); });
-    bad([&] { doujin::mega::range_url(file, 0, 3 * 1024 * 1024); });
+    bad([&] { doujin::mega::range_url(file, 0, doujin::mib(3)); });
 
     // Produce independent AES-ECB keystream using OpenSSL to check unaligned offsets.
     auto link = doujin::parse_mega_link("https://mega.nz/file/PublicID#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");

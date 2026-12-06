@@ -3,9 +3,10 @@
 #include <array>
 #include <cassert>
 #include <vector>
+#include "units.hpp"
 
 int main() {
-    std::vector<unsigned char> audio(2 * 1024 * 1024);
+    std::vector<unsigned char> audio(doujin::mib(2));
     unsigned state = 17;
     for (auto& byte : audio) {
         state = state * 1664525u + 1013904223u;
@@ -37,7 +38,7 @@ int main() {
             const auto chunk = decoder.step(piece, block);
             offset += chunk.consumed;
             if (decoded.empty() && chunk.produced) assert(offset < compressed.size() / 16);
-            decoded.insert(decoded.end(), block.begin(), block.begin() + chunk.produced);
+            decoded.insert(decoded.end(), block.begin(), block.begin() + chunk.produced);  // NOLINT(bugprone-narrowing-conversions): within the block
         }
         assert(decoded == audio);
     };
@@ -63,7 +64,7 @@ int main() {
         inflatePrime,inflateSetDictionary,inflateGetDictionary};
     std::vector<unsigned char> prefix(32768);
     for (std::size_t i=0;i<prefix.size();++i) prefix[i]=static_cast<unsigned char>(i*73u);
-    std::vector<unsigned char> suffix(256*1024);
+    std::vector<unsigned char> suffix(doujin::kib(256));
     for (std::size_t i=0;i<suffix.size();++i) suffix[i]=static_cast<unsigned char>((i/17)%13);
     auto combined=prefix;
     combined.insert(combined.end(),suffix.begin(),suffix.end());

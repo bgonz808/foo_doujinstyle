@@ -56,6 +56,7 @@ inline ContentRange check_mediafire_range(std::string_view range, std::string_vi
 #include <chrono>
 #include <cstdio>
 #include <mutex>
+#include "units.hpp"
 
 namespace doujin {
 // Optional request evidence for native dispatch. A scope belongs to the worker
@@ -262,7 +263,7 @@ public:
             [](std::string_view url) { return mediafire_index_url(url, true); },
             [](HINTERNET request, DWORD status, const std::string& effective) -> nlohmann::json {
                 if (status != 200) return {{"status", status}};
-                const auto page = read(request, 1024 * 1024);
+                const auto page = read(request, doujin::mib(1));
                 const auto link = extract_mediafire_download(page, response_policy(request));
                 const auto base = link.base.empty() ? effective : combine(effective, link.base);
                 const auto target = combine(base, link.href);
@@ -282,7 +283,7 @@ public:
                       std::optional<std::uint64_t> offset, std::uint64_t length, const std::string& validator) {
         const auto start = offset.value_or(0);
         const bool suffix = !offset;
-        if (!length || length > 2 * 1024 * 1024 || start > UINT64_MAX - length)
+        if (!length || length > doujin::mib(2) || start > UINT64_MAX - length)
             throw std::runtime_error("Invalid MediaFire range request");
         auto headers = L"Accept-Encoding: identity\r\nRange: bytes=" + (suffix ? L"-" + std::to_wstring(length)
             : std::to_wstring(start) + L"-" + std::to_wstring(start + length - 1)) + L"\r\n";

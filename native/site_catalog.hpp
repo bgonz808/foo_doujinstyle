@@ -4,12 +4,13 @@
 #include "search_pages.hpp"
 #include "site_offers.hpp"
 #include "catalog_ui_date.hpp"
+#include <chrono>
 
 namespace doujin::discovery {
 inline constexpr sqlite3_int64 listing_ttl = 600;
 // Raise when listing() changes.
 inline constexpr int listing_parser = 1;
-inline constexpr sqlite3_int64 page_keep_seconds = 30 * 24 * 3600;
+inline constexpr sqlite3_int64 page_keep_seconds = std::chrono::seconds{std::chrono::days{30}}.count();
 inline constexpr std::size_t listing_limit = 20;
 
 struct Snapshot {

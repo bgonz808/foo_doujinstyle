@@ -20,13 +20,14 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::measured {
 
 // How points are measured (frame headers confirmed by the next header, from bytes playback read).
 // Bump when that changes: a newer method's map replaces an older one's, never the reverse.
 inline constexpr std::uint32_t method_version = 1;
-inline constexpr std::size_t max_map_bytes = 64 * 1024;
+inline constexpr std::size_t max_map_bytes = doujin::kib(64);
 
 inline constexpr char create_sql[] = R"SQL(
 CREATE TABLE IF NOT EXISTS measured_seek_maps (
@@ -96,7 +97,7 @@ inline bool record(sqlite3* db, std::string_view url, std::string_view member, s
                               detail::same_stream(saved->meta, incoming->meta);
             if (same && method < stored_method) return false;
             if (same && method == stored_method) {
-                points = flac::merge_points(saved->points, points, flac::seektable_capacity(*incoming->meta.padding));
+                points = flac::merge_points(saved->points, points, flac::seektable_capacity(*incoming->meta.padding));  // NOLINT(bugprone-unchecked-optional-access): read_seek_map sets padding
                 if (points == saved->points) return false;
             }
         }

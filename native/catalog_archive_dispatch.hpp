@@ -20,12 +20,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::archive_dispatch {
 inline constexpr std::size_t max_jobs = 2048; // bounded input; terminal events are compact
 inline constexpr int max_parallel = 3;
-inline constexpr std::size_t max_archive_record = 8 * 1024 * 1024;
-inline constexpr std::size_t max_cover_hex = 256 * 1024;
+inline constexpr std::size_t max_archive_record = doujin::mib(8);
+inline constexpr std::size_t max_cover_hex = doujin::kib(256);
 
 struct Task {
     std::int64_t id;

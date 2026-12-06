@@ -6,6 +6,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include "units.hpp"
 
 int main() {
     doujin::MegaLink link{};
@@ -26,7 +27,7 @@ int main() {
             reinterpret_cast<const unsigned char*>(blocks.data()), static_cast<int>(blocks.size())));
         assert(EVP_EncryptFinal_ex(ctx, reinterpret_cast<unsigned char*>(out.data())+count, &extra));
         assert(static_cast<std::size_t>(count+extra)==blocks.size());
-        blocks.resize(static_cast<std::size_t>(count+extra));
+        blocks.resize(static_cast<std::size_t>(count+extra));  // NOLINT(bugprone-misplaced-widening-cast): asserted above
         blocks.assign(out.data(), blocks.size());
         EVP_CIPHER_CTX_free(ctx);
     };
@@ -37,8 +38,8 @@ int main() {
     auto plain = std::string(2500000, '\0');
     for (std::size_t i=0;i<plain.size();++i) plain[i] = static_cast<char>((i*173+i/7)&255);
     auto ciphertext = plain;
-    for (std::size_t at = 0; at < ciphertext.size(); at += 1024*1024) {
-        auto chunk = ciphertext.substr(at, 1024*1024);
+    for (std::size_t at = 0; at < ciphertext.size(); at += doujin::mib(1)) {
+        auto chunk = ciphertext.substr(at, doujin::mib(1));
         doujin::mega::decrypt_range(link, at, chunk, ecb);
         ciphertext.replace(at, chunk.size(), chunk);
     }

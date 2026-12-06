@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include "units.hpp"
 
 namespace doujin {
 // Counts logical requests and compressed input supplied, not physical HTTP bytes.
@@ -9,8 +10,8 @@ namespace doujin {
 // select a different position ceiling and independent byte allowances.
 class DecoderIoBudget {
 public:
-    static constexpr std::uint64_t byte_limit = 4 * 1024 * 1024;
-    static constexpr std::uint64_t compressed_limit = 5 * 1024 * 1024;
+    static constexpr std::uint64_t byte_limit = doujin::mib(4);
+    static constexpr std::uint64_t compressed_limit = doujin::mib(5);
 
     struct Limits {
         std::uint64_t max_position;

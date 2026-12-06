@@ -4,7 +4,7 @@
 
 int main() {
     using namespace doujin;
-    constexpr auto kib = 1024;
+    constexpr std::uint64_t kib = 1024, mib = 1024 * kib;
     assert(deflate_input_window(1, false, false) == 64 * kib);
     assert(deflate_input_window(1, false, true) == 64 * kib);
     assert(deflate_input_window(1, true, false) == 64 * kib);
@@ -44,9 +44,9 @@ int main() {
     tracker.consumed(64 * kib, 64 * kib);
     assert(tracker.read_ahead(128 * kib) == 256 * kib);
     tracker.consumed(128 * kib, 64 * kib);
-    assert(tracker.read_ahead(50 * 1024 * kib) == 0);  // jumped: startup policy again
-    tracker.consumed(50 * 1024 * kib, 64 * kib);
-    assert(tracker.read_ahead(50 * 1024 * kib + 64 * kib) == 0);
+    assert(tracker.read_ahead(50 * mib) == 0);  // jumped: startup policy again
+    tracker.consumed(50 * mib, 64 * kib);
+    assert(tracker.read_ahead(50 * mib + 64 * kib) == 0);
 
     ZipMemberCache cache(2);
     unsigned calls = 0;
@@ -57,8 +57,8 @@ int main() {
     const auto missing = [&]() -> std::optional<ZipMember> { ++calls; return {}; };
     const ZipLocator locator{"track.flac", 12, 1};
     const ZipLocator changed{"track.flac", 12, 2};
-    assert(cache.locate("track.flac", locator, resolve)->offset == 42);
-    assert(cache.locate("track.flac", locator, missing)->offset == 42);
+    assert(cache.locate("track.flac", locator, resolve)->offset == 42);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+    assert(cache.locate("track.flac", locator, missing)->offset == 42);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
     assert(calls == 1);
     assert(!cache.locate("track.flac", changed, missing));
     assert(!cache.locate("track.flac", changed, missing));

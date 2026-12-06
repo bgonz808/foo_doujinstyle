@@ -11,12 +11,12 @@ int main() {
     assert(queue.size() == 200);              // nothing dropped
     assert(!queue.push(10, ""));              // asked for once
     assert(queue.size() == 200);
-    assert(queue.pop()->id == 1 && queue.pop()->id == 2);  // in the order asked
+    assert(queue.pop()->id == 1 && queue.pop()->id == 2);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty; in the order asked
 
     // Covers on screen go first, in the order given; ids not queued are ignored.
     const std::array<std::int64_t, 3> visible{150, 10, 999};
     queue.promote(visible);
-    assert(queue.pop()->id == 150 && queue.pop()->id == 10 && queue.pop()->id == 3);
+    assert(queue.pop()->id == 150 && queue.pop()->id == 10 && queue.pop()->id == 3);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
 
     // A failure is tried once more, at the back; a second failure gives up; a success is final.
     queue.finished(1, false);

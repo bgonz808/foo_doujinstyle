@@ -68,6 +68,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include "units.hpp"
 
 void doujin_lookup_on_playback(std::string id);
 void doujin_heal_release(std::string release);
@@ -120,7 +121,7 @@ DECLARE_FILE_TYPE("DoujinStyle track references", "*.djt");
 namespace {
 constexpr std::string_view archive_prefix = "doujinarchive://";
 constexpr std::string_view member_prefix = "doujinmember://";
-constexpr std::size_t block_size = 256 * 1024;
+constexpr std::size_t block_size = doujin::kib(256);
 constexpr std::size_t stream_block_size = doujin::archive_range_window;
 constexpr std::size_t zip_tail_bytes = 22 + 65535;
 // Indexed outer archives and synthesized single-member envelopes are ZIP containers today.
@@ -517,7 +518,7 @@ std::string winhttp_diagnostics(HINTERNET request) {
     auto append = [&](const char* phase, ULONGLONG start, ULONGLONG end) {
         if (start && end >= start)
             details += std::string(" | ") + phase + " " +
-                doujin::trace_duration(static_cast<double>(end - start) / frequency.QuadPart);
+                doujin::trace_duration(static_cast<double>(end - start) / frequency.QuadPart);  // NOLINT(bugprone-narrowing-conversions): timer frequency
     };
     append("proxy detection", stamp(WinHttpProxyDetectionStart), stamp(WinHttpProxyDetectionEnd));
     append("connection acquire", stamp(WinHttpConnectionAcquireStart), stamp(WinHttpConnectionAcquireEnd));
@@ -1051,7 +1052,7 @@ private:
         std::string page;
         PlaybackClock::time_point first;
         char block[8192];
-        constexpr std::size_t limit = 1024 * 1024;
+        constexpr std::size_t limit = doujin::mib(1);
         while (page.size() < limit) {
             abort.check();
             DWORD got = 0;
@@ -1088,7 +1089,7 @@ private:
                                                             std::to_string(response.status)).c_str());
         std::string metadata;
         std::array<char, 4096> buffer{};
-        while (metadata.size() < 64 * 1024) {
+        while (metadata.size() < doujin::kib(64)) {
             abort.check();
             DWORD count = 0;
             if (!response.read(buffer.data(), static_cast<DWORD>(buffer.size()), &count))
@@ -1096,7 +1097,7 @@ private:
             if (!count) break;
             metadata.append(buffer.data(), count);
         }
-        if (metadata.size() >= 64 * 1024) throw exception_io_data("MEGA public API response was too large");
+        if (metadata.size() >= doujin::kib(64)) throw exception_io_data("MEGA public API response was too large");
         const auto public_file = as_io([&] { return doujin::mega::parse_public_file(metadata); });
         mega_size_ = public_file.size;
         url_ = public_file.endpoint;
@@ -1301,7 +1302,7 @@ private:
             whole = whole || reader.whole;
             if (!fastest || reader.at > fastest->at) fastest = &reader;
         }
-        const auto floor = std::max<std::uint64_t>(2 * largest, 256 * 1024);
+        const auto floor = std::max<std::uint64_t>(2 * largest, doujin::kib(256));
         if (!fastest) return floor;
         const auto listened = std::chrono::duration<double>(now - fastest->joined).count();
         const auto rate = listened >= 0.5 && fastest->at > fastest->joined_at
@@ -1440,7 +1441,7 @@ public:
     void reader_opened() noexcept { resize_cache(++readers_); }
     void reader_closed() noexcept { resize_cache(--readers_); }
     void resize_cache(std::size_t readers) noexcept {
-        constexpr std::uint64_t mib = 1024 * 1024;
+        constexpr std::uint64_t mib = doujin::mib(1);
         const auto budget = doujin::stream::cache_budget(readers, 16 * mib,
             static_cast<std::uint64_t>(cache_per_reader_mib.get()) * mib,
             static_cast<std::uint64_t>(cache_ceiling_mib.get()) * mib);
@@ -1697,7 +1698,7 @@ private:
                                      response.headers_at - response.started).count()), 0);
                 PlaybackClock::time_point first_body{};
                 Bytes piece(block_size);
-                constexpr std::uint64_t sample_bytes = 4 * 1024 * 1024;  // one Throughput sample per 4 MiB read
+                constexpr std::uint64_t sample_bytes = doujin::mib(4);  // one Throughput sample per 4 MiB read
                 std::uint64_t sample_received = 0;
                 SteadyClock::duration sample_time{};
                 std::uint64_t buffered = 0;  // after a pause, bytes the system kept receiving come at once
@@ -2184,7 +2185,7 @@ private:
     }
     Span tail_{};
     // Shared by every reader of this archive: 16 MiB in blocks, 2 MiB of it for run starts.
-    doujin::SpanCache spans_{block_size, 16 * 1024 * 1024, 2 * 1024 * 1024};
+    doujin::SpanCache spans_{block_size, doujin::mib(16), doujin::mib(2)};
 };
 
 // Archive sessions kept between tracks (session_linger.hpp): the next track of the same archive
@@ -2628,7 +2629,7 @@ public:
     explicit IoBudgetExceeded(const char* message) : exception_io_data(message) {}
 };
 
-doujin::CheckpointCacheBudget seek_cache_budget{128 * 1024 * 1024};
+doujin::CheckpointCacheBudget seek_cache_budget{doujin::mib(128)};
 
 class DeflatedMember {
     struct Lane {
@@ -2649,7 +2650,7 @@ class DeflatedMember {
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
-        std::vector<unsigned char> output = std::vector<unsigned char>(64 * 1024);
+        std::vector<unsigned char> output = std::vector<unsigned char>(doujin::kib(64));
     };
 
 public:
@@ -2677,7 +2678,7 @@ public:
 
     void build_checkpoints(threaded_process_status& progress, abort_callback& abort) {
         if (!checkpoints_.can_persist()) throw exception_io_data("Archive supplied no strong revision validator");
-        std::vector<unsigned char> buffer(64 * 1024);
+        std::vector<unsigned char> buffer(doujin::kib(64));
         std::uint64_t checked = 0;
         for (;;) {
             abort.check();
@@ -2990,7 +2991,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                                       const SeekMapSaved& saved = {}, bool* start_known = nullptr) {
     try {
         const auto end = entry.offset + entry.size;
-        std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, 64 * 1024)));
+        std::vector<std::uint8_t> head(static_cast<std::size_t>(std::min<std::uint64_t>(entry.size, doujin::kib(64))));
         if (resource.read_at(entry.offset, head.data(), head.size(), abort, 0, end, stream_block_size, klass) !=
             head.size()) return {};
         const auto meta = doujin::flac::parse_metadata(head);
@@ -3004,7 +3005,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
         auto known = load_seek_map(file, *meta);
         if (learning) {
             // Sparse grid points use at most half the map; the rest stays for exact track starts.
-            const auto spacing = std::max<std::uint64_t>(1024 * 1024, entry.size * 2 / capacity);
+            const auto spacing = std::max<std::uint64_t>(doujin::mib(1), entry.size * 2 / capacity);
             std::vector<std::uint64_t> targets;
             if (frames.end) targets.push_back(*frames.end * meta->sample_rate / 75);
             *learning = std::make_shared<SeekLearning>(*meta, file, capacity, spacing, std::move(targets), saved);
@@ -3018,7 +3019,7 @@ RangeCursor::Overlay cue_seek_overlay(RangeObject& resource, const doujin::ZipMe
                 data.resize(resource.read_at(entry.offset + at, data.data(), n, abort, 0, end, stream_block_size, klass));
                 return data;
             };
-            const auto point = doujin::flac::locate(target, *meta, entry.size, read, 64 * 1024, 24, known);
+            const auto point = doujin::flac::locate(target, *meta, entry.size, read, doujin::kib(64), 24, known);
             if (!point) return {};
             learned = std::find(known.begin(), known.end(), *point) == known.end();
             if (learned) {
@@ -3249,7 +3250,7 @@ doujin::Descriptor read_track(const file::ptr& file, abort_callback& abort, std:
 }
 
 constexpr std::string_view metadata_signature = "DOUJIN-PLAYBACK-METADATA 1\n";
-constexpr std::size_t metadata_limit = 128 * 1024;
+constexpr std::size_t metadata_limit = doujin::kib(128);
 
 bool load_playback_metadata(const std::filesystem::path& path, file_info& output, abort_callback& abort) {
     if (path.empty()) return false;
@@ -3259,7 +3260,7 @@ bool load_playback_metadata(const std::filesystem::path& path, file_info& output
         if (size <= 0 || static_cast<std::uintmax_t>(size) > metadata_limit) return false;
         std::string bytes(static_cast<std::size_t>(size), '\0');
         stream.seekg(0);
-        if (!stream.read(bytes.data(), bytes.size()) || !bytes.starts_with(metadata_signature)) return false;
+        if (!stream.read(bytes.data(), bytes.size()) || !bytes.starts_with(metadata_signature)) return false;  // NOLINT(bugprone-narrowing-conversions): capped by metadata_limit
         stream_reader_memblock_ref reader(bytes.data() + metadata_signature.size(),
                                           bytes.size() - metadata_signature.size());
         file_info_impl recovered;
@@ -3293,7 +3294,7 @@ bool save_playback_metadata(const std::filesystem::path& path, const stream_writ
         std::to_wstring(GetCurrentThreadId()) + L".tmp";
     std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
     stream.write(metadata_signature.data(), metadata_signature.size());
-    stream.write(reinterpret_cast<const char*>(snapshot.m_buffer.get_ptr()), size);
+    stream.write(reinterpret_cast<const char*>(snapshot.m_buffer.get_ptr()), size);  // NOLINT(bugprone-narrowing-conversions): a metadata snapshot
     stream.close();
     if (stream && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
     std::filesystem::remove(temporary, error);
@@ -3336,7 +3337,7 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
             expected = static_cast<std::size_t>(count);
         }
         // The bound is for hostile responses only, not an allocation size.
-        Bytes data(expected ? expected + 1 : std::min<std::size_t>(limit + 1, 256 * 1024));
+        Bytes data(expected ? expected + 1 : std::min<std::size_t>(limit + 1, doujin::kib(256)));
         std::size_t size = 0;
         for (;;) {
             abort.check();
@@ -3418,7 +3419,7 @@ album_art_data_ptr cached_site_picture(const char* name, bool icon, abort_callba
     }
 }
 
-constexpr std::size_t artwork_limit = 4 * 1024 * 1024;
+constexpr std::size_t artwork_limit = doujin::mib(4);
 
 bool archive_image(const void* bytes, std::size_t size) {
     if (cover_image(bytes, size)) return true;
@@ -3595,7 +3596,7 @@ public:
             bytes_ -= entry.picture->size();
             return true;
         });
-        constexpr std::size_t byte_limit = 24 * 1024 * 1024;
+        constexpr std::size_t byte_limit = doujin::mib(24);
         while (!entries_.empty() && (entries_.size() >= 96 || bytes_ + picture->size() > byte_limit)) {
             bytes_ -= entries_.back().picture->size();
             entries_.pop_back();
@@ -4077,7 +4078,7 @@ public:
             if (key == "DURATION_MS") info.set_length(static_cast<double>(value) / 1000.0);
             else if (key == "BITRATE_KBPS") info.info_set_bitrate(static_cast<int>(std::min<std::uint64_t>(value, 1000000)));
             else if (key.ends_with("_BYTES")) info.info_set(key.c_str(), std::to_string(value).c_str());
-            else info.info_set_int(key.c_str(), std::min<std::uint64_t>(value, 0x7fffffff));
+            else info.info_set_int(key.c_str(), std::min<std::uint64_t>(value, 0x7fffffff));  // NOLINT(bugprone-narrowing-conversions): clamped
         }
         fill_release_metadata(info);
         apply_catalog_priority(info, descriptor_, {});
@@ -4549,11 +4550,11 @@ private:
                 playback_deflate_ = fb2k::service_new<DeflateCursor>(playback_member_);
                 source = playback_deflate_;
             } else {
-                source = open_member_cursor(archive_resource_, *budgeted_member_, abort);
+                source = open_member_cursor(archive_resource_, *budgeted_member_, abort);  // NOLINT(bugprone-unchecked-optional-access): set before a budgeted start
             }
         } else {
             const bool seekable = mode == doujin::StartupMode::bounded;
-            budgeted_source_ = fb2k::service_new<BudgetedMemberFile>(archive_resource_, *budgeted_member_,
+            budgeted_source_ = fb2k::service_new<BudgetedMemberFile>(archive_resource_, *budgeted_member_,  // NOLINT(bugprone-unchecked-optional-access): set before a budgeted start
                                                                      playback_member_, seekable);
             source = budgeted_source_;
             console::print(seekable ? "DoujinStyle: bounded decoder startup" :

@@ -7,10 +7,11 @@
 #include <iostream>
 #ifdef DOUJIN_SEEK_TEST_HTTP
 #include <curl/curl.h>
+#include "units.hpp"
 #endif
 
 namespace {
-constexpr std::uint64_t mib = 1024 * 1024;
+constexpr std::uint64_t mib = doujin::mib(1);
 using Bytes = std::vector<unsigned char>;
 
 void test_policy(const std::filesystem::path& folder, const doujin::DeflateApi& api) {
@@ -366,8 +367,8 @@ int main(int argc, char** argv) {
     test_budget(location / "budget", entry, api, location);
     unsigned unaligned = 0;
     for (auto target : {3u, 5u, 7u}) {
-        const auto* point = restarted.at_or_before(target * 1024 * 1024);
-        assert(point && point->output <= target * 1024 * 1024);
+        const auto* point = restarted.at_or_before(target * doujin::kib(1024));
+        assert(point && point->output <= target * doujin::kib(1024));
         unaligned += point->bit_count != 0;
         decode(point, nullptr);
         std::cout << "restored at " << point->output << " of " << audio.size()
@@ -377,6 +378,6 @@ int main(int argc, char** argv) {
     std::ofstream(location / "3.cp", std::ios::binary | std::ios::trunc) << "incomplete record";
     doujin::CheckpointIndex damaged(entry, api, location, "-test");
     const auto* previous = damaged.at_or_before(audio.size());
-    assert(previous && previous->output < 6 * 1024 * 1024);
+    assert(previous && previous->output < doujin::mib(6));
     decode(previous, nullptr);
 }

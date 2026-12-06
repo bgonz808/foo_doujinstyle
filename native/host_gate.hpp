@@ -65,7 +65,7 @@ public:
             host.resume_at = now + std::min(*retry_after, settings_.max_backoff);
             return;
         }
-        host.backoff = host.backoff ? std::min(host.backoff * 2, settings_.max_backoff) : settings_.min_backoff;
+        host.backoff = host.backoff > 0 ? std::min(host.backoff * 2, settings_.max_backoff) : settings_.min_backoff;
         host.resume_at = now + host.backoff;
     }
 

@@ -8,11 +8,12 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include "units.hpp"
 
 namespace doujin::art_queue {
 
 // Bound for hostile responses only.
-inline constexpr std::size_t art_ceiling = 32u * 1024 * 1024;
+inline constexpr std::size_t art_ceiling = doujin::mib(32);
 
 struct Task {
     std::int64_t id;

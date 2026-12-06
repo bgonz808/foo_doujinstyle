@@ -2,6 +2,7 @@
 #include "link_estimate.hpp"
 #include <cassert>
 #include <cmath>
+#include "units.hpp"
 
 namespace {
 bool near(double a, double b) { return std::fabs(a - b) <= 1e-6 * std::max(1.0, std::fabs(b)); }
@@ -62,7 +63,7 @@ int main() {
     {
         // A start or seek read reaches past what was asked by what arrives faster than another round
         // trip would take, and ends on a cache block boundary.
-        constexpr std::uint64_t block = 256 * 1024, maximum = 2 * mib;
+        constexpr std::uint64_t block = doujin::kib(256), maximum = 2 * mib;
         const Estimate unknown;
         assert(reach(unknown, true, 1000, 38575, block, maximum) == block - 1000);  // to the block's end
         Estimate mediafire;

@@ -76,7 +76,7 @@ public:
             if (BCryptDecrypt(key_, reinterpret_cast<PUCHAR>(bytes.data() + at), 16, nullptr,
                     nullptr, 0, reinterpret_cast<PUCHAR>(bytes.data() + at), 16, &written, 0) < 0 || written != 16)
                 throw std::runtime_error("MEGA file attribute decryption failed");
-            for (std::size_t j = 0; j < 16; ++j) bytes[at + j] ^= static_cast<char>(previous[j]);
+            for (std::size_t j = 0; j < 16; ++j) bytes[at + j] ^= static_cast<char>(previous[j]);  // NOLINT(bugprone-narrowing-conversions): byte XOR
             previous = ciphertext;
         }
         return file_name_from_attributes(bytes);

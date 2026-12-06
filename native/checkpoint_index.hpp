@@ -7,9 +7,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include "units.hpp"
 
 namespace doujin {
-inline constexpr std::uint64_t checkpoint_mib = 1024 * 1024;
+inline constexpr std::uint64_t checkpoint_mib = doujin::mib(1);
 
 inline std::uint64_t normalize_checkpoint_mib(std::uint64_t spacing) {
     return std::bit_ceil(std::clamp<std::uint64_t>(spacing, 2, 32));
@@ -20,7 +21,7 @@ public:
     CheckpointIndex(ZipMember entry, DeflateApi api, std::filesystem::path folder = {}, std::string temp_suffix = {},
                     CheckpointCacheBudget* budget = nullptr, std::uint64_t minimum_disk_spacing = 0) :
         entry_(entry), api_(api), folder_(std::move(folder)), temp_suffix_(std::move(temp_suffix)),
-        spacing_(std::max<std::uint64_t>(2 * 1024 * 1024, (std::uint64_t(entry_.size) + 127) / 128)),
+        spacing_(std::max<std::uint64_t>(doujin::mib(2), (std::uint64_t(entry_.size) + 127) / 128)),
         disk_stride_(std::bit_ceil(std::max<std::uint64_t>(1, (minimum_disk_spacing + spacing_ - 1) / spacing_))),
         budget_(budget) {}
 
@@ -50,7 +51,7 @@ public:
         if (load(slot)) return true;
         const auto point = points_.find(slot);
         if (point == points_.end() || !point->second) return false;
-        save(slot, *point->second);
+        save(slot, *point->second);  // NOLINT(bugprone-unchecked-optional-access): checked above
         return load(slot).has_value();
     }
 

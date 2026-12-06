@@ -24,6 +24,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::archive_inspection {
 
@@ -31,7 +32,7 @@ struct Options {
     bool headers = false;
     bool cover = false;
     unsigned member_requests = 12;
-    std::size_t cover_limit = 96 * 1024;
+    std::size_t cover_limit = doujin::kib(96);
 };
 
 // Legacy catalog vocabulary for non-ZIP heads, derived from the content registry.
@@ -46,7 +47,7 @@ inline std::string format(std::string_view magic) {
     }
 }
 
-inline constexpr std::size_t head_probe_bytes = 64 * 1024;
+inline constexpr std::size_t head_probe_bytes = doujin::kib(64);
 
 inline std::string_view evidence_name(content::Evidence evidence) {
     switch (evidence) {
@@ -188,7 +189,7 @@ inline bool cue_member(std::string_view path) {
 
 // Sequential RAR header walk allowance: one small range per member header (headers are
 // interleaved with member data). Walks beyond it are reported as incomplete, never guessed.
-inline constexpr std::size_t rar_walk_bytes = 1024 * 1024;
+inline constexpr std::size_t rar_walk_bytes = doujin::mib(1);
 inline constexpr unsigned rar_walk_requests = 64;
 
 // Stored member bytes [0, want) addressed by the walked data offset; CRC-checked when whole.
@@ -296,7 +297,7 @@ inline nlohmann::ordered_json head_probe(CatalogZipRange& reader, std::string_vi
                             eligible.push_back({0, static_cast<std::size_t>(m.size), i, m.name});
                     }
                     if (const auto target = front_cover(eligible)) {
-                        reader.begin_probe(128 * 1024, options.member_requests);
+                        reader.begin_probe(doujin::kib(128), options.member_requests);
                         try {
                             (void)cover_payload(result, target->name,
                                 rar_small_member(reader, *catalog, catalog->members[target->index]),
@@ -404,7 +405,7 @@ inline nlohmann::ordered_json stats(const CatalogZipRange& reader) {
 // The caller owns the reader and can invoke this for a fixture or a remote
 // provider. No SQLite transactions may remain open during this operation.
 inline nlohmann::ordered_json inspect(CatalogZipRange& reader, Options options = {}) {
-    if (options.member_requests < 1 || options.member_requests > 64 || options.cover_limit > 96 * 1024)
+    if (options.member_requests < 1 || options.member_requests > 64 || options.cover_limit > doujin::kib(96))
         throw std::runtime_error("Invalid ZIP inspection limits");
     nlohmann::ordered_json result{{"archive_bytes", reader.size}, {"format", "zip"}};
     const auto source = records(reader.rows);
@@ -481,7 +482,7 @@ inline nlohmann::ordered_json inspect(CatalogZipRange& reader, Options options =
             eligible.push_back({0, static_cast<std::size_t>(row.size), i, source.at(i).at("filename").get<std::string>()});
         }
         if (const auto target = front_cover(eligible)) {
-            reader.begin_probe(128 * 1024, options.member_requests);
+            reader.begin_probe(doujin::kib(128), options.member_requests);
             try {
                 (void)cover_payload(result, target->name,
                     reader.member(reader.rows.at(target->index).header, options.cover_limit + 1), options.cover_limit);

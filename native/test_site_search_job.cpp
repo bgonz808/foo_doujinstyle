@@ -96,7 +96,7 @@ int main() {
         assert(count("SELECT count(*) FROM pages WHERE url=?", old_search) == 0);
         assert(count("SELECT count(*) FROM page_fetches WHERE url=?", old_search) == 0);
         assert(count("SELECT count(*) FROM pages WHERE url=?", old_chart) == 1);
-        assert(page_keep_seconds == 30 * 24 * 3600);
+        assert(page_keep_seconds == std::chrono::seconds{std::chrono::days{30}}.count());
 
         // A cap stops early.
         asked.clear();

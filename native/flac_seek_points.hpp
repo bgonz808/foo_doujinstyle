@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::flac {
 
@@ -226,7 +227,7 @@ inline std::optional<std::uint32_t> track_bitrate_kbps(std::span<const SeekPoint
 // learned. Memory is bounded: at most `max_frame` undecided bytes are carried; a jump clears them.
 class PassiveLearner {
 public:
-    static constexpr std::size_t max_frame = 128 * 1024;
+    static constexpr std::size_t max_frame = doujin::kib(128);
 
     PassiveLearner(const Metadata& m, std::uint64_t spacing, std::vector<std::uint64_t> targets) :
         meta_(m), spacing_(std::max<std::uint64_t>(spacing, 1)), targets_(std::move(targets)),
@@ -400,8 +401,8 @@ inline std::optional<std::vector<SeekPoint>> decode_seek_map(std::span<const std
     auto saved = read_seek_map(data);
     if (!saved || !m.padding || saved->meta.sample_rate != m.sample_rate ||
         saved->meta.total_samples != m.total_samples || saved->meta.audio_offset != m.audio_offset ||
-        saved->meta.padding->header_offset != m.padding->header_offset ||
-        saved->meta.padding->length != m.padding->length)
+        saved->meta.padding->header_offset != m.padding->header_offset ||  // NOLINT(bugprone-unchecked-optional-access): read_seek_map sets padding
+        saved->meta.padding->length != m.padding->length)  // NOLINT(bugprone-unchecked-optional-access): read_seek_map sets padding
         return std::nullopt;
     return std::move(saved->points);
 }

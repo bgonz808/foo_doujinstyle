@@ -24,7 +24,7 @@ inline std::string percent_encode(std::string_view value, std::string_view reser
     std::string result;
     for (const unsigned char ch : value) {
         if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-            std::string_view("-._~").find(ch) != reserved.npos || reserved.find(ch) != reserved.npos) {
+            std::string_view("-._~").find(ch) != reserved.npos || reserved.find(ch) != reserved.npos) {  // NOLINT(bugprone-narrowing-conversions): ASCII
             result += static_cast<char>(ch);
         } else if (form && ch == ' ') {
             result += '+';
@@ -258,7 +258,7 @@ public:
         if (forms.empty()) error = "No download offer was found";
         for (std::size_t index = 0; index < forms.size(); ++index) {
             const auto slot = forms[index].value("source", "0");
-            const auto number = integer(slot).value();
+            const auto number = integer(slot).value();  // NOLINT(bugprone-unchecked-optional-access): slot validated when parsed
             const auto source = number == 0 ? "doujinstyle" : "doujinstyle:" + std::to_string(number);
             nlohmann::ordered_json diagnostic{{"slot",number},{"stage","form-validation"},{"outcome","failed"}};
             try {

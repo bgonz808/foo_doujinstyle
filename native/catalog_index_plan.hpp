@@ -14,7 +14,7 @@
 
 namespace doujin::index_plan {
 inline constexpr std::int64_t retry_ttl = 86400;
-inline constexpr std::int64_t offer_ttl = 30 * 86400;
+inline constexpr std::int64_t offer_ttl = std::chrono::seconds{std::chrono::days{30}}.count();
 inline constexpr std::size_t max_ids = 512;
 
 // Enforce the same URL rules as archive_download_job, rather than the

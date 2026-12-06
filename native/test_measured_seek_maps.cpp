@@ -39,7 +39,7 @@ Metadata image() {
     return m;
 }
 
-const SeekPoint start1{0, 0, 4096}, start2{107 * 4096, 625000, 4096}, start3{215 * 4096, 2125000, 4096};
+const SeekPoint start1{0, 0, 4096}, start2{std::uint64_t{107} * 4096, 625000, 4096}, start3{std::uint64_t{215} * 4096, 2125000, 4096};
 
 std::vector<std::uint8_t> map_of(std::vector<SeekPoint> points, Metadata m = image()) {
     return doujin::flac::encode_seek_map(m, points);

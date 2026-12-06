@@ -18,6 +18,7 @@
 #include <string_view>
 #include <tuple>
 #include <vector>
+#include "units.hpp"
 
 namespace doujin::zip_inventory {
 
@@ -105,7 +106,7 @@ inline nlohmann::ordered_json project(const nlohmann::ordered_json& members) {
     for (std::size_t i = 0; i < members.size(); ++i) {
         const auto& member = members[i];
         const auto& name = member.at("filename").get_ref<const std::string&>();
-        if (name.size() > 4096 || name.size() > 2 * 1024 * 1024 - total_name_bytes)
+        if (name.size() > 4096 || name.size() > doujin::mib(2) - total_name_bytes)
             throw std::runtime_error("ZIP member names exceed directory budget");
         total_name_bytes += name.size();
         const auto path = path_slashes(name);
@@ -179,7 +180,7 @@ inline nlohmann::ordered_json project(const nlohmann::ordered_json& members) {
             {"unknown_suffixes", std::move(unknown_json)}, {"sidecar_candidates", std::move(selected)},
             {"artwork", std::move(art)}, {"roots", std::move(root_names)},
             {"entry_indices", std::move(entries)}, {"playable_indices", std::move(playable)}};
-    if (report.dump().size() > 16 * 1024 * 1024)
+    if (report.dump().size() > doujin::mib(16))
         throw std::runtime_error("ZIP inventory response exceeds size limit");
     return report;
 }

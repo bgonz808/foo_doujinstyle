@@ -6,6 +6,10 @@ Checks: >
   bugprone-suspicious-semicolon,
   bugprone-use-after-move,
   bugprone-integer-division,
+  bugprone-implicit-widening-of-multiplication-result,
+  bugprone-misplaced-widening-cast,
+  bugprone-narrowing-conversions,
+  bugprone-unchecked-optional-access,
   performance-*,
   -performance-no-int-to-ptr,
   -performance-enum-size

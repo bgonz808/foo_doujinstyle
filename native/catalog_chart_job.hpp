@@ -11,10 +11,11 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <chrono>
 
 namespace doujin::chart_job {
-inline constexpr std::int64_t month_ttl = 6 * 3600;
-inline constexpr std::int64_t all_ttl = 24 * 3600;
+inline constexpr std::int64_t month_ttl = std::chrono::seconds{std::chrono::hours{6}}.count();
+inline constexpr std::int64_t all_ttl = std::chrono::seconds{std::chrono::hours{24}}.count();
 inline std::int64_t ttl(const std::string& period) {
     if (period == "month") return month_ttl;
     if (period == "all") return all_ttl;

@@ -243,7 +243,7 @@ inline nlohmann::ordered_json browse_links(std::string_view body, std::string_vi
             link_policy = "no-referrer";
         else if (const auto selected = referrer_policy(doc.attr(i, "referrerpolicy")); !selected.empty())
             link_policy = std::string(selected);
-        result[std::to_string(*integer(page))] = nlohmann::ordered_json::array({url, link_policy});
+        result[std::to_string(*integer(page))] = nlohmann::ordered_json::array({url, link_policy});  // NOLINT(bugprone-unchecked-optional-access): checked above
     }
     return result;
 }

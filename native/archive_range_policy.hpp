@@ -4,11 +4,12 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include "units.hpp"
 
 namespace doujin {
-inline constexpr std::uint64_t deflate_startup_window = 64 * 1024;
-inline constexpr std::uint64_t deflate_sequential_window = 256 * 1024;
-inline constexpr std::uint64_t archive_range_window = 1024 * 1024;
+inline constexpr std::uint64_t deflate_startup_window = doujin::kib(64);
+inline constexpr std::uint64_t deflate_sequential_window = doujin::kib(256);
+inline constexpr std::uint64_t archive_range_window = doujin::mib(1);
 inline constexpr std::uint64_t coalesced_range_window = 2 * archive_range_window;
 
 // Stored members (RAR/ZIP STORE): request exactly the decoder's demand at startup and right
@@ -16,8 +17,8 @@ inline constexpr std::uint64_t coalesced_range_window = 2 * archive_range_window
 // so far (256 KiB minimum), capped at the coalesced window: fewer round trips while playback
 // flows, and a skip or seek wastes at most one window (memory stays in the span cache bound).
 inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
-    if (sequential_bytes < 128 * 1024) return 0;
-    return std::clamp<std::uint64_t>(sequential_bytes, 256 * 1024, coalesced_range_window);
+    if (sequential_bytes < doujin::kib(128)) return 0;
+    return std::clamp<std::uint64_t>(sequential_bytes, doujin::kib(256), coalesced_range_window);
 }
 
 // Opening request of a session for a stored member addressed by published member data (RAR):
@@ -26,7 +27,7 @@ inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
 inline std::optional<std::pair<std::uint64_t, std::uint64_t>> member_opening_window(std::uint64_t offset,
                                                                                     std::uint64_t packed) {
     if (packed == 0) return std::nullopt;
-    return std::pair{offset, std::min<std::uint64_t>(packed, 128 * 1024)};
+    return std::pair{offset, std::min<std::uint64_t>(packed, doujin::kib(128))};
 }
 
 // Contiguity tracker for one cursor: any non-contiguous read (seek, bisection probe) restarts it.
