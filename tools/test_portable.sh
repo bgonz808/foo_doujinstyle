@@ -34,6 +34,24 @@ if [[ "${PORTABLE_COVERAGE:-0}" == 1 ]]; then
   fi
   export LLVM_PROFILE_FILE="$PWD/build-linux/quality/profiles/%m-%p.profraw"
 fi
+# PORTABLE_SANITIZE=1: first-party C++ under AddressSanitizer, UndefinedBehaviorSanitizer and libstdc++ assertions.
+san=()
+if [[ "${PORTABLE_SANITIZE:-0}" == 1 ]]; then
+  [[ "${PORTABLE_COVERAGE:-0}" != 1 ]] || { echo 'Sanitizers and coverage are separate runs' >&2; exit 2; }
+  # Each canary must be stopped by the check it names, so a flag that stops applying fails the run.
+  canary() {
+    printf '%s\n' "$2" > "build-linux/canary_$1.cpp"
+    "$CXX" "${san[@]}" -std=c++20 -O0 "build-linux/canary_$1.cpp" -o "build-linux/canary_$1"
+    if "build-linux/canary_$1" >/dev/null 2>&1; then echo "Sanitizer check not active: $1" >&2; exit 1; fi
+  }
+  canary address '#include <cstdlib>
+int main(int argc, char**) { int* p = static_cast<int*>(std::malloc(4)); volatile int v = p[argc]; (void)v; std::free(p); return 0; }'
+  canary undefined '#include <climits>
+int main(int argc, char**) { volatile int x = INT_MAX; x = x + argc; return 0; }'
+  canary bounds '#include <vector>
+int main(int argc, char**) { std::vector<int> v; v.reserve(8); volatile int x = v[argc]; (void)x; return 0; }'
+  echo "PORTABLE-METRIC sanitizers=address,undefined,bounds"
+fi
 "$PYTHON" tools/build_identity.py --header build-linux/doujinstyle_build_version.hpp >/dev/null
 "$PYTHON" native/sqlite_source.py build-linux/sqlite
 "$PYTHON" native/unrar_source.py build-linux/unrar
