@@ -46,4 +46,16 @@ int main() {
         assert(names[0].name == "02 \xe5\xb7\xa1\xe3\x82\x8bHarvest.m4a" && names[0].encoding == "utf-8-inferred");
         assert(names[1].encoding == "cp932-inferred");
     }
+    {
+        // Telltales for names decoded by older rules: exact (recorded CP437, raw bytes valid UTF-8)
+        // and by symptom (CP437 graphics and Greek, or UTF-8 read as Latin-1).
+        using doujin::zip_name::stale_cp437;
+        using doujin::zip_name::looks_mojibake;
+        assert(stale_cp437("\xe5\xb7\xa1.m4a", "cp437"));
+        assert(!stale_cp437("\xe5\xb7\xa1.m4a", "utf-8-inferred"));
+        assert(!stale_cp437("\x82\xa0.mp3", "cp437") && !stale_cp437("plain.mp3", "cp437"));
+        assert(looks_mojibake("\xcf\x83\xe2\x95\x96\xc3\xad\xcf\x80\xc3\xa9\xc3\xafHarvest"));  // σ╖íπéïHarvest
+        assert(looks_mojibake("Caf\xc3\x83\xc2\xa9"));                                      // CafÃ©
+        assert(!looks_mojibake("\xe5\xb7\xa1\xe3\x82\x8bHarvest") && !looks_mojibake("Caf\xc3\xa9"));
+    }
 }
