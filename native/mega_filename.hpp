@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -11,6 +12,11 @@ inline std::string archive_suffix(std::string_view bytes) {
     if (bytes.starts_with("7z\xbc\xaf\x27\x1c")) return ".7z";
     if (bytes.starts_with("\x1f\x8b")) return ".gz";
     throw std::runtime_error("Archive has an unsupported or invalid signature");
+}
+
+inline std::string received_suffix(const std::optional<std::string>& suffix) {
+    if (!suffix) throw std::runtime_error("The MEGA file is empty");
+    return *suffix;
 }
 
 inline std::string safe_filename(std::string_view filename, std::string_view id, std::string_view extension) {

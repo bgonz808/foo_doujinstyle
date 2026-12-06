@@ -48,8 +48,9 @@ inline nlohmann::json download(MediaFireHttp& transport, const std::string& url,
         });
     verified.finish();  // NEVER publish before whole-file authentication.
     const auto digest = hash.finish();
-    const auto name = safe_filename(original_name, std::to_string(id), *suffix);
-    const auto saved = target.finish(name, *suffix);
+    const auto extension = received_suffix(suffix);
+    const auto name = safe_filename(original_name, std::to_string(id), extension);
+    const auto saved = target.finish(name, extension);
     const auto bytes = saved.u8string();
     return {{"path", std::string(bytes.begin(), bytes.end())},
             {"filename", name}, {"size", public_file.size}, {"authenticated", true}, {"sha256", digest}};
