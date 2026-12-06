@@ -60,6 +60,13 @@ Image make_image(std::uint32_t frames, std::uint32_t padding) {
 }  // namespace
 
 int main() {
+    {
+        // Sparse grid points use at most half the seek table; a member of 2 GiB or more must not wrap.
+        using doujin::flac::grid_spacing;
+        assert(grid_spacing(3'000'000'000u, 100) == 60'000'000u);
+        assert(grid_spacing(10'000'000u, 100) == doujin::mib(1));
+        assert(grid_spacing(10'000'000u, 0) == doujin::mib(1));
+    }
     using namespace doujin::flac;
     const auto image = make_image(700, 8192);
     const auto metadata = parse_metadata(image.bytes);
