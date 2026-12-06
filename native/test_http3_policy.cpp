@@ -76,4 +76,13 @@ int main() {
     assert(reloaded.limits_json() == R"({"mediafire.com":"HTTP/1.1"})");
     reloaded.load_history("not json");  // ignored
     assert(reloaded.rows().size() == 2);
+
+    // The global limit (HTTP/3 unless set), and the limits handed to the worker process.
+    assert(reloaded.global() == Version::http3);
+    reloaded.set_global(Version::http2);
+    Registry worker;
+    worker.load_worker_limits(reloaded.worker_limits_json());
+    assert(worker.global() == Version::http2 && worker.limit("download3.mediafire.com") == Version::http1_1);
+    worker.load_worker_limits("{}");
+    assert(worker.global() == Version::http3 && !worker.limit("download3.mediafire.com"));
 }
