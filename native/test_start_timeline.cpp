@@ -177,6 +177,17 @@ int main() {
     assert(first_seek == last + 1 && book.find(last) && book.find(first + 6));  // starts all still there
     assert(!book.find(first_seek + 9) && book.find(first_seek + 10) && book.find(last_seek));
 
+    // Distant reads inside compressed members keep theirs on a third shelf.
+    std::uint32_t first_distant = 0;
+    for (std::size_t i = 0; i < Book::kept + 3; ++i) {
+        Trace one;
+        one.add(0, 1, "distant read " + std::to_string(i));
+        const auto id = book.keep(std::move(one), Book::Shelf::distant_reads);
+        if (!first_distant) first_distant = id;
+    }
+    assert(!book.find(first_distant + 2) && book.find(first_distant + 3));
+    assert(book.find(last) && book.find(last_seek));  // starts and seeks untouched
+
     // What the book costs in memory: every kept event and its text; and how many timelines it holds.
     Book costs;
     assert(costs.memory_bytes() == 0 && costs.size() == 0);

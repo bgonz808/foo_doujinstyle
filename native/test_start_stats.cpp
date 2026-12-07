@@ -345,6 +345,27 @@ int main() {
     assert(from_playback(Kind::start_cache) && from_playback(Kind::archive_cursor));
 
     {
+        // Archive cursor samples name the reader that asked and time their own stages.
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[0]) == "Restore");
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[1]) == "Fetch");
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[2]) == "Inflate");
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[3]) == "Wait");
+        assert(std::string_view(stage_names_of(Kind::file_start)[0]) == "Link resolution");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::none)]).empty());
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::playback)]) == "Playback");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::decode)]) == "Other decode");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::metadata)]) == "Metadata");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::background)]) == "Background");
+        StartLog readers;
+        Start sample{4096, static_cast<Prior>(2), Host::mediafire, Storage::compressed, Format::flac, Kind::archive_cursor,
+                     Outcome::completed};
+        sample.reader = Reader::decode;
+        readers.record(sample);
+        const auto rows = readers.details(Slice{}, Pick{});
+        assert(rows.size() == 1 && rows[0].reader == Reader::decode);
+        assert(sizeof(Start) == 72);  // the reader fits the record's padding
+    }
+    {
         // What a log costs in memory: its records, each track's path once, and its histograms.
         StartLog costs;
         const auto empty = costs.memory_bytes();
