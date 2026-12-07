@@ -3083,6 +3083,7 @@ private:
             std::optional<doujin::DeflateCheckpoint> jump;
             auto tier = doujin::ArchiveCursors::Tier::grid;
             const auto otherwise = behind ? 0 : lane->ready;  // where inflating starts without a cursor
+            const auto inflated_before = doujin::archive_cursors().inflated_until(member_key_);
             if (api_.supports_checkpoints()) {
                 ++lookup_count_;
                 checkpoints_.apply_retention();
@@ -3110,9 +3111,11 @@ private:
                 if (restored && jump && point->output > otherwise) doujin::archive_cursors().saved(point->output - otherwise);
             }
             // Archive cursor statistics, recorded once the read has its bytes (read_at).
+            // Without a cursor: missed when the member was inflated past `at` before, else the first pass.
+            const int category = restored ? (sticky ? 0 : 1) : at < inflated_before ? 3 : 2;
             if (distant)
-                *distant = DistantRead{restored ? (sticky ? 0 : 1) : 2, at > lane->ready ? at - lane->ready : 0,
-                                       resource_->range_count(), resource_->body_bytes()};
+                *distant = DistantRead{category, at > lane->ready ? at - lane->ready : 0, resource_->range_count(),
+                                       resource_->body_bytes()};
             if (const auto plan = doujin::ArchiveCursors::plan(lane->ready, at); plan && !lane->jump_target)
                 lane->jump_target = *plan;
         }
@@ -3173,6 +3176,7 @@ private:
         if (chunk.produced) {
             lane.store.commit(chunk.produced);
             lane.ready += chunk.produced;
+            doujin::archive_cursors().note_inflated(member_key_, lane.ready);
         }
         lane.input_used += chunk.consumed;
         if (lane.next_checkpoint != 0) {

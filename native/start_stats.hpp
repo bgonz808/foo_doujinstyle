@@ -87,7 +87,7 @@ inline constexpr std::array<const char*, priors> start_cache_category_names{"All
                                                                             "", "", "", "", ""};
 // Archive cursor: a distant read inside a deflated member, in bytes inflated from where inflating started.
 inline constexpr std::array<const char*, priors> archive_cursor_category_names{"Sticky cursor", "Grid cursor",
-                                                                               "No cursor", "", "", "", "", ""};
+                                                                               "First pass", "Missed", "", "", "", ""};
 inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
                                                                        "Maximum", "Reader's own",
                                                                        "Start or seek reach", "", ""};
@@ -108,7 +108,7 @@ inline std::size_t category_count(Kind kind) {
     case Kind::window: return 6;
     case Kind::outcome: return 7;
     case Kind::request: return 5;
-    case Kind::throughput: case Kind::start_cache: case Kind::archive_cursor: return 3;
+    case Kind::throughput: case Kind::start_cache: return 3;
     case Kind::first_byte: case Kind::refetched: case Kind::saved: return 2;
     default: return 4;
     }

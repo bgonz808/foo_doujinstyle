@@ -281,6 +281,19 @@ public:
         return std::nullopt;
     }
 
+    // How far a member has ever been inflated (kept across shedding and Clear): a read below it without a cursor
+    // missed one that could have been kept; above it, it is the first pass.
+    void note_inflated(const std::string& member, std::uint64_t output) {
+        const std::lock_guard lock(mutex_);
+        auto& until = inflated_[member];
+        until = std::max(until, output);
+    }
+    std::uint64_t inflated_until(const std::string& member) const {
+        const std::lock_guard lock(mutex_);
+        const auto found = inflated_.find(member);
+        return found == inflated_.end() ? 0 : found->second;
+    }
+
     // Bytes a restore did not have to inflate thanks to a point of this cache.
     void saved(std::uint64_t bytes) {
         const std::lock_guard lock(mutex_);
@@ -447,6 +460,7 @@ private:
     mutable std::mutex mutex_;
     std::unordered_map<std::string, Entry> members_;
     std::list<std::string> recent_;  // most recently used first
+    std::unordered_map<std::string, std::uint64_t> inflated_;  // how far each member has been inflated
     std::size_t bytes_ = 0;
     std::array<std::uint64_t, 3> hits_{};
     std::uint64_t not_inflated_ = 0, writes_ = 0;
