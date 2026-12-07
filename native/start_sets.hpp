@@ -204,6 +204,7 @@ public:
         if (learning_) sets_->learn(file_, position_, std::span<const unsigned char>(into, got));
         position_ += got;
         below_ += got;
+        read_below_ += got;
         return got;
     }
 
@@ -211,7 +212,8 @@ public:
     std::uint64_t position() const { return position_; }
     void stop_learning() { learning_ = false; }
     bool learning() const { return learning_; }
-    std::uint64_t served() const { return served_; }  // bytes served from the start sets
+    std::uint64_t served() const { return served_; }     // bytes served from the start sets
+    std::uint64_t below() const { return read_below_; }  // bytes read from the file underneath
     Underneath& underneath() { return underneath_; }
 
 private:
@@ -219,7 +221,7 @@ private:
     std::string file_;
     std::uint64_t size_;
     StartSets* sets_;
-    std::uint64_t position_ = 0, below_ = 0, served_ = 0;  // below_: where the file underneath is
+    std::uint64_t position_ = 0, below_ = 0, served_ = 0, read_below_ = 0;  // below_: where the file underneath is
     bool learning_ = true;
 };
 

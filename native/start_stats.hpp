@@ -36,7 +36,7 @@ enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
 enum class Kind : std::uint8_t {
     file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window, unused,
-    refetched, saved, outcome
+    refetched, saved, outcome, start_cache, archive_cursor
 };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
@@ -82,6 +82,12 @@ inline constexpr std::array<const char*, priors> saved_category_names{"From cach
 inline constexpr std::array<const char*, priors> outcome_category_names{"Succeeded", "Rate limited", "File gone",
                                                                         "Access denied", "Server error",
                                                                         "Connection failed", "Cancelled (seek/stop)", ""};
+// Start cache: a playback start's time to first audio by how much of its reads the start cache served.
+inline constexpr std::array<const char*, priors> start_cache_category_names{"All served", "Partly served", "Not held",
+                                                                            "", "", "", "", ""};
+// Archive cursor: a distant read inside a deflated member, in bytes inflated from where inflating started.
+inline constexpr std::array<const char*, priors> archive_cursor_category_names{"Sticky cursor", "Grid cursor",
+                                                                               "No cursor", "", "", "", "", ""};
 inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
                                                                        "Maximum", "Reader's own",
                                                                        "Start or seek reach", "", ""};
@@ -89,7 +95,7 @@ inline constexpr std::array<const char*, priors> window_category_names{"Link-lim
 // Cursor and Window samples are bytes; Throughput is bytes per second; every other kind is microseconds.
 inline bool measures_bytes(Kind kind) {
     return kind == Kind::cursor || kind == Kind::window || kind == Kind::unused || kind == Kind::refetched ||
-           kind == Kind::saved;
+           kind == Kind::saved || kind == Kind::archive_cursor;
 }
 inline bool measures_rate(Kind kind) { return kind == Kind::throughput; }
 
@@ -102,7 +108,7 @@ inline std::size_t category_count(Kind kind) {
     case Kind::window: return 6;
     case Kind::outcome: return 7;
     case Kind::request: return 5;
-    case Kind::throughput: return 3;
+    case Kind::throughput: case Kind::start_cache: case Kind::archive_cursor: return 3;
     case Kind::first_byte: case Kind::refetched: case Kind::saved: return 2;
     default: return 4;
     }
@@ -121,15 +127,18 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::refetched) return refetched_category_names;
     if (kind == Kind::saved) return saved_category_names;
     if (kind == Kind::outcome) return outcome_category_names;
+    if (kind == Kind::start_cache) return start_cache_category_names;
+    if (kind == Kind::archive_cursor) return archive_cursor_category_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 16> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+inline constexpr std::array<const char*, 18> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
                                                         "Stage", "Headroom", "Cursor", "Paint", "First byte",
                                                         "Throughput", "Window", "Unused stream bytes",
-                                                        "Refetched bytes", "Saved bytes", "Request outcomes"};
+                                                        "Refetched bytes", "Saved bytes", "Request outcomes",
+                                                        "Start cache", "Archive cursor"};
 
 // The outcome category of an HTTP status (Succeeded for 2xx); a 503 with Retry-After is a rate limit.
 inline int outcome_of_status(unsigned status, bool retry_after) {

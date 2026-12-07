@@ -72,7 +72,7 @@ int main() {
         assert(first.read(out.data(), 80'000) == 50'000);  // asks past the end
         first.seek(4096);
         assert(first.read(out.data(), 1000) == 1000);
-        assert(first.underneath().reads == 3 && first.served() == 0);
+        assert(first.underneath().reads == 3 && first.served() == 0 && first.below() == 4096 + 50'000 + 1000);
         first.stop_learning();
         assert(first.read(out.data(), 1000) == 1000);  // read after the start: not learned
         assert(sets.ranges("a") == 2 && sets.bytes() == 5096 + 50'000);
@@ -85,6 +85,7 @@ int main() {
         again.seek(4000);
         assert(again.read(out.data(), 1096) == 1096);
         assert(again.underneath().reads == 0 && again.underneath().seeks == 0 && again.served() == 4096 + 50'000 + 1096);
+        assert(again.below() == 0);
         assert(again.read(out.data(), 100) == 100);  // past what was learned: the file underneath, at the right place
         assert(again.underneath().seeks == 1 && again.underneath().at == 5196);
         assert(std::equal(out.begin(), out.begin() + 100, file.begin() + 5096));

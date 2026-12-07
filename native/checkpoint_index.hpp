@@ -246,13 +246,16 @@ public:
         shed();
     }
 
-    // A copy of the nearest point at or before `target`.
-    std::optional<DeflateCheckpoint> at_or_before(const std::string& member, std::uint64_t target) {
+    // A copy of the nearest point at or before `target`; `sticky`, when given, tells which tier it came from.
+    std::optional<DeflateCheckpoint> at_or_before(const std::string& member, std::uint64_t target,
+                                                  bool* sticky = nullptr) {
         const std::lock_guard lock(mutex_);
         const auto found = members_.find(member);
         if (found == members_.end()) return std::nullopt;
-        const auto* best = nearest(found->second, target);
+        bool from_sticky = false;
+        const auto* best = nearest(found->second, target, &from_sticky);
         if (!best) return std::nullopt;
+        if (sticky) *sticky = from_sticky;
         touch(member);
         return *best;
     }
@@ -300,20 +303,28 @@ private:
     }
 
     // Under mutex_.
-    const DeflateCheckpoint* nearest(const Entry& entry, std::uint64_t target) const {
+    const DeflateCheckpoint* nearest(const Entry& entry, std::uint64_t target, bool* sticky = nullptr) const {
         const DeflateCheckpoint* best = nullptr;
-        if (auto after = entry.sticky.upper_bound(target); after != entry.sticky.begin()) best = &std::prev(after)->second;
+        bool from_sticky = false;
+        if (auto after = entry.sticky.upper_bound(target); after != entry.sticky.begin()) {
+            best = &std::prev(after)->second;
+            from_sticky = true;
+        }
         if (entry.spacing) {
             auto after = entry.grid.upper_bound(target / entry.spacing);
             while (after != entry.grid.begin()) {
                 const auto& point = std::prev(after)->second;
                 if (point.output <= target) {
-                    if (!best || point.output > best->output) best = &point;
+                    if (!best || point.output > best->output) {
+                        best = &point;
+                        from_sticky = false;
+                    }
                     break;
                 }
                 --after;
             }
         }
+        if (sticky) *sticky = from_sticky;
         return best;
     }
 

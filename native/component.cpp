@@ -1236,6 +1236,11 @@ public:
         });
     }
 
+    // Archive cursor statistics: one distant read's inflated bytes, by the cursor it started from.
+    void record_archive_cursor(int category, std::uint64_t bytes) noexcept {
+        record_value(doujin::stats::Kind::archive_cursor, category, bytes, 0);
+    }
+
     // The host's measured throughput (bytes a second), when known (link_estimate.hpp).
     std::optional<double> throughput_estimate() const {
         const auto estimate = doujin::link::registry().estimate(reuse_key());
@@ -2820,13 +2825,16 @@ private:
         if (behind || (api_.supports_checkpoints() && at > lane->ready + block_size)) {
             const doujin::DeflateCheckpoint* point = nullptr;
             std::optional<doujin::DeflateCheckpoint> jump;
+            bool sticky = false;
             if (api_.supports_checkpoints()) {
                 ++lookup_count_;
                 checkpoints_.apply_retention();
                 point = checkpoints_.at_or_before(at);
-                jump = doujin::archive_cursors().at_or_before(member_key_, at);
+                jump = doujin::archive_cursors().at_or_before(member_key_, at, &sticky);
                 if (jump && (!point || jump->output > point->output)) point = &*jump;
+                else sticky = false;
             }
+            bool restored = false;
             if (behind || (point && point->output > lane->ready + block_size)) {
                 const auto prior_input = lane->fetched;
                 if (resumed_) resource_->end_stream(resumed_.get());
@@ -2838,7 +2846,10 @@ private:
                                       : "DoujinStyle: re-inflating from the member's start for member byte " +
                                             std::to_string(at)).c_str());
                 lane = resumed_.get();
+                restored = point != nullptr;
             }
+            // Archive cursor statistics: the bytes this distant read inflates, and the cursor it starts from.
+            resource_->record_archive_cursor(restored ? (sticky ? 0 : 1) : 2, at > lane->ready ? at - lane->ready : 0);
             if (const auto plan = doujin::ArchiveCursors::plan(lane->ready, at); plan && !lane->jump_target)
                 lane->jump_target = *plan;
         }
@@ -3050,6 +3061,8 @@ public:
     bool get_content_type(pfc::string_base& type) override { return inner_->get_content_type(type); }
     t_filetimestamp get_timestamp(abort_callback& abort) override { return inner_->get_timestamp(abort); }
     void stop_learning() { reader_.stop_learning(); }
+    std::uint64_t served() { return reader_.served(); }
+    std::uint64_t below() { return reader_.below(); }
 
 private:
     doujin::StartSetReader<Underneath> reader_;
@@ -4731,6 +4744,7 @@ public:
             first_audio_ = false;
             start_pending_ = false;  // recorded below as completed
             stage_trace_.work->close();
+            record_start_cache();
             if (playback_deflate_.is_valid()) playback_deflate_->start_coalescing();
             if (budgeted_source_.is_valid()) budgeted_source_->permit_playback_reads();
             if (archive_resource_ && metadata_pending_) archive_resource_->report("first decoded audio");
@@ -4787,6 +4801,18 @@ public:
                                 std::filesystem::path(reinterpret_cast<const char8_t*>(native.c_str())).parent_path(),
                                 descriptor_.release_id, descriptor_.url, descriptor_.member,
                                 doujin::start_sets().extents(start_set_key_), start_set_size_});
+    }
+
+    // Start cache statistics: this start's time to first audio by how much of its reads the start cache served.
+    void record_start_cache() {
+        if (!start_set_file_.is_valid()) return;
+        const auto served = start_set_file_->served(), below = start_set_file_->below();
+        const auto codec = descriptor_.technical_text.find("CODEC");
+        record_read(doujin::stats::Kind::start_cache, served && !below ? 0 : served ? 1 : 2,
+                    PlaybackClock::now() - decode_started_, host_of(descriptor_.url), storage_,
+                    doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}
+                                                                                      : std::string_view(codec->second)),
+                    doujin::stats::Outcome::completed, served);
     }
 
     // During playback, the decoder reads its file through the start sets (StartSetFile).
