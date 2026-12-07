@@ -16,6 +16,7 @@
 #include "sha256.hpp"
 #include "mediafire_page.hpp"
 #include "checkpoint_index.hpp"
+#include "memory_first.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
@@ -2690,13 +2691,28 @@ public:
 
 doujin::CheckpointCacheBudget seek_cache_budget{units::mebi{128}};
 
+// A lane's inflated output past its memory cap, in a temporary file opened only when first needed.
+struct TempSpill {
+    TempSpill() { filesystem::g_open_temp(file, fb2k::noAbort); }
+    void write(std::uint64_t at, const unsigned char* data, std::size_t size) {
+        file->seek(at, fb2k::noAbort);
+        file->write(data, size, fb2k::noAbort);
+    }
+    void read(std::uint64_t at, unsigned char* data, std::size_t size) {
+        file->seek(at, fb2k::noAbort);
+        file->read_object(data, size, fb2k::noAbort);
+    }
+    file::ptr file;
+};
+constexpr std::size_t lane_memory_cap = units::mebi{8};
+
 class DeflatedMember {
     struct Lane {
         Lane(const doujin::DeflateApi& api, const doujin::ZipMember& entry, const doujin::DeflateCheckpoint* point,
              abort_callback& abort) :
             decoder(api, entry, point), first(point ? point->output : 0), ready(first),
             fetched(point ? point->input : 0) {
-            filesystem::g_open_temp(cache_file, abort);
+            abort.check();
         }
 
         bool contains(std::uint64_t at, std::uint64_t end, std::uint64_t member_size) const {
@@ -2704,7 +2720,7 @@ class DeflatedMember {
         }
 
         doujin::DeflateStream decoder;
-        file::ptr cache_file;
+        doujin::MemoryFirst<TempSpill> store{lane_memory_cap};  // inflated output from `first`
         std::uint64_t first, ready, fetched, next_checkpoint = 0;
         std::uint64_t jump_target = 0;  // where to take a point for a distant read (JumpPoints::plan)
         std::uint64_t opened = fetched;  // compressed offset this lane started at
@@ -2776,8 +2792,7 @@ public:
             auto* cached = prefix_.contains(at, end, size()) ? &prefix_ : nullptr;
             if (!cached && resumed_ && resumed_->contains(at, end, size())) cached = resumed_.get();
             if (cached) {
-                cached->cache_file->seek(at - cached->first, abort);
-                cached->cache_file->read_object(data, wanted, abort);
+                cached->store.read(at - cached->first, static_cast<unsigned char*>(data), wanted);
                 return wanted;
             }
             try {
@@ -2870,8 +2885,7 @@ private:
         });
         // Publish the disk block and inflater state together. Cancellation is checked before the next step.
         if (chunk.produced) {
-            lane.cache_file->seek(lane.ready - lane.first, fb2k::noAbort);
-            lane.cache_file->write(output.data(), chunk.produced, fb2k::noAbort);
+            lane.store.append(output.data(), chunk.produced);
             lane.ready += chunk.produced;
         }
         lane.input_used += chunk.consumed;
