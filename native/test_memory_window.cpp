@@ -79,7 +79,7 @@ int main() {
             MemoryWindow next(2 * chunk, pool);
             next.append(source.data(), 3 * chunk);
             next.read(chunk, back.data(), 10);
-            assert(std::equal(back.begin(), back.begin() + 10, source.begin()));
+            assert(std::equal(back.begin(), back.begin() + 10, source.begin() + chunk));
         }
         assert(pool.allocated() == before);
         doujin::ChunkPool small(1);
