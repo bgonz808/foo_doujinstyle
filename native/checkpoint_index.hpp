@@ -7,6 +7,9 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
+#include <utility>
+#include <vector>
 #include "units.hpp"
 
 namespace doujin {
@@ -177,5 +180,39 @@ private:
     bool loaded_ = false;
     bool retention_applied_ = false;
     std::map<std::uint64_t, std::optional<DeflateCheckpoint>> points_;
+};
+
+// Restore points where decoders jumped, kept by an archive session for its members (by archive offset): the next open
+// of a member inflates from just before the jump, not from the member's start. Bounded; the oldest go first.
+class JumpPoints {
+public:
+    static constexpr std::size_t most = 64;                 // 2 MiB of dictionaries at most
+    static constexpr std::uint64_t margin = units::kibi{128};  // a point's distance before its jump
+
+    // The output offset to take a point at, for a lane that inflates from `from` to a read at `at`.
+    static std::optional<std::uint64_t> plan(std::uint64_t from, std::uint64_t at) {
+        if (at <= from || at - from <= 2 * margin) return {};
+        return at - margin;
+    }
+
+    void remember(std::uint64_t member, DeflateCheckpoint point) {
+        const auto* closest = at_or_before(member, point.output);
+        if (closest && point.output - closest->output < margin) return;
+        points_.emplace_back(member, std::move(point));
+        if (points_.size() > most) points_.erase(points_.begin());
+    }
+
+    // The nearest point at or before `target`; valid until the next remember.
+    const DeflateCheckpoint* at_or_before(std::uint64_t member, std::uint64_t target) const {
+        const DeflateCheckpoint* best = nullptr;
+        for (const auto& [owner, point] : points_)
+            if (owner == member && point.output <= target && (!best || point.output > best->output)) best = &point;
+        return best;
+    }
+
+    std::size_t size() const { return points_.size(); }
+
+private:
+    std::vector<std::pair<std::uint64_t, DeflateCheckpoint>> points_;  // oldest first
 };
 }

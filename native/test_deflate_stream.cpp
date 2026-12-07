@@ -45,11 +45,12 @@ int main() {
     run(expected, packed);
     {
         // Inflating while a start waits counts the restart, the bytes and the time (start_timeline.hpp).
-        doujin::timeline::Work work;
+        doujin::timeline::Tally tally;
         {
-            const doujin::timeline::WorkScope scope(&work);
+            const doujin::timeline::WorkScope scope(&tally);
             run(expected, packed);
         }
+        const auto work = tally.snapshot();
         assert(work.restarts == 1 && work.inflated == audio.size() && work.inflate_ns > 0);
     }
 

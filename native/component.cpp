@@ -1225,6 +1225,17 @@ public:
         });
     }
 
+    // Restore points where decoders jumped in this session's members (checkpoint_index.hpp JumpPoints).
+    void remember_jump(std::uint64_t member, doujin::DeflateCheckpoint point) {
+        const std::lock_guard lock(jump_mutex_);
+        jump_points_.remember(member, std::move(point));
+    }
+    std::optional<doujin::DeflateCheckpoint> jump_before(std::uint64_t member, std::uint64_t target) const {
+        const std::lock_guard lock(jump_mutex_);
+        if (const auto* point = jump_points_.at_or_before(member, target)) return *point;
+        return std::nullopt;
+    }
+
     std::filesystem::path checkpoint_directory(const doujin::ZipMember& entry) const {
         if (etag_.size() < 2 || etag_.front() != L'"' || etag_.back() != L'"') return {};
         // ETag is an opaque HTTP revision identifier. Encode UTF-16 into
@@ -2190,6 +2201,8 @@ private:
     std::atomic<const char*> last_protocol_{""};
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
+    mutable std::mutex jump_mutex_;
+    doujin::JumpPoints jump_points_;
     std::atomic<std::size_t> last_sized_{0};
     std::atomic<int> window_reason_{4};  // Window statistics category: link-limited, demand, minimum, maximum, own
     doujin::FetchGate gate_{doujin::archive_lanes};
@@ -2693,6 +2706,7 @@ class DeflatedMember {
         doujin::DeflateStream decoder;
         file::ptr cache_file;
         std::uint64_t first, ready, fetched, next_checkpoint = 0;
+        std::uint64_t jump_target = 0;  // where to take a point for a distant read (JumpPoints::plan)
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
@@ -2789,6 +2803,8 @@ private:
             ++lookup_count_;
             checkpoints_.apply_retention();
             const auto* point = checkpoints_.at_or_before(at);
+            const auto jump = resource_->jump_before(entry_.offset, at);
+            if (jump && (!point || jump->output > point->output)) point = &*jump;
             if (point && point->output > lane->ready + block_size) {
                 const auto prior_input = lane->fetched;
                 if (resumed_) resource_->end_stream(resumed_.get());
@@ -2799,6 +2815,8 @@ private:
                                 std::to_string(point->output) + ", compressed byte " + std::to_string(point->input)).c_str());
                 lane = resumed_.get();
             }
+            if (const auto plan = doujin::JumpPoints::plan(lane->ready, at); plan && !lane->jump_target)
+                lane->jump_target = *plan;
         }
         return *lane;
     }
@@ -2842,8 +2860,10 @@ private:
         abort.check();
         auto& output = lane.output;
         const auto next = checkpoints_.next_after(lane.ready);
-        if (api_.supports_checkpoints() && lane.ready + output.size() >= next && lane.next_checkpoint == 0)
-            lane.next_checkpoint = next;
+        if (api_.supports_checkpoints() && lane.next_checkpoint == 0) {
+            if (lane.jump_target && lane.ready + output.size() >= lane.jump_target) lane.next_checkpoint = lane.jump_target;
+            else if (lane.ready + output.size() >= next) lane.next_checkpoint = next;
+        }
         const auto chunk = as_io([&] {
             return lane.decoder.step(std::span(lane.input).subspan(lane.input_used, lane.input_size - lane.input_used),
                                      output, lane.next_checkpoint != 0);
@@ -2857,8 +2877,13 @@ private:
         lane.input_used += chunk.consumed;
         if (lane.next_checkpoint != 0) {
             if (auto point = lane.decoder.checkpoint(lane.next_checkpoint)) {
-                checkpoints_.apply_retention();
-                checkpoints_.upsert(std::move(*point));
+                if (lane.jump_target && point->output >= lane.jump_target) {
+                    resource_->remember_jump(entry_.offset, std::move(*point));
+                    lane.jump_target = 0;
+                } else {
+                    checkpoints_.apply_retention();
+                    checkpoints_.upsert(std::move(*point));
+                }
                 lane.next_checkpoint = 0;
             }
         }
