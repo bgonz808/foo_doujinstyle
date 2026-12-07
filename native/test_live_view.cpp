@@ -57,6 +57,11 @@ int main() {
     const auto& inflate = groups[1].rows[2];
     assert(inflate.name == "Inflating" && inflate.summary == "700 MiB at 350 MiB/s \xc2\xb7 14 restarts, 9 from cursors (3 sticky)");
 
+    // Copy on the Live page: no cache total; rows that are not byte counts give their labels and summary as they are.
+    const auto report = doujin::cache_report(groups, false);
+    assert(report.starts_with("Hosts\r\n  MediaFire: grid spacing 1 MiB, 2 of 4 connections \xc2\xb7 first byte 180 ms reused"));
+    assert(report.find("\r\n  Read time: 10.0 s \xc2\xb7 1,204 reads") != std::string::npos);
+
     // Caches rows carry their bar labels too.
     doujin::CacheSnapshot caches;
     caches.start_bytes = units::mebi{2};
