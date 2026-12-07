@@ -54,6 +54,7 @@ struct CacheSegment {
     std::string label;
     std::uint64_t bytes = 0;
     bool reserve = false;
+    int color = -1;  // a palette slot of its own; -1: the row's colour
 };
 
 struct CacheRow {
@@ -62,6 +63,7 @@ struct CacheRow {
     std::vector<CacheSegment> segments;
     std::string size, summary, details;  // details: the tooltip
     std::uint64_t reads = 0, writes = 0;  // ever, for the activity dots
+    std::string held{}, limit{};          // above the bar's left and right ends (no bar when used and bound are 0)
 };
 
 struct CacheGroup {
@@ -165,9 +167,15 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                   "fetched bytes only, never a prefetch" + dot + "playback opens only" + memory,
                   s.open_track_reads, s.open_track_writes};
 
-    return {{"Kept until foobar2000 exits", {start, cursors, statistics}},
-            {"Kept per archive session (idle 60 s, then 10 min)", {sessions}},
-            {"Kept while a track is open", {open, windows}}};
+    std::vector<CacheGroup> groups{{"Kept until foobar2000 exits", {start, cursors, statistics}},
+                                   {"Kept per archive session (idle 60 s, then 10 min)", {sessions}},
+                                   {"Kept while a track is open", {open, windows}}};
+    for (auto& group : groups)
+        for (auto& row : group.rows) {
+            row.held = size(row.used);
+            row.limit = row.bound ? size(row.bound) : std::string();
+        }
+    return groups;
 }
 
 // Every row's used bytes over every row's bound: the memory strip.

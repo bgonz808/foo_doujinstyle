@@ -1,0 +1,96 @@
+#pragma once
+
+// The Live page: each host's measured first byte and throughput, the grid spacing they give, its connections and
+// pushback; the session's read time split, bytes fetched and delivered, and inflating. Its rows are the Caches page's
+// (cache_usage.hpp), so one drawing serves both.
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+#include "cache_usage.hpp"
+#include "checkpoint_index.hpp"
+#include "start_timeline.hpp"
+#include "trace_time.hpp"
+
+namespace doujin {
+
+struct LiveHost {
+    std::string name;
+    std::optional<double> first_byte_new, first_byte_reused, throughput_new, throughput_reused, streamed;
+    std::size_t open = 0, limit = 0;  // requests in flight and the host's current limit
+    double waiting = 0;               // seconds of back-off left
+    std::uint64_t rate_limited = 0, server_errors = 0;
+};
+
+struct LiveSnapshot {
+    std::vector<LiveHost> hosts;
+    timeline::Work work;      // the session's (timeline::session())
+    std::uint64_t fetched = 0;  // response bytes every archive session received
+};
+
+inline std::vector<CacheGroup> live_groups(const LiveSnapshot& live) {
+    using namespace cache_text;
+    const auto seconds = [](double value) { return trace_duration(value); };
+    const auto per_second = [](double value) { return iec_label(value) + "/s"; };
+
+    CacheGroup hosts{"Hosts", {}};
+    for (const auto& host : live.hosts) {
+        std::string first, flow;
+        if (host.first_byte_reused) first += seconds(*host.first_byte_reused) + " reused";
+        if (host.first_byte_new) first += (first.empty() ? "" : ", ") + seconds(*host.first_byte_new) + " new";
+        if (host.throughput_reused) flow += per_second(*host.throughput_reused) + " reused";
+        if (host.throughput_new) flow += (flow.empty() ? "" : ", ") + per_second(*host.throughput_new) + " new";
+        if (host.streamed) flow += (flow.empty() ? "" : ", ") + per_second(*host.streamed) + " streamed";
+        CacheRow row;
+        row.name = host.name;
+        row.held = "grid spacing " + size(grid_spacing_for(host.throughput_reused ? host.throughput_reused : host.throughput_new,
+                                                           host.first_byte_reused ? host.first_byte_reused : host.first_byte_new));
+        row.limit = std::to_string(host.open) + " of " + count_of(host.limit, "connection");
+        row.summary = (first.empty() ? std::string("first byte not measured yet") : "first byte " + first) +
+                      (flow.empty() ? std::string() : dot + flow);
+        row.details = "pushback: " + std::to_string(host.rate_limited) + " rate limited, " +
+                      count_of(host.server_errors, "server error");
+        if (host.waiting > 0) row.details += dot + "backing off " + seconds(host.waiting);
+        row.writes = host.rate_limited + host.server_errors;
+        hosts.rows.push_back(std::move(row));
+    }
+
+    const auto& work = live.work;
+    const auto accounted = work.inflate_ns + work.memory_ns + work.wait_ns;
+    const auto others = work.read_ns > accounted ? work.read_ns - accounted : 0;
+    CacheRow time;
+    time.name = "Read time";
+    time.used = time.bound = work.read_ns;
+    time.segments = {{"fetching and other", others, false, 2}, {"inflating", work.inflate_ns, false, 3},
+                     {"from memory", work.memory_ns, false, 4}, {"waiting", work.wait_ns, false, 5}};
+    time.held = seconds(static_cast<double>(work.read_ns) / 1e9);
+    time.summary = count_of(work.reads, "read") + dot + timeline::grouped(work.memory_reads) + " from memory (" +
+                   std::to_string(work.reads ? std::lround(100.0 * static_cast<double>(work.memory_reads) /
+                                                           static_cast<double>(work.reads))
+                                             : 0L) +
+                   "%)";
+    for (const auto& part : time.segments)
+        time.details += (time.details.empty() ? "" : dot) + part.label + " " + seconds(static_cast<double>(part.bytes) / 1e9);
+    time.reads = work.reads;
+
+    CacheRow flow;
+    flow.name = "Fetched and delivered";
+    flow.summary = "fetched " + size(live.fetched) + dot + "delivered " + size(work.delivered) + " to decoders";
+    flow.details = "bytes the archive sessions received" + dot + "bytes decoders read, inflated where compressed";
+
+    CacheRow inflate;
+    inflate.name = "Inflating";
+    inflate.summary = work.inflate_ns
+        ? size(work.inflated) + " at " + per_second(static_cast<double>(work.inflated) / (static_cast<double>(work.inflate_ns) / 1e9)) +
+              dot + count_of(work.restarts, "restart") + ", " + std::to_string(work.restored) + " from cursors (" +
+              std::to_string(work.restored_sticky) + " sticky)"
+        : std::string("nothing inflated yet");
+    inflate.details = "restarts from cursors begin at a restore point instead of the member's start";
+
+    return {std::move(hosts), {"Reading (this session)", {std::move(time), std::move(flow), std::move(inflate)}}};
+}
+
+// The plugin's measurements now (component.cpp); the Statistics page draws them (search.cpp).
+LiveSnapshot live_snapshot();
+}  // namespace doujin

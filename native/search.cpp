@@ -4,6 +4,7 @@
 #include <foobar2000/SDK/ole_interaction.h>
 #include "cache_usage.hpp"
 #include "menu_label.hpp"
+#include "live_view.hpp"
 #include "http_settings.hpp"
 #include "thread_name.hpp"
 #include "job_accounting.hpp"
@@ -1350,7 +1351,7 @@ public:
     enum class What {
         first_audio, file_starts, cue_starts, stages, seeks, seek_cursor, next_chunk, requests, headroom, cursor, paint,
         first_byte, throughput, window, unused, refetched, saved, outcome, start_cache, prewarm, prewarm_used,
-        archive_cursor, caches
+        archive_cursor, caches, live
     };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
@@ -1413,9 +1414,9 @@ public:
     }
     // Paints count only while they are shown (the chart's own repaints are then not recorded).
     std::uint64_t generation() const {
-        if (what == What::caches) {  // a snapshot, redrawn when any cache's memory changes
+        if (page_shown()) {  // a snapshot, redrawn when any cache's memory changes
             std::uint64_t generation = 0;
-            for (const auto& group : doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now()))
+            for (const auto& group : page_groups(std::chrono::steady_clock::now()))
                 for (const auto& row : group.rows) generation += row.used + row.reads + row.writes;
             return generation;
         }
@@ -1455,9 +1456,12 @@ public:
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
     void describe() {
         if (!summary) return;
-        if (what == What::caches) {
-            const auto groups = doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now());
-            SetWindowTextW(summary, wide(doujin::cache_text::total(groups)).c_str());
+        if (page_shown()) {
+            const auto groups = page_groups(std::chrono::steady_clock::now());
+            const auto text = what == What::live ? "Live: " + doujin::count_of(groups.front().rows.size(), "host") +
+                                                       " \xc2\xb7 this session's reads"
+                                                 : doujin::cache_text::total(groups);
+            SetWindowTextW(summary, wide(text).c_str());
             return;
         }
         refresh_data();
@@ -1540,7 +1544,7 @@ private:
     // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
     // and its count per category. Empty over nothing.
     std::wstring hover_text() const {
-        if (what == What::caches)
+        if (page_shown())
             return hover_cache_ >= 0 && hover_cache_ < static_cast<int>(cache_hits_.size())
                        ? cache_hits_[static_cast<std::size_t>(hover_cache_)].tip
                        : std::wstring{};
@@ -1726,13 +1730,13 @@ private:
     bool handle_caches(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         const auto copy = [&] {
             put_on_clipboard(window, wide(doujin::cache_report(
-                                         doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now()))));
+                                         page_groups(std::chrono::steady_clock::now()))));
         };
         switch (msg) {
         case WM_TIMER: {
             if (wp != caches_timer) return false;
             const auto now = std::chrono::steady_clock::now();
-            if (note_activity(doujin::cache_groups(doujin::cache_snapshot(), now), now)) InvalidateRect(window, nullptr, FALSE);
+            if (note_activity(page_groups(now), now)) InvalidateRect(window, nullptr, FALSE);
             return true;
         }
         case WM_MOUSEWHEEL:
@@ -1776,9 +1780,11 @@ private:
             const auto menu = CreatePopupMenu();
             if (!menu) return true;
             AppendMenuW(menu, MF_STRING, 1, L"Copy\tCtrl+C");
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, 2, L"Clear start cache");
-            AppendMenuW(menu, MF_STRING, 3, L"Clear archive cursor cache");
+            if (what == What::caches) {
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, 2, L"Clear start cache");
+                AppendMenuW(menu, MF_STRING, 3, L"Clear archive cursor cache");
+            }
             const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
             DestroyMenu(menu);
             if (choice == 1) copy();
@@ -1807,8 +1813,19 @@ private:
         return at != std::chrono::steady_clock::time_point{} && now - at < std::chrono::milliseconds(200);
     }
 
+    // The Caches and Live pages: rows, not a histogram.
+    bool page_shown() const { return what == What::caches || what == What::live; }
+    std::vector<doujin::CacheGroup> page_groups(std::chrono::steady_clock::time_point now) const {
+        if (what == What::live) return doujin::live_groups(doujin::live_snapshot());
+        return doujin::cache_groups(doujin::cache_snapshot(), now);
+    }
+
     // Lights a row's dot when its read or write count moved; true when something drawn would change.
     bool note_activity(const std::vector<doujin::CacheGroup>& groups, std::chrono::steady_clock::time_point now) {
+        if (activity_what_ != what) {  // another page's rows
+            activity_.clear();
+            activity_what_ = what;
+        }
         bool changed = false;
         std::size_t index = 0;
         for (const auto& group : groups)
@@ -1831,7 +1848,7 @@ private:
         using namespace doujin::charts;
         const int width = std::max(right_ - left_, 1);
         const auto at = [&](int x) { return std::clamp(static_cast<double>(x - left_) / width, 0.0, 1.0); };
-        if (what == What::caches && handle_caches(window, msg, wp, lp)) return true;
+        if (page_shown() && handle_caches(window, msg, wp, lp)) return true;
         switch (msg) {
         case WM_CREATE: make_tip(window); return false;
         case WM_DESTROY:
@@ -1846,7 +1863,7 @@ private:
         case WM_PAINT: {
             const auto began = std::chrono::steady_clock::now();
             paint(window);
-            if (what != What::paint && what != What::caches) doujin::record_paint(2, std::chrono::steady_clock::now() - began);
+            if (what != What::paint && !page_shown()) doujin::record_paint(2, std::chrono::steady_clock::now() - began);
             return true;
         }
         case WM_TIMER:
@@ -2014,7 +2031,7 @@ private:
         };
         fill(client, palette.surface);
         SetBkMode(canvas, TRANSPARENT);
-        if (what == What::caches) {
+        if (page_shown()) {
             // Resource usage (cache_usage.hpp): every cache's memory on one shared scale, then each cache under its
             // lifetime: its name, what it holds (left) and its limit (right) above its bar, its parts (in use solid,
             // reserve hatched), its summary, and dots that light for 200 ms when it serves a read (blue, left) or
@@ -2022,7 +2039,7 @@ private:
             plot_ = {};
             if (!caches_timer_on_) caches_timer_on_ = SetTimer(window, caches_timer, 50, nullptr) != 0;
             const auto now = std::chrono::steady_clock::now();
-            const auto groups = doujin::cache_groups(doujin::cache_snapshot(), now);
+            const auto groups = page_groups(now);
             note_activity(groups, now);
             const auto label_font = small_font(window);
             const auto in_small = [&](auto&& draw) {
@@ -2086,7 +2103,7 @@ private:
             const auto size = [](std::uint64_t bytes) { return wide(doujin::cache_text::size(bytes)); };
             cache_hits_.clear();
             int y = 2 - cache_scroll_;
-            {
+            if (what == What::caches) {
                 // Every cache on one scale, and what solid and hatched mean.
                 const auto sum = doujin::cache_total(groups);
                 std::vector<Part> shares;
@@ -2121,18 +2138,27 @@ private:
                 for (const auto& row : group.rows) {
                     const int top = y;
                     write(h / 2, y, wide(row.name), palette.text);
-                    bar_labels(y, size(row.used), row.bound ? size(row.bound) : std::wstring{});
+                    bar_labels(y, wide(row.held), wide(row.limit));
+                    int dot_y = y + h / 2;
                     y += h;
-                    std::vector<Part> pieces;
-                    pieces.reserve(row.segments.size());
-                    for (const auto& segment : row.segments) pieces.push_back({segment.bytes, row_color(index), segment.reserve});
-                    draw_bar(y, row.bound ? row.bound : row.used, pieces);
+                    if (row.used || row.bound) {  // rows of text only (Live's hosts) have no bar
+                        std::vector<Part> pieces;
+                        pieces.reserve(row.segments.size());
+                        for (const auto& segment : row.segments)
+                            pieces.push_back({segment.bytes,
+                                              segment.color >= 0 ? palette.series[std::min<std::size_t>(
+                                                                       static_cast<std::size_t>(segment.color), palette.series.size() - 1)]
+                                                                 : row_color(index),
+                                              segment.reserve});
+                        draw_bar(y, row.bound ? row.bound : row.used, pieces);
+                        dot_y = y + bar_height / 2;
+                        y += bar_height + 2;
+                    }
                     auto& seen = activity_[index];
                     seen.read_lit = lit(seen.read_at, now);
                     seen.write_lit = lit(seen.write_at, now);
-                    dot(dots_left + radius + 2, y + bar_height / 2, palette.series[0], seen.read_lit);
-                    dot(dots_left + 3 * radius + 6, y + bar_height / 2, palette.series[7], seen.write_lit);
-                    y += bar_height + 2;
+                    dot(dots_left + radius + 2, dot_y, palette.series[0], seen.read_lit);
+                    dot(dots_left + 3 * radius + 6, dot_y, palette.series[7], seen.write_lit);
                     in_small([&] { write(h / 2, y, wide(row.summary), palette.muted); });
                     y += hs + gap;
                     cache_hits_.push_back({top, y, wide(doujin::cache_tip(row))});
@@ -2428,6 +2454,7 @@ private:
         bool read_lit = false, write_lit = false;  // as last drawn
     };
     std::vector<Activity> activity_;
+    What activity_what_ = What::caches;  // the page activity_ describes
     int hover_cache_ = -1, cache_scroll_ = 0, cache_height_ = 0, cache_line_ = 16;
     bool caches_timer_on_ = false;
 };
@@ -2644,7 +2671,7 @@ private:
                                          L"Window", L"Unused stream bytes", L"Refetched bytes",
                                          L"Saved bytes", L"Request outcomes", L"Start cache", L"\x2013 pre-warm",
                                          L"\x2013 pre-warm used", L"Archive cursor",
-                                         L"Caches"});
+                                         L"Caches", L"Live"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -2663,7 +2690,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 22));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 23));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;

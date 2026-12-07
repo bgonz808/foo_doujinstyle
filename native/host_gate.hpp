@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 #include <string_view>
 
 namespace doujin::host {
@@ -79,6 +80,20 @@ public:
     std::size_t limit(const std::string& key) {
         std::lock_guard lock(mutex_);
         return state(key).limit;
+    }
+
+    // Each host's requests in flight, current limit and seconds of back-off left (the Live page).
+    struct Seen {
+        std::string key;
+        std::size_t open = 0, limit = 0;
+        double waiting = 0;
+    };
+    std::vector<Seen> snapshot(double now) {
+        std::lock_guard lock(mutex_);
+        std::vector<Seen> out;
+        out.reserve(hosts_.size());
+        for (const auto& [key, host] : hosts_) out.push_back({key, host.open, host.limit, std::max(0.0, host.resume_at - now)});
+        return out;
     }
 
     // Seconds until the host takes new requests again (0 when it does).

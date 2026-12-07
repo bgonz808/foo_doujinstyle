@@ -11,6 +11,7 @@
 #include "descriptor.hpp"
 #include "menu_label.hpp"
 #include "open_tracks.hpp"
+#include "live_view.hpp"
 #include "track_range.hpp"
 #include "range_retry.hpp"
 #include "http_user_agent.hpp"
@@ -633,6 +634,7 @@ thread_local const std::string* g_reading_path = nullptr;
 std::array<std::atomic<std::uint64_t>, 3> g_start_cache_counts{};
 std::atomic<std::uint64_t> g_session_opens{0}, g_session_reuses{0}, g_session_reads{0}, g_session_writes{0};
 std::atomic<std::uint64_t> g_open_track_reads{0}, g_open_track_writes{0};  // the open-track tier's
+std::atomic<std::uint64_t> g_fetched_bytes{0};  // response bytes every archive session received (the Live page)
 thread_local bool g_heal_metadata = false;  // a heal decode saves the decoder's info like playback
 
 struct ReadingTrack {
@@ -1905,6 +1907,7 @@ private:
                     }
                     in_flight_done_.notify_all();
                     body_bytes_.fetch_add(count, std::memory_order_relaxed);
+            g_fetched_bytes.fetch_add(count, std::memory_order_relaxed);
                     if (buffered) {
                         buffered -= std::min<std::uint64_t>(buffered, count);
                         continue;
@@ -2226,6 +2229,7 @@ private:
             if (offset == 0 && response.trace) first = Clock::now();
             offset += count;
             body_bytes_.fetch_add(count, std::memory_order_relaxed);
+            g_fetched_bytes.fetch_add(count, std::memory_order_relaxed);
         }
         abort.check();
         if (content_length.empty()) {
@@ -5659,5 +5663,50 @@ void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_cal
 }
 
 doujin::CacheSnapshot doujin::cache_snapshot() { return snapshot_caches(); }
+
+// The Live page's snapshot: each host's estimates, connections and pushback; the session's read work.
+doujin::LiveSnapshot doujin::live_snapshot() {
+    using namespace doujin::stats;
+    LiveSnapshot live;
+    live.work = timeline::session().snapshot();
+    live.fetched = g_fetched_bytes.load(std::memory_order_relaxed);
+    std::map<std::string, LiveHost> hosts;
+    for (const auto& [key, estimate] : link::registry().all()) {
+        auto& host = hosts[key];
+        host.name = key;
+        host.first_byte_new = estimate.first_byte(true);
+        host.first_byte_reused = estimate.first_byte(false);
+        host.throughput_new = estimate.throughput(true);
+        host.throughput_reused = estimate.throughput(false);
+    }
+    const auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (const auto& seen : host::gate().snapshot(now)) {
+        auto& host = hosts[seen.key];
+        host.name = seen.key;
+        host.open = seen.open;
+        host.limit = seen.limit;
+        host.waiting = seen.waiting;
+    }
+    // Streamed throughput (median) and pushback come from the read log, by service (direct hosts together).
+    for (auto& [key, host] : hosts) {
+        Slice slice;
+        slice.host = key == host_names[0] ? Host::mediafire : key == host_names[1] ? Host::mega : Host::direct;
+        slice.kind = Kind::throughput;
+        std::vector<std::uint64_t> streamed;
+        for (const auto& sample : read_log.samples(slice))
+            if (static_cast<int>(sample.prior) == 2) streamed.push_back(sample.us);
+        if (!streamed.empty()) {
+            std::nth_element(streamed.begin(), streamed.begin() + static_cast<std::ptrdiff_t>(streamed.size() / 2), streamed.end());
+            host.streamed = static_cast<double>(streamed[streamed.size() / 2]);
+        }
+        slice.kind = Kind::outcome;
+        for (const auto& sample : read_log.samples(slice)) {
+            if (static_cast<int>(sample.prior) == 1) ++host.rate_limited;
+            if (static_cast<int>(sample.prior) == 4) ++host.server_errors;
+        }
+    }
+    for (auto& [key, host] : hosts) live.hosts.push_back(std::move(host));
+    return live;
+}
 void doujin::clear_start_cache() { start_sets().clear(); }
 void doujin::clear_archive_cursor_cache() { archive_cursors().clear(); }
