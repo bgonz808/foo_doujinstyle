@@ -568,6 +568,7 @@ LRESULT CALLBACK menu_icon_hook(int code, WPARAM wp, LPARAM lp) {
 
 class MenuIcons : public initquit {
     void on_init() override {
+        const doujin::StartupWork counted;
         hook_ = SetWindowsHookExW(WH_CALLWNDPROC, menu_icon_hook, core_api::get_my_instance(), GetCurrentThreadId());
     }
     void on_quit() override {
@@ -5824,6 +5825,7 @@ void open_index_status(HWND owner) {
 
 class SearchShutdown : public initquit {
     void on_init() override {
+        const doujin::StartupWork counted;
         if(doujin::live_smoke_enabled()) return; // isolated live playback, no background joins
         observer_ = std::make_unique<CatalogPlaylistObserver>();
         configure_catalog_queue();

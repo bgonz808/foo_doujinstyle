@@ -636,6 +636,15 @@ std::array<std::atomic<std::uint64_t>, 3> g_start_cache_counts{};
 std::atomic<std::uint64_t> g_session_opens{0}, g_session_reuses{0}, g_session_reads{0}, g_session_writes{0};
 std::atomic<std::uint64_t> g_open_track_reads{0}, g_open_track_writes{0};  // the open-track tier's
 std::atomic<std::uint64_t> g_fetched_bytes{0};  // response bytes every archive session received (the Live page)
+
+// Our startup cost (owner 2026-12-07): when this DLL loaded after foobar2000 started, and the time our own startup
+// handlers took; printed once, when startup is over.
+const FILETIME g_dll_loaded = [] {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    return now;
+}();
+std::atomic<std::int64_t> g_startup_ns{0};
 thread_local bool g_heal_metadata = false;  // a heal decode saves the decoder's info like playback
 
 struct ReadingTrack {
@@ -2590,7 +2599,21 @@ initquit_factory_t<KeptSessionsQuit> kept_sessions_quit;
 // The highest HTTP version settings at start; the sites' latched observations kept at exit.
 class HttpVersionsLifetime : public initquit {
 public:
-    void on_init() override { doujin::http_settings::load(); }
+    void on_init() override {
+        const doujin::StartupWork counted;
+        doujin::http_settings::load();
+        fb2k::inMainThread([] {  // queued: runs once every component's startup is done
+            FILETIME created{}, exited{}, kernel{}, user{};
+            if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return;
+            const auto ticks = [](const FILETIME& time) {
+                return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+            };
+            const auto after = ticks(g_dll_loaded) > ticks(created) ? ticks(g_dll_loaded) - ticks(created) : 0;
+            console::print(("DoujinStyle: loaded " + doujin::trace_duration(static_cast<double>(after) / 1e7) +
+                            " after foobar2000 started; our startup work " +
+                            doujin::trace_duration(static_cast<double>(g_startup_ns.load()) / 1e9)).c_str());
+        });
+    }
     void on_quit() override { doujin::http_settings::save_history(); }
 };
 initquit_factory_t<HttpVersionsLifetime> http_versions_lifetime;
@@ -2690,7 +2713,10 @@ StatisticsFile statistics_file;
 
 class StatisticsFileLifetime : public initquit {
 public:
-    void on_init() override { statistics_file.start(); }
+    void on_init() override {
+        const doujin::StartupWork counted;
+        statistics_file.start();
+    }
     void on_quit() override { statistics_file.stop(); }
 };
 initquit_factory_t<StatisticsFileLifetime> statistics_file_lifetime;
@@ -5753,6 +5779,9 @@ void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_cal
 }
 
 doujin::CacheSnapshot doujin::cache_snapshot() { return snapshot_caches(); }
+doujin::StartupWork::~StartupWork() {
+    g_startup_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began_).count();
+}
 
 // The Live page's snapshot: each host's estimates, connections and pushback; the session's read work.
 doujin::LiveSnapshot doujin::live_snapshot() {

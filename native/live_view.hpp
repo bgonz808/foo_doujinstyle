@@ -3,6 +3,7 @@
 // The Live page: each host's measured first byte and throughput, the grid spacing they give, its connections and
 // pushback; the session's read time split, bytes fetched and delivered, and inflating. Its rows are the Caches page's
 // (cache_usage.hpp), so one drawing serves both.
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -125,4 +126,17 @@ inline std::vector<CacheGroup> live_groups(const LiveSnapshot& live, std::option
 
 // The plugin's measurements now (component.cpp); the Statistics page draws them (search.cpp).
 LiveSnapshot live_snapshot();
+
+// Times one of our startup handlers (our work at foobar2000's startup); the console's startup line adds them up
+// (component.cpp).
+class StartupWork {
+public:
+    StartupWork() = default;
+    ~StartupWork();
+    StartupWork(const StartupWork&) = delete;
+    StartupWork& operator=(const StartupWork&) = delete;
+
+private:
+    std::chrono::steady_clock::time_point began_ = std::chrono::steady_clock::now();
+};
 }  // namespace doujin
