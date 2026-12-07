@@ -1,37 +1,97 @@
-// The Caches page: each cache's memory against its budget, what it holds, and where it lives.
+// The Caches page: each cache's memory against its bound, what it holds, whether it earns its keep, and its lifetime.
 #include "cache_usage.hpp"
 #include <cassert>
+#include <chrono>
 #include <string_view>
 
 int main() {
-    using doujin::CacheSnapshot;
-    CacheSnapshot snapshot;
+    using namespace std::chrono_literals;
+    using doujin::count_of;
+    assert(count_of(1, "session") == "1 session" && count_of(2, "session") == "2 sessions");
+    assert(count_of(0, "entry", "entries") == "0 entries" && count_of(1204, "read") == "1,204 reads");
+
+    const auto now = std::chrono::steady_clock::time_point{} + 1h;
+    doujin::CacheSnapshot snapshot;
     snapshot.start_bytes = 12'900'000;
     snapshot.start_budget = units::mebi{64};
-    snapshot.start_files = 140;
-    snapshot.cursor_bytes = units::mebi{3};
+    snapshot.start_files = 2;
+    snapshot.start_tracks = 24;
+    snapshot.start_played = 9'000'000;
+    snapshot.start_warmed = 3'900'000;
+    snapshot.start_counts = {13, 5, 0};  // starts all served, partly served, not held
+    snapshot.start_served_reads = 41;
+    snapshot.start_served_bytes = 2'400'000;
+    snapshot.start_writes = 12;
+    snapshot.start_last_hit = now - 8s;
+    snapshot.cursor_bytes = 14 * units::kibi{32};
     snapshot.cursor_budget = units::mebi{32};
-    snapshot.cursor_members = 3;
-    snapshot.cursor_sticky = 5;
-    snapshot.cursor_grid = 91;
-    snapshot.cursor_spacing = {{units::mebi{1}, 2}, {units::mebi{4}, 1}};
+    snapshot.cursor_members = 5;
+    snapshot.cursor_starts = 4;
+    snapshot.cursor_tails = 2;
+    snapshot.cursor_grid = 8;
+    snapshot.cursor_spacing = {{units::mebi{2}, 5}};
+    snapshot.cursor_hits = {3, 2, 4};
+    snapshot.cursor_used = {3, 2, 1};
+    snapshot.cursor_not_inflated = units::mebi{230};
+    snapshot.cursor_writes = 14;
+    snapshot.cursor_last_hit = now - 3s;
     snapshot.chunks_in_use = 64;
     snapshot.chunk_spares = 12;
     snapshot.chunk_spare_cap = 32;
     snapshot.chunks_allocated = 80;
-    snapshot.session_bytes = units::mebi{20};
+    snapshot.chunks_taken = 2000;
+    snapshot.chunks_given = 1936;
+    snapshot.session_active_bytes = units::mebi{15};
+    snapshot.session_idle_bytes = units::mebi{2};
     snapshot.sessions = 2;
-    const auto rows = doujin::cache_rows(snapshot);
-    assert(rows.size() == 4);
-    assert(rows[0].name == "Start cache" && rows[0].used == 12'900'000 && rows[0].budget == units::mebi{64});
-    assert(rows[0].detail == "12.3 MiB of 64 MiB \xc2\xb7 140 audio files \xc2\xb7 in memory");
-    assert(rows[1].name == "Archive cursor cache" && rows[1].budget == units::mebi{32});
-    assert(rows[1].detail == "3 MiB of 32 MiB \xc2\xb7 5 sticky, 91 grid in 3 members \xc2\xb7 grid spacing 1 MiB \xc3\x97" "2, "
-                             "4 MiB \xc3\x97" "1 \xc2\xb7 in memory");
-    assert(rows[2].name == "Inflate windows" && rows[2].used == units::mebi{4} && rows[2].budget == 0);
-    assert(rows[2].detail == "4 MiB in 64 chunks \xc2\xb7 12 spare of 32 \xc2\xb7 80 allocated \xc2\xb7 in memory");
-    assert(rows[3].name == "Archive sessions" && rows[3].used == units::mebi{20} && rows[3].budget == 0);
-    assert(rows[3].detail == "20 MiB in 2 sessions \xc2\xb7 in memory");
-    CacheSnapshot empty;
-    assert(doujin::cache_rows(empty)[1].detail == "0 B of 0 B \xc2\xb7 0 sticky, 0 grid in 0 members \xc2\xb7 in memory");
+    snapshot.session_opens = 6;
+    snapshot.session_reuses = 5;
+    snapshot.session_reads = 900;
+    snapshot.session_writes = 40;
+
+    const auto groups = doujin::cache_groups(snapshot, now);
+    assert(groups.size() == 3);
+    assert(groups[0].heading == "Kept until foobar2000 exits" && groups[0].rows.size() == 2);
+    assert(groups[1].heading == "Kept per archive session (idle 60 s, then 10 min)" && groups[1].rows.size() == 1);
+    assert(groups[2].heading == "Kept while a track is open" && groups[2].rows.size() == 1);
+
+    const auto& start = groups[0].rows[0];
+    assert(start.name == "Start cache" && start.used == 12'900'000 && start.bound == units::mebi{64});
+    assert(start.size == "12.3 MiB of 64 MiB");
+    assert(start.segments.size() == 2 && start.segments[0].label == "played" && start.segments[0].bytes == 9'000'000);
+    assert(start.segments[1].label == "pre-warmed" && start.segments[1].bytes == 3'900'000);
+    assert(start.summary == "2 audio files (24 tracks) \xc2\xb7 hits 72% (13 of 18 starts)");
+    assert(start.details == "served 41 reads (2.3 MiB) \xc2\xb7 12 writes \xc2\xb7 last hit 8 s ago \xc2\xb7 in memory");
+    assert(start.reads == 41 && start.writes == 12);
+
+    const auto& cursors = groups[0].rows[1];
+    assert(cursors.name == "Archive cursor cache" && cursors.size == "448 KiB of 32 MiB" && cursors.bound == units::mebi{32});
+    assert(cursors.segments.size() == 3 && cursors.segments[0].label == "starts" && cursors.segments[1].label == "tails" &&
+           cursors.segments[2].label == "grid" && cursors.segments[2].bytes == 8 * units::kibi{32});
+    assert(cursors.summary == "4 starts, 2 tails, 8 grid in 5 members \xc2\xb7 9 hits");
+    assert(cursors.details == "grid spacing 2 MiB \xc3\x97" "5 \xc2\xb7 used: 3 of 4 starts, 2 of 2 tails, 1 of 8 grid \xc2\xb7 "
+                              "230 MiB not inflated \xc2\xb7 14 writes \xc2\xb7 last hit 3 s ago \xc2\xb7 in memory");
+    assert(cursors.reads == 9 && cursors.writes == 14);
+
+    const auto& sessions = groups[1].rows[0];
+    assert(sessions.name == "Archive sessions" && sessions.used == units::mebi{17} && sessions.bound == units::mebi{20});
+    assert(sessions.size == "17 MiB of 20 MiB" && sessions.segments[0].label == "active" && sessions.segments[1].label == "idle");
+    assert(sessions.summary == "2 sessions \xc2\xb7 reused 83% (5 of 6 opens)");
+    assert(sessions.reads == 900 && sessions.writes == 40);
+
+    const auto& windows = groups[2].rows[0];
+    assert(windows.name == "Inflate windows" && windows.used == units::mebi{4} + 12 * units::kibi{64});
+    assert(windows.segments[0].label == "in use" && windows.segments[1].label == "spare");
+    assert(windows.summary == "64 chunks in use \xc2\xb7 reused 96% (1,920 of 2,000 takes)");
+    assert(windows.reads == 2000 && windows.writes == 1936);
+
+    // Totals for the memory strip: every row's used bytes over every row's bound.
+    const auto total = doujin::cache_total(groups);
+    assert(total.used == start.used + cursors.used + sessions.used + windows.used);
+    assert(total.bound == start.bound + cursors.bound + sessions.bound + windows.bound);
+
+    // Nothing yet: no percentages over zero, no last hit.
+    const auto empty = doujin::cache_groups(doujin::CacheSnapshot{}, now);
+    assert(empty[0].rows[0].summary == "0 audio files (0 tracks) \xc2\xb7 no starts yet");
+    assert(empty[0].rows[0].details == "served 0 reads (0 B) \xc2\xb7 0 writes \xc2\xb7 no hit yet \xc2\xb7 in memory");
 }

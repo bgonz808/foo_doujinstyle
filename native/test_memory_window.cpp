@@ -75,6 +75,7 @@ int main() {
             assert(window.size() == 160 * chunk && pool.allocated() <= 4);
         }
         assert(pool.spares() == pool.allocated() && pool.in_use() == 0 && pool.cap() == 32);  // all given back
+        assert(pool.taken() == pool.given() && pool.taken() >= 160);  // every take and give counted (activity dots)
         const auto before = pool.allocated();
         {
             MemoryWindow next(2 * chunk, pool);
