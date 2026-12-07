@@ -88,7 +88,7 @@ int main() {
             several.hosts.push_back(one);
         }
         using doujin::stats::Host;
-        const auto only = [&](std::optional<Host> host) { return doujin::live_groups(several, host); };
+        const auto only = [&](std::optional<Host> filter) { return doujin::live_groups(several, filter); };
         assert(only(std::nullopt)[0].rows.size() == 3);
         assert(only(Host::mediafire)[0].rows.size() == 1 && only(Host::mediafire)[0].rows[0].name == "MediaFire");
         assert(only(Host::mega)[0].rows.size() == 1 && only(Host::mega)[0].rows[0].name == "MEGA");

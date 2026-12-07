@@ -10,6 +10,7 @@
 #include <vector>
 #include "cache_usage.hpp"
 #include "checkpoint_index.hpp"
+#include "start_stats.hpp"
 #include "start_timeline.hpp"
 #include "trace_time.hpp"
 
@@ -38,13 +39,20 @@ struct LiveSnapshot {
     std::uint64_t fetched = 0;  // response bytes every archive session received
 };
 
-inline std::vector<CacheGroup> live_groups(const LiveSnapshot& live) {
+// `service`: only that service's row (direct: every origin that is not a hoster's); the reading rows stay whole.
+inline std::vector<CacheGroup> live_groups(const LiveSnapshot& live, std::optional<stats::Host> service = std::nullopt) {
     using namespace cache_text;
     const auto seconds = [](double value) { return trace_duration(value); };
     const auto per_second = [](double value) { return iec_label(value) + "/s"; };
 
     CacheGroup hosts{"Hosts", {}};
+    const auto shown = [&](const std::string& name) {
+        if (!service) return true;
+        const bool mediafire = name == stats::host_names[0], mega = name == stats::host_names[1];
+        return *service == stats::Host::mediafire ? mediafire : *service == stats::Host::mega ? mega : !mediafire && !mega;
+    };
     for (const auto& host : live.hosts) {
+        if (!shown(host.name)) continue;
         std::string first, flow;
         if (host.first_byte_reused) first += seconds(*host.first_byte_reused) + " reused";
         if (host.first_byte_new) first += (first.empty() ? "" : ", ") + seconds(*host.first_byte_new) + " new";

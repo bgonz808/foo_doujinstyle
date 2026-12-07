@@ -1820,7 +1820,7 @@ private:
     // The Caches and Live pages: rows, not a histogram.
     bool page_shown() const { return what == What::caches || what == What::live; }
     std::vector<doujin::CacheGroup> page_groups(std::chrono::steady_clock::time_point now) const {
-        if (what == What::live) return doujin::live_groups(doujin::live_snapshot());
+        if (what == What::live) return doujin::live_groups(doujin::live_snapshot(), slice.host);
         return doujin::cache_groups(doujin::cache_snapshot(), now);
     }
 
@@ -2762,8 +2762,9 @@ private:
         // Filters a page does not use are greyed: Caches and Live use none; Paint has no host, archive or format.
         const bool rows = chart_.what == StatsChart::What::caches || chart_.what == StatsChart::What::live;
         const bool paint = chart_.what == StatsChart::What::paint;
-        for (const int id : {id_stats_host, id_stats_storage, id_stats_format})
-            EnableWindow(GetDlgItem(window_, id), !rows && !paint);
+        for (const int id : {id_stats_storage, id_stats_format}) EnableWindow(GetDlgItem(window_, id), !rows && !paint);
+        EnableWindow(GetDlgItem(window_, id_stats_host),
+                     chart_.what == StatsChart::What::live || (!rows && !paint));  // Live: narrows its hosts
         EnableWindow(GetDlgItem(window_, id_stats_window), !rows);
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
