@@ -166,6 +166,7 @@ int main() {
         assert(open.kept_bytes() == 5000 && open.bytes() == 7000);
         assert(open.copy(0, out.data(), 1) == 0 && open.copy(2000, out.data(), 1) == 1);
         for (std::uint64_t at = 10'000; at < 15'000; at += 1000) assert(open.copy(at, out.data(), 1000, true) == 1000);
+        assert(open.kept_reads() == 5 && open.kept_writes() == 5 && open.kept_within(10'000, 12'999) == 3000);
         open.insert(15'000, bytes_at(15'000, 1000), SpanCache::Retention::normal, true);
         assert(open.kept_bytes() == 5000 && open.copy(10'000, out.data(), 1) == 0 && open.copy(15'000, out.data(), 1) == 1);
 

@@ -49,18 +49,29 @@ int main() {
     snapshot.session_reuses = 5;
     snapshot.session_reads = 900;
     snapshot.session_writes = 40;
+    snapshot.session_stream_bytes = units::mebi{3};
+    snapshot.session_bound = units::mebi{40};  // live: each session's span budget, stream read-ahead and tail
+    snapshot.open_track_bytes = units::mebi{32};
+    snapshot.closed_track_bytes = units::mebi{8};
+    snapshot.open_track_budget = units::mebi{128};
+    snapshot.open_tracks = 1;
+    snapshot.closed_tracks = 1;
+    snapshot.open_track_reads = 120;
+    snapshot.open_track_writes = 64;
 
     const auto groups = doujin::cache_groups(snapshot, now);
     assert(groups.size() == 3);
     assert(groups[0].heading == "Kept until foobar2000 exits" && groups[0].rows.size() == 2);
     assert(groups[1].heading == "Kept per archive session (idle 60 s, then 10 min)" && groups[1].rows.size() == 1);
-    assert(groups[2].heading == "Kept while a track is open" && groups[2].rows.size() == 1);
+    assert(groups[2].heading == "Kept while a track is open" && groups[2].rows.size() == 2);
 
     const auto& start = groups[0].rows[0];
     assert(start.name == "Start cache" && start.used == 12'900'000 && start.bound == units::mebi{64});
     assert(start.size == "12.3 MiB of 64 MiB");
     assert(start.segments.size() == 2 && start.segments[0].label == "played" && start.segments[0].bytes == 9'000'000);
     assert(start.segments[1].label == "pre-warmed" && start.segments[1].bytes == 3'900'000);
+    // Solid parts are in use or earned; reserve parts (hatched) are speculative or go first.
+    assert(!start.segments[0].reserve && start.segments[1].reserve);
     assert(start.summary == "2 audio files (24 tracks) \xc2\xb7 hits 72% (13 of 18 starts)");
     assert(start.details == "served 41 reads (2.3 MiB) \xc2\xb7 12 writes \xc2\xb7 last hit 8 s ago \xc2\xb7 in memory");
     assert(start.reads == 41 && start.writes == 12);
@@ -69,43 +80,55 @@ int main() {
     assert(cursors.name == "Archive cursor cache" && cursors.size == "448 KiB of 32 MiB" && cursors.bound == units::mebi{32});
     assert(cursors.segments.size() == 3 && cursors.segments[0].label == "starts" && cursors.segments[1].label == "tails" &&
            cursors.segments[2].label == "grid" && cursors.segments[2].bytes == 8 * units::kibi{32});
+    assert(!cursors.segments[0].reserve && !cursors.segments[1].reserve && cursors.segments[2].reserve);
     assert(cursors.summary == "4 starts, 2 tails, 8 grid in 5 members \xc2\xb7 9 hits");
     assert(cursors.details == "grid spacing 2 MiB \xc3\x97" "5 \xc2\xb7 used: 3 of 4 starts, 2 of 2 tails, 1 of 8 grid \xc2\xb7 "
                               "230 MiB not inflated \xc2\xb7 14 writes \xc2\xb7 last hit 3 s ago \xc2\xb7 in memory");
     assert(cursors.reads == 9 && cursors.writes == 14);
 
     const auto& sessions = groups[1].rows[0];
-    assert(sessions.name == "Archive sessions" && sessions.used == units::mebi{17} && sessions.bound == units::mebi{20});
-    assert(sessions.size == "17 MiB of 20 MiB" && sessions.segments[0].label == "active" && sessions.segments[1].label == "idle");
+    assert(sessions.name == "Archive sessions" && sessions.used == units::mebi{20} && sessions.bound == units::mebi{40});
+    assert(sessions.size == "20 MiB of 40 MiB" && sessions.segments.size() == 3 && sessions.segments[0].label == "active");
+    assert(sessions.segments[1].label == "streams" && sessions.segments[1].bytes == units::mebi{3});
+    assert(sessions.segments[2].label == "idle" && sessions.segments[2].reserve && !sessions.segments[1].reserve);
     assert(sessions.summary == "2 sessions \xc2\xb7 reused 83% (5 of 6 opens)");
     assert(sessions.reads == 900 && sessions.writes == 40);
 
-    const auto& windows = groups[2].rows[0];
+    const auto& open = groups[2].rows[0];
+    assert(open.name == "Open tracks" && open.used == units::mebi{40} && open.bound == units::mebi{128});
+    assert(open.size == "40 MiB of 128 MiB" && open.segments.size() == 2 && open.segments[0].label == "open");
+    assert(open.segments[1].label == "closed" && open.segments[1].bytes == units::mebi{8} && open.segments[1].reserve);
+    assert(open.summary == "1 track open \xc2\xb7 1 closed, kept 60 s");
+    assert(open.details == "fetched bytes only, never a prefetch \xc2\xb7 playback opens only \xc2\xb7 in memory");
+    assert(open.reads == 120 && open.writes == 64);
+
+    const auto& windows = groups[2].rows[1];
     assert(windows.name == "Inflate windows" && windows.used == units::mebi{4} + 12 * units::kibi{64});
-    assert(windows.segments[0].label == "in use" && windows.segments[1].label == "spare");
+    assert(windows.segments[0].label == "in use" && windows.segments[1].label == "spare" && windows.segments[1].reserve);
     assert(windows.summary == "64 chunks in use \xc2\xb7 reused 96% (1,920 of 2,000 takes)");
     assert(windows.reads == 2000 && windows.writes == 1936);
 
     // Totals for the memory strip: every row's used bytes over every row's bound.
     const auto total = doujin::cache_total(groups);
-    assert(total.used == start.used + cursors.used + sessions.used + windows.used);
-    assert(total.bound == start.bound + cursors.bound + sessions.bound + windows.bound);
+    assert(total.used == start.used + cursors.used + sessions.used + open.used + windows.used);
+    assert(total.bound == start.bound + cursors.bound + sessions.bound + open.bound + windows.bound);
 
     // A row's tooltip: name, size and parts, then its summary and details a line each.
     assert(doujin::cache_tip(start) ==
            "Start cache\n12.3 MiB of 64 MiB\nplayed 8.6 MiB, pre-warmed 3.7 MiB\n2 audio files (24 tracks)\n"
            "hits 72% (13 of 18 starts)\nserved 41 reads (2.3 MiB)\n12 writes\nlast hit 8 s ago\nin memory");
     // The memory strip's tooltip: the total, then every cache's share.
-    assert(doujin::cache_strip_tip(groups).starts_with("All caches: 34.5 MiB of 122 MiB\nStart cache 12.3 MiB\n"
-                                                       "Archive cursor cache 448 KiB\nArchive sessions 17 MiB\n"));
+    assert(doujin::cache_strip_tip(groups).starts_with("All caches: 77.5 MiB of 270 MiB\nStart cache 12.3 MiB\n"
+                                                       "Archive cursor cache 448 KiB\nArchive sessions 20 MiB\n"));
     // Copy: the total, then each group and a line per cache.
     const auto report = doujin::cache_report(groups);
-    assert(report.starts_with("All caches: 34.5 MiB of 122 MiB\r\nKept until foobar2000 exits\r\n  Start cache: 12.3 MiB of "
+    assert(report.starts_with("All caches: 77.5 MiB of 270 MiB\r\nKept until foobar2000 exits\r\n  Start cache: 12.3 MiB of "
                               "64 MiB (played 8.6 MiB, pre-warmed 3.7 MiB) \xc2\xb7 2 audio files (24 tracks) \xc2\xb7 hits 72% "
                               "(13 of 18 starts) \xc2\xb7 served 41 reads (2.3 MiB) \xc2\xb7 12 writes \xc2\xb7 last hit 8 s ago "
                               "\xc2\xb7 in memory\r\n  Archive cursor cache: 448 KiB of 32 MiB (starts 128 KiB, tails 64 KiB, "
                               "grid 256 KiB)"));
-    assert(report.find("\r\nKept while a track is open\r\n  Inflate windows: ") != std::string::npos);
+    assert(report.find("\r\nKept while a track is open\r\n  Open tracks: 40 MiB of 128 MiB (open 32 MiB, closed 8 MiB)") !=
+           std::string::npos);
 
     // Nothing yet: no percentages over zero, no last hit.
     const auto empty = doujin::cache_groups(doujin::CacheSnapshot{}, now);

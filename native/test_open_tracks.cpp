@@ -20,8 +20,8 @@ int main() {
     // a ends and b plays: b first, a keeps what is left for the grace period.
     tracks.close("a", t0 + 180s);
     grants = tracks.grants(t0 + 181s);
-    assert(grants.size() == 2 && grants[0].key == "b" && grants[0].bytes == 110 * mib);
-    assert(grants[1].key == "a" && grants[1].bytes == 18 * mib);
+    assert(grants.size() == 2 && grants[0].key == "b" && grants[0].bytes == 110 * mib && grants[0].open);
+    assert(grants[1].key == "a" && grants[1].bytes == 18 * mib && !grants[1].open);
     assert(tracks.next_expiry() == t0 + 240s);
 
     // Back within the grace period: a is open again (one entry, not two), opened after b.
