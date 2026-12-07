@@ -99,6 +99,12 @@ public:
         const std::lock_guard lock(mutex_);
         if (files_.contains(file)) drop(file);
     }
+    void clear() {
+        const std::lock_guard lock(mutex_);
+        files_.clear();
+        lru_.clear();
+        total_ = 0;
+    }
 
     // The file's held ranges, in order.
     std::vector<Extent> extents(const std::string& file) const {

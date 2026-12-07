@@ -292,6 +292,12 @@ public:
         budget_ = budget;
         shed();
     }
+    void clear() {
+        const std::lock_guard lock(mutex_);
+        members_.clear();
+        recent_.clear();
+        bytes_ = 0;
+    }
 
     std::size_t sticky(const std::string& member) const { return count(member, &Entry::sticky); }
     std::size_t grid(const std::string& member) const { return count(member, &Entry::grid); }
