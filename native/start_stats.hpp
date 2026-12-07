@@ -38,6 +38,11 @@ enum class Kind : std::uint8_t {
     file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window, unused,
     refetched, saved, outcome, start_cache, archive_cursor, seek_cursor, prewarm, prewarm_used
 };
+// Which reader a sample's read came from (archive cursor samples): playback, another decode (the converter, a
+// waveform seekbar), metadata, or background work (pre-warm); none when a kind does not say.
+enum class Reader : std::uint8_t { none, playback, decode, metadata, background };
+inline constexpr std::array<const char*, 5> reader_names{"", "Playback", "Other decode", "Metadata", "Background"};
+
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
 enum class Outcome : std::uint8_t { completed, cancelled, failed };
@@ -55,6 +60,13 @@ inline constexpr std::array<const char*, priors> request_category_names{"Reused 
 inline constexpr std::array<const char*, priors> stage_names{"Link resolution", "Archive directory", "Member open",
                                                              "Decoder open", "Decoder initialization",
                                                              "CUE track start", "First decode", "Other"};
+// A distant read inside a compressed member: restoring a decompressor, fetching compressed input, inflating, waiting
+// for another reader.
+inline constexpr std::array<const char*, priors> archive_cursor_stage_names{"Restore", "Fetch", "Inflate", "Wait",
+                                                                           "", "", "", ""};
+inline const std::array<const char*, priors>& stage_names_of(Kind kind) {
+    return kind == Kind::archive_cursor ? archive_cursor_stage_names : stage_names;
+}
 
 inline constexpr std::array<const char*, priors> cursor_category_names{"Sequential", "Forward jump", "Backward jump",
                                                                        "New cursor", "", "", "", ""};
@@ -179,6 +191,7 @@ struct Start {
     // Microseconds, nested stages excluded, 0 = skipped; in stage_names order.
     std::array<std::uint32_t, priors> stages{};
     std::uint32_t timeline = 0;  // its timeline in timeline::book() (0: none kept)
+    Reader reader = Reader::none;  // in the record's padding
 };
 
 // A start's time and prior alone (what the zoomable chart draws).
@@ -261,6 +274,7 @@ struct Detail {
     std::string path;  // the reference (UTF-8); empty when the start named none
     std::array<std::uint32_t, priors> stages{};
     std::uint32_t timeline = 0;
+    Reader reader = Reader::none;
 };
 
 struct Slice {
@@ -393,7 +407,7 @@ public:
                 return;
             found.push_back({start.us, start.prior, start.host, start.storage, start.format, start.kind, start.outcome,
                              start.requests, start.bytes, start.track < paths_.size() ? paths_[start.track] : std::string{},
-                             start.stages, start.timeline});
+                             start.stages, start.timeline, start.reader});
         });
         return found;
     }

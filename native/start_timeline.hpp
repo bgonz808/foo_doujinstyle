@@ -297,7 +297,7 @@ inline std::string work_text(const Work& work) {
 class Book {
 public:
     static constexpr std::size_t kept = 64;
-    enum class Shelf : std::uint8_t { starts, seeks };
+    enum class Shelf : std::uint8_t { starts, seeks, distant_reads };
 
     std::uint32_t keep(Trace trace, Shelf shelf = Shelf::starts) {
         std::lock_guard lock(mutex_);
@@ -309,7 +309,9 @@ public:
     }
     std::size_t size() const {
         std::lock_guard lock(mutex_);
-        return traces_[0].size() + traces_[1].size();
+        std::size_t held = 0;
+        for (const auto& traces : traces_) held += traces.size();
+        return held;
     }
     std::size_t memory_bytes() const {
         std::lock_guard lock(mutex_);
@@ -329,7 +331,7 @@ public:
 
 private:
     mutable std::mutex mutex_;
-    std::array<std::deque<std::pair<std::uint32_t, Trace>>, 2> traces_;
+    std::array<std::deque<std::pair<std::uint32_t, Trace>>, 3> traces_;
     std::uint32_t last_ = 0;
 };
 

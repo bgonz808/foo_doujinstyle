@@ -852,10 +852,12 @@ private:
             const auto& about = shown_[static_cast<std::size_t>(index)];
             const std::wstring what = wide(about.album.empty() ? about.title : about.album + " \xe2\x80\xba " + about.title);
             // The start's waterfall in words: each stage that ran, with its own time.
-            std::wstring stages;
+            // Archive cursor rows begin with the reader that asked and use the kind's own stage names.
+            std::wstring stages = wide(doujin::stats::reader_names[static_cast<std::size_t>(row.reader)]);
+            const auto& stage_names = doujin::stats::stage_names_of(row.kind);
             for (std::size_t at = 0; at < row.stages.size(); ++at)
                 if (row.stages[at])
-                    stages += (stages.empty() ? L"" : L"  \x00b7  ") + wide(doujin::stats::stage_names[at]) + L" " +
+                    stages += (stages.empty() ? L"" : L"  \x00b7  ") + wide(stage_names[at]) + L" " +
                               wide(doujin::trace_duration(static_cast<double>(row.stages[at]) / 1e6));
             // A cursor sample's value is its fetch window in bytes; everything else is a time.
             const std::array<std::wstring, 10> cells{doujin::stats::measures_bytes(row.kind)
@@ -903,7 +905,7 @@ private:
         const auto text = timeline_text(current());
         SetDlgItemTextW(window_, timeline_id, !text.empty() ? text.c_str()
             : current() < 0 ? L""
-            : L"No timeline for this row: starts and seeks keep one (the latest 64 of each this session).");
+            : L"No timeline for this row: starts, seeks and distant reads keep one (the latest 64 of each this session).");
     }
 
     void show_in_playlist() {
