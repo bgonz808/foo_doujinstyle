@@ -291,6 +291,7 @@ linked_test mega_mac
 linked_test mega_public
 linked_test mega_transfer
 linked_test mega_zip_catalog
+linked_test memory_first
 linked_test post_attempt_ledger
 linked_test result_projection
 linked_test units
