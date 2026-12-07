@@ -60,6 +60,10 @@ int main() {
         assert(summary.files == 2 && summary.tracks == 2 && summary.played_bytes == 3000 && summary.warmed_bytes == 4000);
         assert(summary.served_reads == 1 && summary.served_bytes == 100 && summary.writes == 3);
         assert(summary.last_hit != std::chrono::steady_clock::time_point{});
+        // Where one file's bytes came from, as a start opens it (Pre-warm used: pre-warmed, played before, not held).
+        assert(sets.held("sibling").played == 0 && sets.held("sibling").warmed == 4000);
+        assert(sets.held("image").played == 3000 && sets.held("image").warmed == 0);
+        assert(sets.held("absent").played == 0 && sets.held("absent").warmed == 0);
         sets.forget("sibling");
         assert(sets.summary().warmed_bytes == 0 && sets.summary().files == 1);
         sets.clear();  // the Caches page's Clear

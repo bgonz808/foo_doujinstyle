@@ -329,5 +329,18 @@ int main() {
         assert(std::string_view(category_names(Kind::seek_cursor)[category]) ==
                std::string_view(category_names(Kind::archive_cursor)[category]));
     assert(std::string_view(category_names(Kind::seek_cursor)[4]) == "In memory");
+
+    // Pre-warm: each file warmed, by what was warmed (time). Pre-warm used: playback starts by where their start-cache
+    // bytes came from (time to first audio).
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::prewarm)]) == "Pre-warm");
+    assert(category_count(Kind::prewarm) == 3 && !measures_bytes(Kind::prewarm));
+    assert(std::string_view(category_names(Kind::prewarm)[0]) == "Head");
+    assert(std::string_view(category_names(Kind::prewarm)[1]) == "Head and tail");
+    assert(std::string_view(category_names(Kind::prewarm)[2]) == "Failed");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::prewarm_used)]) == "Pre-warm used");
+    assert(category_count(Kind::prewarm_used) == 3 && !measures_bytes(Kind::prewarm_used));
+    assert(std::string_view(category_names(Kind::prewarm_used)[0]) == "Pre-warmed");
+    assert(std::string_view(category_names(Kind::prewarm_used)[1]) == "Played before");
+    assert(std::string_view(category_names(Kind::prewarm_used)[2]) == "Not held");
     assert(from_playback(Kind::start_cache) && from_playback(Kind::archive_cursor));
 }
