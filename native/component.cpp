@@ -2847,6 +2847,7 @@ private:
                                             std::to_string(at)).c_str());
                 lane = resumed_.get();
                 restored = point != nullptr;
+                if (restored && sticky) doujin::timeline::note_sticky_restore();
             }
             // Archive cursor statistics: the bytes this distant read inflates, and the cursor it starts from.
             resource_->record_archive_cursor(restored ? (sticky ? 0 : 1) : 2, at > lane->ready ? at - lane->ready : 0);
@@ -3044,7 +3045,10 @@ public:
         const doujin::timeline::ReadTimer timer;
         const auto served = reader_.served();
         const auto got = reader_.read(static_cast<unsigned char*>(buffer), bytes);
-        if (reader_.served() != served) timer.done(got, true);  // the file underneath counts its own reads
+        if (reader_.served() != served) {  // the file underneath counts its own reads
+            timer.done(got, true);
+            doujin::timeline::note_start_cache(got);
+        }
         return got;
     }
     t_filesize get_size(abort_callback& abort) override { return inner_->get_size(abort); }

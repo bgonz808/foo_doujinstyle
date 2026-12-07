@@ -66,7 +66,8 @@ private:
 struct Work {
     static constexpr std::size_t size_buckets = 33;  // std::bit_width of a read's size
     std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0, waits = 0,
-                  wait_ns = 0, memory_reads = 0, memory_ns = 0, restored = 0, new_memory = 0;
+                  wait_ns = 0, memory_reads = 0, memory_ns = 0, restored = 0, new_memory = 0,
+                  restored_sticky = 0, start_cache = 0;
     std::array<std::uint64_t, size_buckets> sizes{};
     Work operator-(const Work& earlier) const {
         auto diff = *this;
@@ -81,6 +82,8 @@ struct Work {
         diff.memory_reads -= earlier.memory_reads;
         diff.memory_ns -= earlier.memory_ns;
         diff.restored -= earlier.restored;
+        diff.restored_sticky -= earlier.restored_sticky;
+        diff.start_cache -= earlier.start_cache;
         diff.new_memory -= earlier.new_memory;
         for (std::size_t bucket = 0; bucket < size_buckets; ++bucket) diff.sizes[bucket] -= earlier.sizes[bucket];
         return diff;
@@ -95,6 +98,8 @@ public:
         if (from_point) restored_.fetch_add(1, std::memory_order_relaxed);
     }
     void allocate(std::uint64_t bytes) { new_memory_.fetch_add(bytes, std::memory_order_relaxed); }
+    void sticky_restore() { restored_sticky_.fetch_add(1, std::memory_order_relaxed); }
+    void serve(std::uint64_t bytes) { start_cache_.fetch_add(bytes, std::memory_order_relaxed); }
     void inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
         inflated_.fetch_add(bytes, std::memory_order_relaxed);
         inflate_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
@@ -126,6 +131,8 @@ public:
         work.memory_reads = memory_reads_.load(std::memory_order_relaxed);
         work.memory_ns = memory_ns_.load(std::memory_order_relaxed);
         work.restored = restored_.load(std::memory_order_relaxed);
+        work.restored_sticky = restored_sticky_.load(std::memory_order_relaxed);
+        work.start_cache = start_cache_.load(std::memory_order_relaxed);
         work.new_memory = new_memory_.load(std::memory_order_relaxed);
         for (std::size_t bucket = 0; bucket < Work::size_buckets; ++bucket)
             work.sizes[bucket] = sizes_[bucket].load(std::memory_order_relaxed);
@@ -136,7 +143,8 @@ public:
 
 private:
     std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0},
-        waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0}, restored_{0}, new_memory_{0};
+        waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0}, restored_{0}, new_memory_{0}, restored_sticky_{0},
+        start_cache_{0};
     std::array<std::atomic<std::uint64_t>, Work::size_buckets> sizes_{};
     std::atomic<bool> open_{true};
 };
@@ -171,6 +179,14 @@ inline bool counting() { return current_tally && current_tally->open(); }
 // A decompressor (re)started, from the member's start or from a restore point.
 inline void note_restart(bool from_point = false) {
     if (counting()) current_tally->restart(from_point);
+}
+// A restart from a sticky cursor of the archive cursor cache (where a decoder jumped), not a grid one.
+inline void note_sticky_restore() {
+    if (counting()) current_tally->sticky_restore();
+}
+// Bytes the start cache served.
+inline void note_start_cache(std::uint64_t bytes) {
+    if (counting()) current_tally->serve(bytes);
 }
 // Memory newly asked of the system (not reused).
 inline void note_new_memory(std::uint64_t bytes) {
@@ -238,13 +254,19 @@ inline std::string work_text(const Work& work) {
                     trace_duration(static_cast<double>(work.memory_ns) / 1e9);
         text += ')';
     }
+    if (work.start_cache) text += " \xc2\xb7 " + iec_label(static_cast<double>(work.start_cache)) + " from the start cache";
     if (work.inflated)
         text += " \xc2\xb7 inflated " + iec_label(static_cast<double>(work.inflated)) + " in " +
                 trace_duration(static_cast<double>(work.inflate_ns) / 1e9);
     if (work.restarts) {
         text += " \xc2\xb7 " + grouped(work.restarts) + (work.restarts == 1 ? " restart" : " restarts");
-        if (work.restored == work.restarts) text += work.restored == 1 ? " from a restore point" : " from restore points";
-        else if (work.restored) text += ", " + grouped(work.restored) + " from a restore point";
+        if (work.restored) {
+            const auto sticky = std::min(work.restored_sticky, work.restored), grid = work.restored - sticky;
+            text += work.restored == work.restarts ? std::string(" from ") : ", " + grouped(work.restored) + " from ";
+            text += !grid    ? (sticky == 1 ? std::string("a sticky cursor") : std::string("sticky cursors"))
+                  : !sticky ? (grid == 1 ? std::string("a grid cursor") : std::string("grid cursors"))
+                            : "cursors (" + grouped(sticky) + " sticky, " + grouped(grid) + " grid)";
+        }
     }
     if (work.waits)
         text += " \xc2\xb7 waited " + trace_duration(static_cast<double>(work.wait_ns) / 1e9) +
