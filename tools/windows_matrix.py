@@ -6,6 +6,7 @@ transport is the trust boundary, not an independent signature of PR-produced dat
 """
 from __future__ import annotations
 
+import hashlib
 import argparse
 import json
 import os
@@ -22,6 +23,8 @@ from tools.package_component import pack
 from tools.verify_pe_targets import machine, EXPECTED
 from tools.binskim_diagnostics import inspect_reports
 
+WORKER_MEMBERS = {"Win32": "publish_references.exe", "x64": "x64/publish_references.exe",
+                  "ARM64EC": "arm64ec/publish_references.exe"}  # beside each DLL (#179)
 MEMBERS = {"Win32": "foo_doujinstyle.dll", "x64": "x64/foo_doujinstyle.dll",
            "ARM64EC": "arm64ec/foo_doujinstyle.dll"}
 LICENSES = {"LICENSE.nlohmann-json": "native/third_party/LICENSE.nlohmann-json",
@@ -187,11 +190,13 @@ def aggregate(root, lanes, build, evidence, ctx):
             shutil.copyfile(folder / name, dest / name)
             shutil.copyfile(report, reports / report.name)
             original_rows[target] = row
-        require(local["targets"][f"{arch}/foo_doujinstyle.dll"]["embedded_worker_match"] is True
-                and (dest / BINARIES[1]).stat().st_size > 256
-                and (dest / BINARIES[1]).read_bytes() in (dest / BINARIES[0]).read_bytes(), "Embedded worker mismatch")
+        worker, image = (dest / BINARIES[1]).read_bytes(), (dest / BINARIES[0]).read_bytes()
+        require(local["targets"][f"{arch}/foo_doujinstyle.dll"]["worker_identity_match"] is True
+                and len(worker) > 256 and hashlib.sha256(worker).digest() in image and worker not in image,
+                "Worker identity mismatch")
     package = build / ("foo_doujinstyle-v" + ctx["component_version"] + ".fb2k-component")
     pack(package, [(member, build / arch / BINARIES[0]) for arch, member in MEMBERS.items()]
+         + [(member, build / arch / BINARIES[1]) for arch, member in WORKER_MEMBERS.items()]
          + [(name, root / path) for name, path in LICENSES.items()])
     # Re-evaluate the unchanged complete policy from the sanitized projection.
     # The raw-report hashes are restored from the verified local lane records,
