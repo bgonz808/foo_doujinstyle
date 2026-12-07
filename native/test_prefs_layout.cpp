@@ -61,7 +61,7 @@ int main() {
     assert(b[stats_kind].top - b[stats_title].bottom == 2);
     const std::array filters{stats_kind, stats_host, stats_storage, stats_format, stats_window};
     for (std::size_t i = 0; i < filters.size(); ++i) {
-        assert(b[filters[i]].top == b[stats_kind].top && b[filters[i]].bottom - b[filters[i]].top == 14);
+        assert(b[filters[i]].top == b[stats_kind].top && b[filters[i]].bottom - b[filters[i]].top == 12);  // a smaller font (owner 2026-12-07, a trial)
         if (i) assert(b[filters[i - 1]].right + 4 == b[filters[i]].left);
     }
     assert(b[stats_kind].left == 7 && b[stats_window].right == 300 - 7);
