@@ -218,9 +218,12 @@ try {
             $target = Join-Path $staging $layout[$arch]
             New-Item -ItemType Directory -Force $target | Out-Null
         }
-        Copy-Item (Join-Path $PSScriptRoot "build\$arch\foo_doujinstyle.dll") $target
-        $archiveName = if ($layout[$arch]) { "$($layout[$arch])/foo_doujinstyle.dll" } else { 'foo_doujinstyle.dll' }
-        $entries.Add($archiveName + '=' + (Join-Path $target 'foo_doujinstyle.dll'))
+        # The component DLL and, beside it, the catalog worker it launches (#179).
+        foreach ($shipped in @('foo_doujinstyle.dll', 'publish_references.exe')) {
+            Copy-Item (Join-Path $PSScriptRoot "build\$arch\$shipped") $target
+            $archiveName = if ($layout[$arch]) { "$($layout[$arch])/$shipped" } else { $shipped }
+            $entries.Add($archiveName + '=' + (Join-Path $target $shipped))
+        }
     }
     if ($requireCleanIdentity) {
         $afterJson = & py -3 (Join-Path $PSScriptRoot '..\tools\build_identity.py')
@@ -246,7 +249,8 @@ try {
     if (Test-Path $component) { Remove-Item $component }
     & py -3 (Join-Path $PSScriptRoot '..\tools\package_component.py') $component @entries
     if ($LASTEXITCODE) { throw 'Deterministic component packaging failed.' }
-    # Ship guard (tools/ship_guard.ps1): only the DLLs and licenses ship, and nothing shipped references Python.
+    # Ship guard (tools/ship_guard.ps1): only the DLLs, the worker beside each and licenses ship, and nothing
+    # shipped references Python.
     Assert-DoujinShippedPackage -Package $component
     # Size report (tools/size_metrics.ps1): every build prints what it ships.
     foreach ($arch in $Platform) {
