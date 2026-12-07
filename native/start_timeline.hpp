@@ -275,28 +275,31 @@ inline std::string work_text(const Work& work) {
     return text;
 }
 
-// The latest timelines, under rising ids (0 is none).
+// The latest timelines, under rising ids (0 is none): the latest `kept` of each shelf.
 class Book {
 public:
     static constexpr std::size_t kept = 64;
+    enum class Shelf : std::uint8_t { starts, seeks };
 
-    std::uint32_t keep(Trace trace) {
+    std::uint32_t keep(Trace trace, Shelf shelf = Shelf::starts) {
         std::lock_guard lock(mutex_);
+        auto& traces = traces_[static_cast<std::size_t>(shelf)];
         const auto id = ++last_;
-        traces_.emplace_back(id, std::move(trace));
-        while (traces_.size() > kept) traces_.pop_front();
+        traces.emplace_back(id, std::move(trace));
+        while (traces.size() > kept) traces.pop_front();
         return id;
     }
     std::optional<Trace> find(std::uint32_t id) const {
         std::lock_guard lock(mutex_);
-        for (const auto& [kept_id, trace] : traces_)
-            if (kept_id == id) return trace;
+        for (const auto& traces : traces_)
+            for (const auto& [kept_id, trace] : traces)
+                if (kept_id == id) return trace;
         return std::nullopt;
     }
 
 private:
     mutable std::mutex mutex_;
-    std::deque<std::pair<std::uint32_t, Trace>> traces_;
+    std::array<std::deque<std::pair<std::uint32_t, Trace>>, 2> traces_;
     std::uint32_t last_ = 0;
 };
 

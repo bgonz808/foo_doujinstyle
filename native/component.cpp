@@ -4976,7 +4976,7 @@ public:
 
     bool decode_run(audio_chunk& chunk, abort_callback& abort) {
         const ReadingTrack reading(descriptor_path_);
-        const StageScope tracing(start_pending_ ? &stage_trace_ : nullptr);
+        const StageScope tracing(start_pending_ ? &stage_trace_ : seek_trace_ ? &seek_stage_ : nullptr);
         // Steady playback: a decode that waited on the network is a buffer headroom sample.
         const bool steady = playback_ && !start_pending_;
         const auto decoded_before = decoded_seconds_;
@@ -5041,6 +5041,7 @@ public:
                     // Start log: a seek served from cache, or one a checkpoint restore made direct.
                     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - started).count();
                     const bool cached = archive_resource_ && archive_resource_->range_count() == ranges;
+                    seek_stage_.work->close();
                     record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, restored != 0, true),
                                  doujin::stats::Kind::seek, doujin::stats::Outcome::completed, ranges, bytes);
                 }
@@ -5154,6 +5155,10 @@ public:
         if (budgeted_source_.is_valid() && budgeted_source_->can_seek()) budgeted_source_->permit_playback_reads();
         finish_unfinished_seek();
         seek_trace_.reset();
+        seek_stage_.work->close();
+        seek_stage_ = {};
+        seek_stage_.began = std::chrono::steady_clock::now();
+        const StageScope tracing(playback_ && archive_resource_ ? &seek_stage_ : nullptr);
         const auto started = PlaybackClock::now();
         if (playback_) doujin::host_trace::emit("component.decoder.seek.begin");
         const auto bytes = archive_resource_ ? archive_resource_->body_bytes() : 0;
@@ -5431,12 +5436,14 @@ private:
             }
             start.stages[doujin::stats::priors - 1] = static_cast<std::uint32_t>(std::min(us > accounted ? us - accounted : 0, most));
         }
-        if ((kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) &&
-            !stage_trace_.events.empty()) {
-            auto events = stage_trace_.events;
+        const bool opening = kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track;
+        const auto& trace = opening ? stage_trace_ : seek_stage_;
+        if ((opening || kind == doujin::stats::Kind::seek) && !trace.events.empty()) {
+            auto events = trace.events;
             events.add(us, 0, outcome == doujin::stats::Outcome::completed ? "first audio"
                             : outcome == doujin::stats::Outcome::cancelled ? "cancelled" : "failed");
-            start.timeline = doujin::timeline::book().keep(std::move(events));
+            using Shelf = doujin::timeline::Book::Shelf;
+            start.timeline = doujin::timeline::book().keep(std::move(events), opening ? Shelf::starts : Shelf::seeks);
         }
         doujin::start_log.record(start);
         if (outcome == doujin::stats::Outcome::completed && playback_ && !descriptor_.release_id.empty() &&
@@ -5485,6 +5492,7 @@ private:
         const auto ranges = seek_trace_->ranges;
         const auto bytes = seek_trace_->bytes;
         seek_trace_.reset();
+        seek_stage_.work->close();
         record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, false, true), doujin::stats::Kind::seek,
                      doujin::stats::Outcome::cancelled, ranges, bytes);
     }
@@ -5493,6 +5501,7 @@ private:
     bool session_reused_ = false, start_known_ = false;
     bool start_pending_ = false, start_failed_ = false;  // a playback open not yet at its first audio
     StageTrace stage_trace_;  // the pending start's stages
+    StageTrace seek_stage_;   // the pending seek's timeline
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
     std::string start_set_key_;     // the audio file and its revision, for the start sets
     std::string kept_track_;        // its key in the open-track tier while open for playback

@@ -902,7 +902,7 @@ private:
         const auto text = timeline_text(current());
         SetDlgItemTextW(window_, timeline_id, !text.empty() ? text.c_str()
             : current() < 0 ? L""
-            : L"No timeline for this row: file and CUE starts keep one (the latest 64 this session).");
+            : L"No timeline for this row: starts and seeks keep one (the latest 64 of each this session).");
     }
 
     void show_in_playlist() {
