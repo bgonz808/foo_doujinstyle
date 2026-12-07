@@ -1,5 +1,6 @@
 Checks: >
   -*,
+  clang-diagnostic-*,
   clang-analyzer-*,
   bugprone-dangling-handle,
   bugprone-sizeof-expression,

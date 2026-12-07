@@ -25,6 +25,16 @@ class AnalyzerScopeTests(unittest.TestCase):
         self.assertFalse(analyzed(NATIVE / "third_party" / "json.hpp"))
         self.assertFalse(analyzed(NATIVE / "zlib" / "zlib.h"))
 
+    def test_compiler_warnings_count_in_the_analysis(self):
+        # USER DECISION 2026-12-07 (#182): clang's own warnings (clang-diagnostic-*) are reported and, in strict mode,
+        # fail the analysis; a leading -* alone filters them out, and on Windows code nothing else reports them.
+        config = (NATIVE.parent / ".clang-tidy").read_text(encoding="utf-8")
+        checks = re.search(r"^Checks: >\n((?:  .*\n)+)", config, re.M)
+        self.assertIsNotNone(checks)
+        globs = [g.strip() for g in checks.group(1).replace("\n", "").split(",") if g.strip()]
+        self.assertEqual(globs[0], "-*")
+        self.assertIn("clang-diagnostic-*", globs[1:])
+
     def test_units_in_subfolders_are_first_party_and_vendored_code_is_not(self):
         from analyze_native import first_party
         self.assertTrue(first_party(NATIVE / "component.cpp"))

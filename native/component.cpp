@@ -1215,8 +1215,8 @@ public:
     RangeObject(const std::string& url, const std::string& referrer, abort_callback& abort,
                 const MediaFireDownload* cached = nullptr,
                 std::optional<std::pair<std::uint64_t, std::size_t>> opening = std::nullopt) :
-        transport_(url, referrer, abort, cached), archive_key_(url + "\n" + referrer + "\n"),
-        stats_host_(host_of(url)) {
+        stats_host_(host_of(url)), transport_(url, referrer, abort, cached),
+        archive_key_(url + "\n" + referrer + "\n") {
         if (opening && opening->second) {
             const auto [offset, length] = *opening;
             auto [head, bytes] = playback_stage("archive directory", [&] {
