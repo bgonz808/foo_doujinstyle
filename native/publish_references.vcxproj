@@ -84,6 +84,9 @@
       <AdditionalDependencies>shlwapi.lib;winhttp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalDependencies Condition="'$(DoujinVerifiedSqlitePilot)' == 'true'">$(MSBuildProjectDirectory)\build\shared-lib\$(Platform)\doujinstyle_sqlite.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\build\generated\$(Platform);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="publish_references.cpp" />
@@ -93,6 +96,7 @@
     <ClCompile Include="rar_unpack.cpp">
       <AdditionalOptions>/external:I &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot; /external:W0 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ResourceCompile Include="worker_version.rc" />
     <ClCompile Include="third_party\utf8proc\utf8proc.c">
       <WarningLevel>Level3</WarningLevel>
       <TreatWarningAsError>false</TreatWarningAsError>
@@ -123,7 +127,7 @@
   <Target Name="PrepareWorkerUnrar" BeforeTargets="ClCompile">
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\unrar_source.py&quot; &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot;" />
   </Target>
-  <Target Name="GenerateBuildIdentity" BeforeTargets="ClCompile">
+  <Target Name="GenerateBuildIdentity" BeforeTargets="ClCompile;ResourceCompile">
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\..\tools\build_identity.py&quot; --header &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\doujinstyle_build_version.hpp&quot;" />
   </Target>
   <Target Name="EmitSourceLink" BeforeTargets="Link" Condition="'$(DoujinSourceLink)' == 'true'">
