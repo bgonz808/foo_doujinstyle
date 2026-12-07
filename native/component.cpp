@@ -109,9 +109,8 @@ void doujin_heal_seek_map(std::string release, std::wstring map, std::string url
 #define DOUJIN_ABOUT_KIND "Standard component build"
 #endif
 DECLARE_COMPONENT_VERSION("DoujinStyle Library", DOUJIN_BASE_VERSION,
-    "Discover DoujinStyle releases, browse charts, index supported remote ZIP archives, "
-    "and stream .djt track references through foobar2000 decoders.\n"
-    "Open Library > Search DoujinStyle to browse releases.\n\n"
+    "Browse DoujinStyle releases and charts, and play tracks streamed from supported remote archives.\n"
+    "Open Library > Search DoujinStyle to start.\n\n"
     "Component: foo_doujinstyle.dll\n"
     "Version: " DOUJIN_PRODUCT_VERSION "\n"
     "Project revision: " DOUJIN_PROJECT_REVISION "\n"
