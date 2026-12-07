@@ -28,7 +28,7 @@ int main() {
     const auto path=(folder/"catalog.sqlite").string();
     {
         auto db=connect(path,SQLITE_OPEN_CREATE|SQLITE_OPEN_READWRITE);
-        initialize_catalog(db.get(),{{"wal",false},{"legacy",nlohmann::ordered_json::array()}});
+        initialize_catalog(db.get(),{{"wal",false}});
         Transaction tx(db.get());
         for(int id=1;id<=1000;++id)
             save_listing(db.get(),{{"id",id},{"url","https://doujinstyle.com/?p=page&type=1&id="+std::to_string(id)}},stamp);

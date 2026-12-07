@@ -38,7 +38,6 @@
 #include "catalog_chart_frontend.hpp"
 #include "catalog_explicit_job_frontend.hpp"
 #include "catalog_status.hpp"
-#include "catalog_legacy_links.hpp"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -1707,11 +1706,6 @@ int native_foreground(const std::vector<std::string>& args) {
         options.output = canonical;
         options.root = root;
 
-        nlohmann::ordered_json legacy = nlohmann::ordered_json::array();
-        if (fs::is_regular_file(cache)) {
-            auto prior = doujin::connect(options.db, SQLITE_OPEN_READONLY);
-            legacy = doujin::legacy_links::snapshot(prior.get());
-        }
 #ifdef _WIN32
         const auto type = GetDriveTypeW(cache.root_path().c_str());
         const bool wal = type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_RAMDISK;
@@ -1720,8 +1714,7 @@ int native_foreground(const std::vector<std::string>& args) {
 #endif
         Publisher worker;
         try {
-            (void)worker.run({{"operation", "initialize"}, {"db", options.db},
-                             {"wal", wal}, {"legacy", std::move(legacy)}});
+            (void)worker.run({{"operation", "initialize"}, {"db", options.db}, {"wal", wal}});
         } catch (const std::exception&) {
             if (chart_period == "month" || chart_period == "all") return display_cached();
             throw;
@@ -1875,11 +1868,6 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         const auto [canonical, root] = canonical_output_and_key(options.output);
         options.output = canonical;
         options.root = root;
-        auto legacy = nlohmann::ordered_json::array();
-        if (fs::is_regular_file(cache)) {
-            auto prior = doujin::connect(options.db, SQLITE_OPEN_READONLY);
-            legacy = doujin::legacy_links::snapshot(prior.get());
-        }
 #ifdef _WIN32
         const auto type = GetDriveTypeW(cache.root_path().c_str());
         const bool wal = type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_RAMDISK;
@@ -1887,8 +1875,7 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         const bool wal = true;
 #endif
         Publisher worker;
-        (void)worker.run({{"operation", "initialize"}, {"db", options.db},
-                         {"wal", wal}, {"legacy", std::move(legacy)}});
+        (void)worker.run({{"operation", "initialize"}, {"db", options.db}, {"wal", wal}});
         auto reader = doujin::connect(options.db, SQLITE_OPEN_READONLY);
         const auto emit = [](const std::string& line) {
             if (std::fwrite(line.data(), 1, line.size(), stdout) != line.size() ||

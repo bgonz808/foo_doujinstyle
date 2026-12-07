@@ -1468,24 +1468,6 @@ class NativePublisherTests(unittest.TestCase):
             self.assertEqual(len(reader.listing(12)["technical"]), 40)
             self.assertEqual(reader.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
-    def test_native_bootstrap_migrates_version_zero_catalog(self):
-        path = self.root / "legacy.sqlite"
-        with closing(sqlite3.connect(path)) as legacy:
-            with legacy:
-                legacy.execute("""CREATE TABLE releases (
-                    id INTEGER PRIMARY KEY, listing TEXT NOT NULL, seen INTEGER NOT NULL,
-                    offer TEXT, share_url TEXT, host TEXT, offer_checked INTEGER, offer_error TEXT,
-                    archive TEXT, archive_checked INTEGER, archive_error TEXT)""")
-                legacy.execute("""INSERT INTO releases VALUES (3,'{"id":3,"album":"Legacy"}',10,
-                    '{"filename":"Archive.zip"}','https://mediafire.com/file/TestID/Archive.zip/file',
-                    'mediafire.com',11,NULL,'{"format":"zip","inventory":[]}',12,NULL)""")
-        with closing(CatalogCache(path, publisher=ReferencePublisher(PUBLISHER))) as cache:
-            [copy] = cache.copies_for(3)
-            self.assertEqual(copy["archive"], {"format": "zip", "inventory": []})
-            self.assertEqual(copy["archive_checked"], 12)
-            self.assertEqual(copy["sources"][0]["first_seen"], 11)
-            self.assertEqual(cache.db.execute("PRAGMA user_version").fetchone()[0], 2)
-
     def test_native_publisher_rejects_an_invalid_filename_before_writing(self):
         with closing(ReferencePublisher(PUBLISHER)) as publisher:
             output = self.root / "tracks"

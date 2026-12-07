@@ -124,7 +124,6 @@ tools/build_process_trace.py
 tools/bump_revision.py
 tools/catalog_census.py
 tools/catalog_corpus.py
-tools/catalog_migration_audit.py
 tools/invariant_tree_manifest.py
 tools/llvm_archive_selection.py
 tools/media_matrix.py
@@ -163,7 +162,6 @@ tools/test_build_identity.py
 tools/test_build_process_trace.py
 tools/test_catalog_census.py
 tools/test_catalog_corpus.py
-tools/test_catalog_migration_audit.py
 tools/test_e2e_workstream_contract.py
 tools/test_facet_ui_source.py
 tools/test_host_trace_build.py
