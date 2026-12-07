@@ -36,7 +36,7 @@ enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
 enum class Kind : std::uint8_t {
     file_start, cue_track, seek, chunk, request, stage, headroom, cursor, paint, first_byte, throughput, window, unused,
-    refetched, saved, outcome, start_cache, archive_cursor, seek_cursor
+    refetched, saved, outcome, start_cache, archive_cursor, seek_cursor, prewarm, prewarm_used
 };
 // How a start ended (owner decision 2026-12-04): before first audio, a start was cancelled (the
 // user moved on) or failed (an error); both are right-censored, never mixed into completed starts.
@@ -91,6 +91,12 @@ inline constexpr std::array<const char*, priors> archive_cursor_category_names{"
 // Seek by cursor: a seek's time on a compressed member, by what its distant read started from (none: In memory).
 inline constexpr std::array<const char*, priors> seek_cursor_category_names{"Sticky cursor", "Grid cursor", "First pass",
                                                                             "Missed", "In memory", "", "", ""};
+// Pre-warm: each file warmed, by what was warmed, in time. Pre-warm used: playback starts by where their start-cache
+// bytes came from (pre-warmed and never played, played before, not held), in time to first audio.
+inline constexpr std::array<const char*, priors> prewarm_category_names{"Head", "Head and tail", "Failed",
+                                                                        "", "", "", "", ""};
+inline constexpr std::array<const char*, priors> prewarm_used_category_names{"Pre-warmed", "Played before", "Not held",
+                                                                             "", "", "", "", ""};
 inline constexpr std::array<const char*, priors> window_category_names{"Link-limited", "Demand-limited", "Minimum",
                                                                        "Maximum", "Reader's own",
                                                                        "Start or seek reach", "", ""};
@@ -111,7 +117,7 @@ inline std::size_t category_count(Kind kind) {
     case Kind::window: return 6;
     case Kind::outcome: return 7;
     case Kind::request: case Kind::seek_cursor: return 5;
-    case Kind::throughput: case Kind::start_cache: return 3;
+    case Kind::throughput: case Kind::start_cache: case Kind::prewarm: case Kind::prewarm_used: return 3;
     case Kind::first_byte: case Kind::refetched: case Kind::saved: return 2;
     default: return 4;
     }
@@ -133,16 +139,19 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     if (kind == Kind::start_cache) return start_cache_category_names;
     if (kind == Kind::archive_cursor) return archive_cursor_category_names;
     if (kind == Kind::seek_cursor) return seek_cursor_category_names;
+    if (kind == Kind::prewarm) return prewarm_category_names;
+    if (kind == Kind::prewarm_used) return prewarm_used_category_names;
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
 inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
-inline constexpr std::array<const char*, 19> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
+inline constexpr std::array<const char*, 21> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
                                                         "Stage", "Headroom", "Cursor", "Paint", "First byte",
                                                         "Throughput", "Window", "Unused stream bytes",
                                                         "Refetched bytes", "Saved bytes", "Request outcomes",
-                                                        "Start cache", "Archive cursor", "Seek by cursor"};
+                                                        "Start cache", "Archive cursor", "Seek by cursor",
+                                                        "Pre-warm", "Pre-warm used"};
 
 // The outcome category of an HTTP status (Succeeded for 2xx); a 503 with Retry-After is a rate limit.
 inline int outcome_of_status(unsigned status, bool retry_after) {

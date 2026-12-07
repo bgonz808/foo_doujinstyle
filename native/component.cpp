@@ -1282,6 +1282,21 @@ public:
     }
 
     // Archive cursor statistics: one distant read's inflated bytes, by the cursor it started from.
+    // One file pre-warmed from this archive: its time, what was warmed (category), the requests and bytes it took.
+    void record_prewarm(int category, std::chrono::steady_clock::duration took, std::uint32_t requests,
+                        std::uint64_t bytes, doujin::stats::Storage storage, doujin::stats::Format format,
+                        std::uint32_t track) noexcept {
+        try {
+            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(took).count();
+            doujin::read_log.record({static_cast<std::uint64_t>(std::max<std::int64_t>(us, 1)),
+                                     static_cast<doujin::stats::Prior>(category), stats_host_, storage, format,
+                                     doujin::stats::Kind::prewarm,
+                                     category == 2 ? doujin::stats::Outcome::failed : doujin::stats::Outcome::completed,
+                                     track, requests, bytes});
+        } catch (...) {
+        }
+    }
+
     // One distant read of a compressed member: the bytes it inflates to reach its target (the value), the cursor it
     // started from (category), and the range requests and response bytes until it got there.
     void record_archive_cursor(int category, std::uint64_t distance, std::uint32_t requests, std::uint64_t bytes,
@@ -3452,8 +3467,12 @@ private:
     }
 
     // The release's other references in the same archive, by member.
-    static std::map<std::string, doujin::Descriptor> siblings(const PrewarmJob& job) {
-        std::map<std::string, doujin::Descriptor> found;
+    struct Sibling {
+        doujin::Descriptor descriptor;
+        std::string path;  // its reference, as foobar2000 names it
+    };
+    static std::map<std::string, Sibling> siblings(const PrewarmJob& job) {
+        std::map<std::string, Sibling> found;
         std::error_code error;
         for (std::filesystem::directory_iterator it(job.folder, error), end; !error && it != end; it.increment(error)) {
             const auto name = it->path().filename().u8string();
@@ -3465,8 +3484,13 @@ private:
             text.resize(static_cast<std::size_t>(file.gcount()));
             try {
                 auto descriptor = doujin::parse_descriptor(text);
-                if (descriptor.url == job.url && !descriptor.member.empty() && descriptor.member != job.member)
-                    found.emplace(descriptor.member, std::move(descriptor));
+                if (descriptor.url == job.url && !descriptor.member.empty() && descriptor.member != job.member) {
+                    const auto native = it->path().u8string();
+                    pfc::string8 canonical;
+                    filesystem::g_get_canonical_path(reinterpret_cast<const char*>(native.c_str()), canonical);
+                    auto member = descriptor.member;
+                    found.emplace(std::move(member), Sibling{std::move(descriptor), canonical.get_ptr()});
+                }
             } catch (...) {
             }
         }
@@ -3482,7 +3506,7 @@ private:
         unsigned warmed = 0, heads = 0, tails = 0, skipped = 0;
         for (const auto& member : doujin::prewarm_order(job.member, members)) {
             abort.check();
-            const auto& descriptor = references.at(member);
+            const auto& [descriptor, reference] = references.at(member);
             const auto entry = descriptor.member_data
                 ? doujin::member_from_data(*descriptor.member_data, job.archive->size())
                 : locate_member(*job.archive, member, abort, descriptor.zip_locator);
@@ -3492,37 +3516,60 @@ private:
             }
             const auto key = start_set_key(job.url, member, entry->size, entry->crc);
             if (doujin::start_sets().ranges(key)) continue;
-            const auto deflated = entry->method == 8 ? shared_deflated_member(job.archive, *entry, abort) : nullptr;
-            bool any = false;
-            for (const auto& extent : doujin::predict_sibling(job.learned, job.size, entry->size)) {
-                if (fetched + extent.size > budget) break;
-                const bool tail = extent.at > 0;
-                if (deflated && tail) {  // only from a restore point near the tail, never by inflating the whole track
-                    const auto nearest = doujin::archive_cursors().nearest_output(
-                        doujin::member_key(job.archive->size(), *entry), extent.at);
-                    if (!nearest || extent.at - *nearest > 2 * doujin::ArchiveCursors::margin) {
-                        ++skipped;
-                        continue;
+            // Pre-warm statistics: this file's time, what was warmed, and the session's requests and bytes meanwhile.
+            const auto began = std::chrono::steady_clock::now();
+            const auto ranges_before = job.archive->range_count();
+            const auto bytes_before = job.archive->body_bytes();
+            const auto codec = descriptor.technical_text.find("CODEC");
+            const auto format = doujin::stats::format_of(codec == descriptor.technical_text.end()
+                                                             ? std::string_view{} : std::string_view(codec->second));
+            const auto storage = entry->method == 0 ? doujin::stats::Storage::stored : doujin::stats::Storage::compressed;
+            const auto record = [&](int category) {
+                job.archive->record_prewarm(category, std::chrono::steady_clock::now() - began,
+                                            job.archive->range_count() - ranges_before,
+                                            job.archive->body_bytes() - bytes_before, storage, format,
+                                            doujin::read_log.track(reference));
+            };
+            bool any = false, warmed_tail = false;
+            try {
+                const auto deflated = entry->method == 8 ? shared_deflated_member(job.archive, *entry, abort) : nullptr;
+                for (const auto& extent : doujin::predict_sibling(job.learned, job.size, entry->size)) {
+                    if (fetched + extent.size > budget) break;
+                    const bool tail = extent.at > 0;
+                    if (deflated && tail) {  // only from a restore point near the tail, never by inflating the whole track
+                        const auto nearest = doujin::archive_cursors().nearest_output(
+                            doujin::member_key(job.archive->size(), *entry), extent.at);
+                        if (!nearest || extent.at - *nearest > 2 * doujin::ArchiveCursors::margin) {
+                            ++skipped;
+                            continue;
+                        }
                     }
-                }
-                std::vector<unsigned char> bytes(static_cast<std::size_t>(extent.size));
-                if (deflated) {
-                    deflated->read_at(extent.at, bytes.data(), static_cast<t_size>(bytes.size()), abort, nullptr, false,
-                                      false, doujin::ReadClass::background);
-                } else {
-                    for (std::size_t done = 0; done < bytes.size();) {
-                        const auto got = job.archive->read_at(entry->offset + extent.at + done, bytes.data() + done,
-                                                              bytes.size() - done, abort, 0, entry->offset + entry->size,
-                                                              stream_block_size, doujin::ReadClass::background);
-                        if (!got) throw exception_io_data("Short read while pre-warming");
-                        done += got;
+                    std::vector<unsigned char> bytes(static_cast<std::size_t>(extent.size));
+                    if (deflated) {
+                        deflated->read_at(extent.at, bytes.data(), static_cast<t_size>(bytes.size()), abort, nullptr, false,
+                                          false, doujin::ReadClass::background);
+                    } else {
+                        for (std::size_t done = 0; done < bytes.size();) {
+                            const auto got = job.archive->read_at(entry->offset + extent.at + done, bytes.data() + done,
+                                                                  bytes.size() - done, abort, 0, entry->offset + entry->size,
+                                                                  stream_block_size, doujin::ReadClass::background);
+                            if (!got) throw exception_io_data("Short read while pre-warming");
+                            done += got;
+                        }
                     }
+                    doujin::start_sets().learn(key, extent.at, bytes, doujin::StartSets::Source::warmed);
+                    fetched += extent.size;
+                    ++(tail ? tails : heads);
+                    warmed_tail |= tail;
+                    any = true;
                 }
-                doujin::start_sets().learn(key, extent.at, bytes, doujin::StartSets::Source::warmed);
-                fetched += extent.size;
-                ++(tail ? tails : heads);
-                any = true;
+            } catch (const exception_aborted&) {
+                throw;
+            } catch (...) {
+                record(2);
+                throw;
             }
+            if (any) record(warmed_tail ? 1 : 0);
             warmed += any;
         }
         if (warmed || skipped)
@@ -5150,6 +5197,11 @@ public:
         const auto served = start_set_file_->served(), below = start_set_file_->below();
         const auto codec = descriptor_.technical_text.find("CODEC");
         g_start_cache_counts[served && !below ? 0 : served ? 1 : 2].fetch_add(1, std::memory_order_relaxed);
+        record_read(doujin::stats::Kind::prewarm_used, !served ? 2 : start_held_.played ? 1 : start_held_.warmed ? 0 : 2,
+                    PlaybackClock::now() - decode_started_, host_of(descriptor_.url), storage_,
+                    doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}
+                                                                                      : std::string_view(codec->second)),
+                    doujin::stats::Outcome::completed, served);
         record_read(doujin::stats::Kind::start_cache, served && !below ? 0 : served ? 1 : 2,
                     PlaybackClock::now() - decode_started_, host_of(descriptor_.url), storage_,
                     doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}
@@ -5163,6 +5215,7 @@ public:
         const auto size = source->get_size(abort);
         auto key = start_set_key_.empty() ? descriptor_.url + "\n" + descriptor_.member + "\n" + std::to_string(size)
                                           : start_set_key_;
+        start_held_ = doujin::start_sets().held(key);
         start_set_file_ = fb2k::service_new<StartSetFile>(source, std::move(key), size == filesize_invalid ? UINT64_MAX : size,
                                                           descriptor_path_);
         source = start_set_file_;
@@ -5529,6 +5582,7 @@ private:
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
     std::string start_set_key_;     // the audio file and its revision, for the start sets
     std::string kept_track_;        // its key in the open-track tier while open for playback
+    doujin::StartSets::Held start_held_;  // where the start cache's bytes for it came from, as it opened
     doujin::stats::Format member_format_ = doujin::stats::Format::other;
     std::uint64_t start_set_size_ = 0;  // that member's size
     service_ptr_t<StartSetFile> start_set_file_;  // while the start's reads are still learned

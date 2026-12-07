@@ -99,6 +99,16 @@ public:
         const std::lock_guard lock(mutex_);
         if (files_.contains(file)) drop(file);
     }
+    // Where one file's held bytes came from.
+    struct Held {
+        std::size_t played = 0, warmed = 0;
+    };
+    Held held(const std::string& file) const {
+        const std::lock_guard lock(mutex_);
+        const auto found = files_.find(file);
+        return found == files_.end() ? Held{} : Held{found->second.played, found->second.warmed};
+    }
+
     void clear() {
         const std::lock_guard lock(mutex_);
         files_.clear();
