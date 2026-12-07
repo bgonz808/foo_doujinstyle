@@ -122,7 +122,10 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertIn('#include "doujinstyle_build_version.hpp"', resource)
         self.assertIn("FILEVERSION DOUJIN_FILE_VERSION", resource)
         self.assertIn("PRODUCTVERSION DOUJIN_FILE_VERSION", resource)
-        for key, value in (("FileDescription", '"DoujinStyle catalog worker"'), ("ProductName", '"DoujinStyle"'),
+        # USER DECISION 2026-12-07: an unofficial interface to DoujinStyle, never presented as its product.
+        for key, value in (("FileDescription", '"foo_doujinstyle catalog worker"'),
+                           ("ProductName", '"Unofficial DoujinStyle client for foobar2000"'),
+                           ("Comments", '"Unofficial component; not affiliated with DoujinStyle or foobar2000."'),
                            ("OriginalFilename", '"foo_doujinstyle_worker.exe"'),
                            ("InternalName", '"foo_doujinstyle_worker"'),
                            ("FileVersion", "DOUJIN_FULL_VERSION"), ("ProductVersion", "DOUJIN_PRODUCT_VERSION")):
