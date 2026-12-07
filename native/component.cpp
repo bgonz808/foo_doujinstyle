@@ -625,6 +625,11 @@ thread_local ReadTally g_read_tally;
 thread_local unsigned g_fetch_attempt = 1;
 // None on background threads.
 thread_local const std::string* g_reading_path = nullptr;
+
+// Counts for the Caches page: playback starts by how the start cache served them (all, partly, not), archive sessions
+// opened and reused, session reads answered from memory and fetched bytes kept.
+std::array<std::atomic<std::uint64_t>, 3> g_start_cache_counts{};
+std::atomic<std::uint64_t> g_session_opens{0}, g_session_reuses{0}, g_session_reads{0}, g_session_writes{0};
 thread_local bool g_heal_metadata = false;  // a heal decode saves the decoder's info like playback
 
 struct ReadingTrack {
@@ -1932,7 +1937,10 @@ private:
         // The archive tail is immutable after opening and survives audio cache eviction.
         if (const auto count = copy(tail_)) return count;
         std::lock_guard lock(cache_mutex_);
-        if (const auto count = spans_.copy(at, out, wanted, consumed)) return count;
+        if (const auto count = spans_.copy(at, out, wanted, consumed)) {
+            g_session_reads.fetch_add(1, std::memory_order_relaxed);
+            return count;
+        }
         for (auto& stream : streams_)
             for (const auto& chunk : stream.chunks)
                 if (const auto count = copy(chunk)) {
@@ -2000,6 +2008,7 @@ private:
                 const auto count = std::min(bytes.size() - offset, wanted);
                 std::memcpy(out, bytes.data() + offset, count);
                 std::lock_guard lock(cache_mutex_);
+                g_session_writes.fetch_add(1, std::memory_order_relaxed);
                 spans_.insert(start, std::move(bytes), klass == doujin::ReadClass::interactive
                                                            ? doujin::SpanCache::Retention::start
                                                            : doujin::SpanCache::Retention::normal);
@@ -2313,31 +2322,54 @@ void keep_session(const std::string& key, const std::shared_ptr<RangeObject>& se
 
 // The Caches page's snapshot (cache_usage.hpp).
 doujin::CacheSnapshot snapshot_caches() {
-    doujin::CacheSnapshot snapshot;
-    const auto& sets = doujin::start_sets();
-    snapshot.start_bytes = sets.bytes();
-    snapshot.start_budget = sets.budget();
-    snapshot.start_files = sets.files();
+    doujin::CacheSnapshot s;
+    const auto sets = doujin::start_sets().summary();
+    s.start_bytes = sets.bytes;
+    s.start_budget = sets.budget;
+    s.start_files = sets.files;
+    s.start_tracks = sets.tracks;
+    s.start_played = sets.played_bytes;
+    s.start_warmed = sets.warmed_bytes;
+    s.start_served_reads = sets.served_reads;
+    s.start_served_bytes = sets.served_bytes;
+    s.start_writes = sets.writes;
+    s.start_last_hit = sets.last_hit;
+    for (std::size_t category = 0; category < 3; ++category)
+        s.start_counts[category] = g_start_cache_counts[category].load(std::memory_order_relaxed);
     auto& cursors = doujin::archive_cursors();
     const auto held = cursors.summary();
-    snapshot.cursor_bytes = cursors.bytes();
-    snapshot.cursor_budget = held.budget;
-    snapshot.cursor_members = held.members;
-    snapshot.cursor_sticky = held.starts + held.tails;
-    snapshot.cursor_grid = held.grid;
-    for (const auto& [spacing, members] : held.spacing) snapshot.cursor_spacing[spacing] = members;
+    s.cursor_bytes = cursors.bytes();
+    s.cursor_budget = held.budget;
+    s.cursor_members = held.members;
+    s.cursor_starts = held.starts;
+    s.cursor_tails = held.tails;
+    s.cursor_grid = held.grid;
+    for (const auto& [spacing, members] : held.spacing) s.cursor_spacing[spacing] = members;
+    for (std::size_t tier = 0; tier < 3; ++tier) {
+        s.cursor_hits[tier] = held.hits[tier];
+        s.cursor_used[tier] = held.used[tier];
+    }
+    s.cursor_not_inflated = held.not_inflated;
+    s.cursor_writes = held.writes;
+    s.cursor_last_hit = held.last_hit;
     const auto& pool = doujin::chunk_pool();
-    snapshot.chunks_in_use = pool.in_use();
-    snapshot.chunk_spares = pool.spares();
-    snapshot.chunk_spare_cap = pool.cap();
-    snapshot.chunks_allocated = pool.allocated();
+    s.chunks_in_use = pool.in_use();
+    s.chunk_spares = pool.spares();
+    s.chunk_spare_cap = pool.cap();
+    s.chunks_allocated = pool.allocated();
+    s.chunks_taken = pool.taken();
+    s.chunks_given = pool.given();
+    s.session_opens = g_session_opens.load(std::memory_order_relaxed);
+    s.session_reuses = g_session_reuses.load(std::memory_order_relaxed);
+    s.session_reads = g_session_reads.load(std::memory_order_relaxed);
+    s.session_writes = g_session_writes.load(std::memory_order_relaxed);
     auto& kept = kept_sessions();
     const std::lock_guard lock(kept.mutex);
-    kept.linger.each([&](RangeObject& session) {
-        snapshot.session_bytes += session.held_bytes();
-        ++snapshot.sessions;
+    kept.linger.each([&](RangeObject& session, bool active) {
+        (active ? s.session_active_bytes : s.session_idle_bytes) += session.held_bytes();
+        ++s.sessions;
     });
-    return snapshot;
+    return s;
 }
 
 class KeptSessionsQuit : public initquit {
@@ -2527,7 +2559,9 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
     std::unique_lock<std::timed_mutex> lock(slot->open, std::defer_lock);
     wait_for_lock(lock, abort, "waited for the archive to open (another start opening it)");
     abort.check();
+    g_session_opens.fetch_add(1, std::memory_order_relaxed);
     if (auto live = slot->resource.lock()) {
+        g_session_reuses.fetch_add(1, std::memory_order_relaxed);
         if (reused) *reused = true;
         timeline_event(std::chrono::steady_clock::now(), {}, "reusing the open archive session");
         console::print(("DoujinStyle: reusing archive session | waited " +
@@ -4864,6 +4898,7 @@ public:
         if (!start_set_file_.is_valid()) return;
         const auto served = start_set_file_->served(), below = start_set_file_->below();
         const auto codec = descriptor_.technical_text.find("CODEC");
+        g_start_cache_counts[served && !below ? 0 : served ? 1 : 2].fetch_add(1, std::memory_order_relaxed);
         record_read(doujin::stats::Kind::start_cache, served && !below ? 0 : served ? 1 : 2,
                     PlaybackClock::now() - decode_started_, host_of(descriptor_.url), storage_,
                     doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}

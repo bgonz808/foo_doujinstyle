@@ -1329,9 +1329,10 @@ public:
     // Paints count only while they are shown (the chart's own repaints are then not recorded).
     std::uint64_t generation() const {
         if (what == What::caches) {  // a snapshot, redrawn when any cache's memory changes
-            const auto snapshot = doujin::cache_snapshot();
-            return snapshot.start_bytes + snapshot.cursor_bytes + snapshot.chunks_in_use + snapshot.chunk_spares +
-                   snapshot.session_bytes + snapshot.sessions;
+            std::uint64_t generation = 0;
+            for (const auto& group : doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now()))
+                for (const auto& row : group.rows) generation += row.used + row.reads + row.writes;
+            return generation;
         }
         return doujin::start_log.generation() + doujin::read_log.generation() +
                (what == What::paint ? doujin::paint_log.generation() : 0);
@@ -1810,14 +1811,15 @@ private:
             plot_ = {};
             const int line_height = extent(L"0").cy;
             int top = 2;
-            for (const auto& row : doujin::cache_rows(doujin::cache_snapshot())) {
+            for (const auto& group : doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now()))
+            for (const auto& row : group.rows) {
                 write(0, top, wide(row.name), palette.text);
-                write(extent(wide(row.name) + L"  ").cx, top, wide(row.detail), palette.muted);
+                write(extent(wide(row.name) + L"  ").cx, top, wide(row.size + "  " + row.summary), palette.muted);
                 top += line_height + 2;
                 const RECT track{0, top, client.right, top + std::max(line_height / 2, 4)};
                 outline(track.left, track.top, track.right, track.bottom, palette.muted);
-                if (row.budget && row.used) {
-                    const auto share = std::min(1.0, static_cast<double>(row.used) / static_cast<double>(row.budget));
+                if (row.bound && row.used) {
+                    const auto share = std::min(1.0, static_cast<double>(row.used) / static_cast<double>(row.bound));
                     fill({track.left + 1, track.top + 1,
                           track.left + 1 + static_cast<int>(share * (track.right - track.left - 2)), track.bottom - 1},
                          palette.series[3]);

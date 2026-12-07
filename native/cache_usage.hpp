@@ -1,52 +1,161 @@
 #pragma once
 
-// The Caches page: each cache's memory against its budget, what it holds, and where it lives.
+// The Caches page: each cache's memory against its bound, what that memory is, whether the cache earns its keep, and
+// how long it is kept (rows are grouped by lifetime).
+#include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
+#include "start_timeline.hpp"
 #include "trace_time.hpp"
 #include "units.hpp"
 
 namespace doujin {
 
-// What every cache holds right now (the plugin fills it; cache_rows words it).
+// "1 session", "2 sessions", "1,204 reads"; `plural` for irregular nouns.
+inline std::string count_of(std::uint64_t count, std::string_view singular, std::string_view plural = {}) {
+    return timeline::grouped(count) + " " +
+           (count == 1 ? std::string(singular) : plural.empty() ? std::string(singular) + "s" : std::string(plural));
+}
+
+// What every cache holds right now (the plugin fills it; cache_groups words it).
 struct CacheSnapshot {
-    std::uint64_t start_bytes = 0, start_budget = 0, start_files = 0;
-    std::uint64_t cursor_bytes = 0, cursor_budget = 0, cursor_members = 0, cursor_sticky = 0, cursor_grid = 0;
+    std::uint64_t start_bytes = 0, start_budget = 0, start_files = 0, start_tracks = 0, start_played = 0,
+                  start_warmed = 0, start_served_reads = 0, start_served_bytes = 0, start_writes = 0;
+    std::array<std::uint64_t, 3> start_counts{};  // starts all served, partly served, not held
+    std::chrono::steady_clock::time_point start_last_hit{};
+
+    std::uint64_t cursor_bytes = 0, cursor_budget = 0, cursor_members = 0, cursor_starts = 0, cursor_tails = 0,
+                  cursor_grid = 0, cursor_not_inflated = 0, cursor_writes = 0;
     std::map<std::uint64_t, std::uint64_t> cursor_spacing;  // grid spacing -> members at it
-    std::uint64_t chunks_in_use = 0, chunk_spares = 0, chunk_spare_cap = 0, chunks_allocated = 0;
-    std::uint64_t session_bytes = 0, sessions = 0;
+    std::array<std::uint64_t, 3> cursor_hits{}, cursor_used{};  // by tier: starts, tails, grid
+    std::chrono::steady_clock::time_point cursor_last_hit{};
+
+    std::uint64_t chunks_in_use = 0, chunk_spares = 0, chunk_spare_cap = 0, chunks_allocated = 0, chunks_taken = 0,
+                  chunks_given = 0;
+
+    std::uint64_t session_active_bytes = 0, session_idle_bytes = 0, sessions = 0, session_opens = 0, session_reuses = 0,
+                  session_reads = 0, session_writes = 0;
+};
+
+// Part of a cache's memory, by what it is.
+struct CacheSegment {
+    std::string label;
+    std::uint64_t bytes = 0;
 };
 
 struct CacheRow {
     std::string name;
-    std::uint64_t used = 0, budget = 0;  // budget 0: no fixed budget
-    std::string detail;
+    std::uint64_t used = 0, bound = 0;  // bound: the budget, or the most it holds
+    std::vector<CacheSegment> segments;
+    std::string size, summary, details;  // details: the tooltip
+    std::uint64_t reads = 0, writes = 0;  // ever, for the activity dots
 };
 
-inline std::vector<CacheRow> cache_rows(const CacheSnapshot& snapshot) {
-    const auto size = [](std::uint64_t bytes) { return iec_label(static_cast<double>(bytes)); };
-    const std::string dot = " \xc2\xb7 ", memory = dot + "in memory";
+struct CacheGroup {
+    std::string heading;
+    std::vector<CacheRow> rows;
+};
+
+namespace cache_text {
+inline const std::string dot = " \xc2\xb7 ";
+
+inline std::string size(std::uint64_t bytes) { return iec_label(static_cast<double>(bytes)); }
+
+// "72% (13 of 18 starts)"; "no starts yet" when nothing was counted.
+inline std::string rate(std::uint64_t hits, std::uint64_t total, std::string_view noun) {
+    if (!total) return "no " + std::string(noun) + "s yet";
+    const auto percent = std::lround(100.0 * static_cast<double>(hits) / static_cast<double>(total));
+    return std::to_string(percent) + "% (" + timeline::grouped(hits) + " of " + count_of(total, noun) + ")";
+}
+
+// "last hit 8 s ago"; "no hit yet".
+inline std::string last_hit(std::chrono::steady_clock::time_point when, std::chrono::steady_clock::time_point now) {
+    if (when == std::chrono::steady_clock::time_point{}) return "no hit yet";
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now - when).count();
+    if (seconds < 60) return "last hit " + std::to_string(seconds) + " s ago";
+    if (seconds < 3600) return "last hit " + std::to_string(seconds / 60) + " min ago";
+    return "last hit " + std::to_string(seconds / 3600) + " h ago";
+}
+}  // namespace cache_text
+
+inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono::steady_clock::time_point now) {
+    using namespace cache_text;
+    const std::string memory = dot + "in memory";
+
+    CacheRow start{"Start cache", s.start_bytes, s.start_budget,
+                   {{"played", s.start_played}, {"pre-warmed", s.start_warmed}},
+                   size(s.start_bytes) + " of " + size(s.start_budget),
+                   count_of(s.start_files, "audio file") + " (" + count_of(s.start_tracks, "track") + ")" + dot +
+                       (s.start_counts[0] + s.start_counts[1] + s.start_counts[2]
+                            ? "hits " + rate(s.start_counts[0], s.start_counts[0] + s.start_counts[1] + s.start_counts[2], "start")
+                            : std::string("no starts yet")),
+                   "served " + count_of(s.start_served_reads, "read") + " (" + size(s.start_served_bytes) + ")" + dot +
+                       count_of(s.start_writes, "write") + dot + last_hit(s.start_last_hit, now) + memory,
+                   s.start_served_reads, s.start_writes};
+
+    const auto points = s.cursor_starts + s.cursor_tails + s.cursor_grid;
+    const auto share = [&](std::uint64_t count) { return points ? s.cursor_bytes * count / points : 0; };
     std::string spacing;
-    for (const auto& [step, members] : snapshot.cursor_spacing)
-        spacing += (spacing.empty() ? dot + "grid spacing " : ", ") + size(step) + " \xc3\x97" + std::to_string(members);
-    const auto window_bytes = snapshot.chunks_in_use * units::kibi{64};
-    return {
-        {"Start cache", snapshot.start_bytes, snapshot.start_budget,
-         size(snapshot.start_bytes) + " of " + size(snapshot.start_budget) + dot + std::to_string(snapshot.start_files) +
-             " audio files" + memory},
-        {"Archive cursor cache", snapshot.cursor_bytes, snapshot.cursor_budget,
-         size(snapshot.cursor_bytes) + " of " + size(snapshot.cursor_budget) + dot + std::to_string(snapshot.cursor_sticky) +
-             " sticky, " + std::to_string(snapshot.cursor_grid) + " grid in " + std::to_string(snapshot.cursor_members) +
-             " members" + spacing + memory},
-        {"Inflate windows", window_bytes, 0,
-         size(window_bytes) + " in " + std::to_string(snapshot.chunks_in_use) + " chunks" + dot +
-             std::to_string(snapshot.chunk_spares) + " spare of " + std::to_string(snapshot.chunk_spare_cap) + dot +
-             std::to_string(snapshot.chunks_allocated) + " allocated" + memory},
-        {"Archive sessions", snapshot.session_bytes, 0,
-         size(snapshot.session_bytes) + " in " + std::to_string(snapshot.sessions) + " sessions" + memory},
-    };
+    for (const auto& [step, members] : s.cursor_spacing)
+        spacing += (spacing.empty() ? "grid spacing " : ", ") + size(step) + " \xc3\x97" + std::to_string(members);
+    if (!spacing.empty()) spacing += dot;
+    const auto hits = s.cursor_hits[0] + s.cursor_hits[1] + s.cursor_hits[2];
+    CacheRow cursors{"Archive cursor cache", s.cursor_bytes, s.cursor_budget,
+                     {{"starts", share(s.cursor_starts)}, {"tails", share(s.cursor_tails)}, {"grid", share(s.cursor_grid)}},
+                     size(s.cursor_bytes) + " of " + size(s.cursor_budget),
+                     std::to_string(s.cursor_starts) + " starts, " + std::to_string(s.cursor_tails) + " tails, " +
+                         std::to_string(s.cursor_grid) + " grid in " + count_of(s.cursor_members, "member") + dot +
+                         count_of(hits, "hit"),
+                     spacing + "used: " + std::to_string(s.cursor_used[0]) + " of " + std::to_string(s.cursor_starts) +
+                         " starts, " + std::to_string(s.cursor_used[1]) + " of " + std::to_string(s.cursor_tails) +
+                         " tails, " + std::to_string(s.cursor_used[2]) + " of " + std::to_string(s.cursor_grid) + " grid" +
+                         dot + size(s.cursor_not_inflated) + " not inflated" + dot + count_of(s.cursor_writes, "write") +
+                         dot + last_hit(s.cursor_last_hit, now) + memory,
+                     hits, s.cursor_writes};
+
+    const auto session_bytes = s.session_active_bytes + s.session_idle_bytes;
+    const auto session_bound = units::mebi{16} + 2 * units::mebi{2};  // the active session's spans, two idle ones' starts
+    CacheRow sessions{"Archive sessions", session_bytes, session_bound,
+                      {{"active", s.session_active_bytes}, {"idle", s.session_idle_bytes}},
+                      size(session_bytes) + " of " + size(session_bound),
+                      count_of(s.sessions, "session") + dot + "reused " + rate(s.session_reuses, s.session_opens, "open"),
+                      count_of(s.session_reads, "read") + " from memory" + dot + count_of(s.session_writes, "fetch", "fetches") +
+                          " kept" + memory,
+                      s.session_reads, s.session_writes};
+
+    constexpr std::uint64_t chunk = units::kibi{64};
+    CacheRow windows{"Inflate windows", (s.chunks_in_use + s.chunk_spares) * chunk,
+                     (s.chunks_in_use + s.chunk_spare_cap) * chunk,
+                     {{"in use", s.chunks_in_use * chunk}, {"spare", s.chunk_spares * chunk}},
+                     size((s.chunks_in_use + s.chunk_spares) * chunk),
+                     count_of(s.chunks_in_use, "chunk") + " in use" + dot + "reused " +
+                         rate(s.chunks_taken - std::min(s.chunks_taken, s.chunks_allocated), s.chunks_taken, "take"),
+                     count_of(s.chunk_spares, "spare") + " of " + std::to_string(s.chunk_spare_cap) + dot +
+                         count_of(s.chunks_allocated, "chunk") + " allocated" + memory,
+                     s.chunks_taken, s.chunks_given};
+
+    return {{"Kept until foobar2000 exits", {start, cursors}},
+            {"Kept per archive session (idle 60 s, then 10 min)", {sessions}},
+            {"Kept while a track is open", {windows}}};
+}
+
+// Every row's used bytes over every row's bound: the memory strip.
+struct CacheTotal {
+    std::uint64_t used = 0, bound = 0;
+};
+inline CacheTotal cache_total(const std::vector<CacheGroup>& groups) {
+    CacheTotal total;
+    for (const auto& group : groups)
+        for (const auto& row : group.rows) {
+            total.used += row.used;
+            total.bound += row.bound;
+        }
+    return total;
 }
 
 // The plugin's caches now (component.cpp); the Statistics page draws them (search.cpp).
