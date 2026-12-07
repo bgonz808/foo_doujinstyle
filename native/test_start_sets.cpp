@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <span>
+#include <string>
 #include <vector>
 
 int main() {
@@ -108,5 +109,24 @@ int main() {
         sets.learn("played", 0, bytes(0, 40'000));
         assert(predict_sibling(sets.extents("played"), 300'000, 600'000).size() == 1);  // no tail learned
         assert(predict_sibling({}, 300'000, 600'000).empty());
+    }
+    {
+        // Which siblings a played track pre-warms: the same archive (the same folder of it past 24 others), the
+        // tracks after it first, then the ones before, at most 12; not itself, and each once.
+        using doujin::prewarm_order;
+        const std::vector<std::string> album{"CD1/01.m4a", "CD1/02.m4a", "CD1/03.m4a", "CD1/04.m4a",
+                                             "CD1/05.m4a", "CD1/06.m4a", "CD1/03.m4a"};
+        const std::vector<std::string> after{"CD1/04.m4a", "CD1/05.m4a", "CD1/06.m4a", "CD1/01.m4a", "CD1/02.m4a"};
+        assert(prewarm_order("CD1/03.m4a", album) == after);
+        std::vector<std::string> box;
+        for (const char* disc : {"CD1/", "CD2/"})
+            for (int track = 1; track <= 15; ++track)
+                box.push_back(std::string(disc) + (track < 10 ? "0" : "") + std::to_string(track) + ".flac");
+        const auto order = prewarm_order("CD2/03.flac", box);
+        assert(order.size() == 12 && order.front() == "CD2/04.flac" && order[11] == "CD2/15.flac");
+        assert(std::ranges::all_of(order, [](const std::string& name) { return name.starts_with("CD2/"); }));
+        const auto wraps = prewarm_order("CD2/13.flac", box);
+        assert(wraps[0] == "CD2/14.flac" && wraps[1] == "CD2/15.flac" && wraps[2] == "CD2/01.flac");
+        assert(prewarm_order("01.m4a", {"01.m4a"}).empty());
     }
 }
