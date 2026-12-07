@@ -35,6 +35,11 @@ public:
         else ++dropped_;
     }
     const std::vector<Event>& events() const { return events_; }
+    std::size_t memory_bytes() const {
+        std::size_t held = events_.capacity() * sizeof(Event);
+        for (const auto& event : events_) held += event.what.capacity();
+        return held;
+    }
     std::size_t dropped() const { return dropped_; }
     bool empty() const { return events_.empty(); }
 
@@ -289,6 +294,18 @@ public:
         while (traces.size() > kept) traces.pop_front();
         return id;
     }
+    std::size_t size() const {
+        std::lock_guard lock(mutex_);
+        return traces_[0].size() + traces_[1].size();
+    }
+    std::size_t memory_bytes() const {
+        std::lock_guard lock(mutex_);
+        std::size_t held = 0;
+        for (const auto& traces : traces_)
+            for (const auto& [id, trace] : traces) held += sizeof(std::pair<std::uint32_t, Trace>) + trace.memory_bytes();
+        return held;
+    }
+
     std::optional<Trace> find(std::uint32_t id) const {
         std::lock_guard lock(mutex_);
         for (const auto& traces : traces_)

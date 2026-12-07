@@ -43,6 +43,9 @@ struct CacheSnapshot {
 
     std::uint64_t open_track_bytes = 0, closed_track_bytes = 0, open_track_budget = 0, open_tracks = 0,
                   closed_tracks = 0, open_track_reads = 0, open_track_writes = 0;
+
+    std::uint64_t stats_start_bytes = 0, stats_read_bytes = 0, stats_paint_bytes = 0, stats_timeline_bytes = 0,
+                  stats_bound = 0, stats_samples = 0, stats_timelines = 0, stats_writes = 0;
 };
 
 // Part of a cache's memory, by what it is. Reserve parts (hatched) are speculative or go first; others (solid) are
@@ -124,6 +127,15 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                          dot + last_hit(s.cursor_last_hit, now) + memory,
                      hits, s.cursor_writes};
 
+    const auto stats_bytes = s.stats_start_bytes + s.stats_read_bytes + s.stats_paint_bytes + s.stats_timeline_bytes;
+    CacheRow statistics{"Statistics", stats_bytes, s.stats_bound,
+                        {{"starts", s.stats_start_bytes}, {"reads", s.stats_read_bytes}, {"paints", s.stats_paint_bytes},
+                         {"timelines", s.stats_timeline_bytes}},
+                        size(stats_bytes) + " of " + size(s.stats_bound),
+                        count_of(s.stats_samples, "sample") + dot + count_of(s.stats_timelines, "timeline"),
+                        "each track's path stored once" + dot + "the limit counts samples only" + memory,
+                        0, s.stats_writes};
+
     const auto session_bytes = s.session_active_bytes + s.session_stream_bytes + s.session_idle_bytes;
     CacheRow sessions{"Archive sessions", session_bytes, s.session_bound,
                       {{"active", s.session_active_bytes}, {"streams", s.session_stream_bytes},
@@ -153,7 +165,7 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                   "fetched bytes only, never a prefetch" + dot + "playback opens only" + memory,
                   s.open_track_reads, s.open_track_writes};
 
-    return {{"Kept until foobar2000 exits", {start, cursors}},
+    return {{"Kept until foobar2000 exits", {start, cursors, statistics}},
             {"Kept per archive session (idle 60 s, then 10 min)", {sessions}},
             {"Kept while a track is open", {open, windows}}};
 }

@@ -2524,6 +2524,14 @@ doujin::CacheSnapshot snapshot_caches() {
         }
         ++s.sessions;
     });
+    s.stats_start_bytes = doujin::start_log.memory_bytes();
+    s.stats_read_bytes = doujin::read_log.memory_bytes();
+    s.stats_paint_bytes = doujin::paint_log.memory_bytes();
+    s.stats_timeline_bytes = doujin::timeline::book().memory_bytes();
+    s.stats_bound = (doujin::start_log.cap() + doujin::read_log.cap() + doujin::paint_log.cap()) * sizeof(doujin::stats::Start);
+    s.stats_samples = doujin::start_log.samples() + doujin::read_log.samples() + doujin::paint_log.samples();
+    s.stats_timelines = doujin::timeline::book().size();
+    s.stats_writes = doujin::start_log.generation() + doujin::read_log.generation() + doujin::paint_log.generation();
     const auto tier = kept_tracks().usage();
     s.open_track_bytes = tier.open;
     s.closed_track_bytes = tier.closed;

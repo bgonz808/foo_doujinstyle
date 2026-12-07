@@ -198,6 +198,14 @@ struct Binned {
     std::array<std::uint64_t, priors> skipped{};
     std::optional<Bins> overall;
 
+    std::size_t memory_bytes() const {
+        std::size_t held = sizeof(Binned);
+        for (const auto* bins : {&completed, &cancelled, &failed})
+            for (const auto& one : *bins) held += one.memory_bytes();
+        if (overall) held += overall->memory_bytes();
+        return held;
+    }
+
     void add_stages(const std::array<std::uint32_t, priors>& stages, std::uint64_t us) {
         for (std::size_t stage = 0; stage < priors; ++stage) {
             if (stages[stage]) completed[stage].add(static_cast<double>(stages[stage]));
@@ -393,6 +401,19 @@ public:
     std::size_t size() const {
         std::lock_guard lock(mutex_);
         return starts_.size();
+    }
+    std::size_t samples() const { return size(); }
+    std::size_t cap() const { return cap_; }
+
+    // Its memory: the records, each track's path once (with its lookup), and the session histograms.
+    std::size_t memory_bytes() const {
+        std::lock_guard lock(mutex_);
+        std::size_t held = starts_.size() * sizeof(Start) + paths_.size() * sizeof(std::string) +
+                           uses_.capacity() * sizeof(std::uint32_t) + free_tracks_.capacity() * sizeof(std::uint32_t) +
+                           track_ids_.size() * (sizeof(std::pair<const std::string_view, std::uint32_t>) + 2 * sizeof(void*));
+        for (const auto& path : paths_) held += path.capacity();
+        for (const auto& [group, binned] : groups_) held += binned.memory_bytes();
+        return held;
     }
 
     void clear() {
