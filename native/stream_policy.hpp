@@ -94,9 +94,11 @@ inline bool room_for(const Settings& settings, std::size_t open, std::size_t yie
     return open - std::min(open, yielding) < settings.max_streams;
 }
 
-// The archive cache: room for each reader's windows, at least `base`, at most `ceiling`.
+// The archive cache: room for each reader's windows, at least `base`, at most `ceiling`; nothing past its run starts
+// for a session thinned for being idle while no reader has it open.
 inline std::uint64_t cache_budget(std::size_t readers, std::uint64_t base, std::uint64_t per_reader,
-                                  std::uint64_t ceiling) {
+                                  std::uint64_t ceiling, bool thinned = false) {
+    if (thinned && readers == 0) return 0;
     return std::clamp<std::uint64_t>(readers * per_reader, base, std::max(base, ceiling));
 }
 

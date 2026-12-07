@@ -1224,8 +1224,12 @@ public:
             std::chrono::steady_clock::duration(used_.load(std::memory_order_relaxed)));
     }
     void thin() {
-        std::lock_guard lock(cache_mutex_);
-        spans_.thin();
+        {
+            std::lock_guard lock(cache_mutex_);
+            spans_.thin();
+            thinned_ = true;
+        }
+        resize_cache(readers_);
     }
     // Playback runs over stored members (archive offsets), for background readers to follow.
     doujin::PlaybackFollow& follow() { return follow_; }
@@ -1261,7 +1265,7 @@ public:
             for (const auto& chunk : stream.chunks) out.streams += chunk.data.size();
         const auto settings = stream_settings();
         out.active_bound = span_budget_ + settings.max_streams * settings.max_lead + tail_.data.size();
-        out.idle_bound = span_starts + tail_.data.size();
+        out.idle_bound = span_starts + tail_.data.size() + out.streams;  // streams still winding down count
         return out;
     }
 
@@ -1583,14 +1587,20 @@ public:
     static std::uint64_t stream_window() { return static_cast<std::uint64_t>(window_max_kib.get()) * 1024; }
 
     // Every reader of this archive counts toward its cache budget while it is open.
-    void reader_opened() noexcept { resize_cache(++readers_); }
+    void reader_opened() noexcept {
+        {
+            std::lock_guard lock(cache_mutex_);
+            thinned_ = false;  // in use again
+        }
+        resize_cache(++readers_);
+    }
     void reader_closed() noexcept { resize_cache(--readers_); }
     void resize_cache(std::size_t readers) noexcept {
         constexpr std::uint64_t mib = units::mebi{1};
+        std::lock_guard lock(cache_mutex_);
         const auto budget = doujin::stream::cache_budget(readers, 16 * mib,
             static_cast<std::uint64_t>(cache_per_reader_mib.get()) * mib,
-            static_cast<std::uint64_t>(cache_ceiling_mib.get()) * mib);
-        std::lock_guard lock(cache_mutex_);
+            static_cast<std::uint64_t>(cache_ceiling_mib.get()) * mib, thinned_);
         spans_.set_budget(static_cast<std::size_t>(budget));
         span_budget_ = budget;
     }
@@ -2346,6 +2356,7 @@ private:
     static constexpr std::size_t span_floor = units::mebi{16}, span_starts = units::mebi{2};
     doujin::SpanCache spans_{block_size, span_floor, span_starts};
     std::uint64_t span_budget_ = span_floor;  // under cache_mutex_
+    bool thinned_ = false;                    // under cache_mutex_: idle, thinned to its run starts
 };
 
 // Archive sessions kept between tracks (session_linger.hpp): the next track of the same archive
