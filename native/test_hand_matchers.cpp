@@ -27,7 +27,7 @@ Spans regex_event_codes(const std::string& value) {
     return spans;
 }
 
-// Oracle: the MediaFire share-path regex formerly in doujin::legacy_links::destination.
+// Oracle: the MediaFire share-path regex text_match::mediafire_share_key replaced.
 std::optional<std::string> regex_share_key(const std::string& path) {
     static const std::regex share(R"(^/file/([A-Za-z0-9]+)(?:/[^/]+)?(?:/file)?/?$)");
     std::smatch matched;

@@ -232,37 +232,6 @@ inline void save_page(sqlite3* db, const nlohmann::ordered_json& request) {
         write(db, "INSERT OR REPLACE INTO backfill_checkpoint VALUES (1,?)", {checkpoint.dump()});
 }
 
-inline void migrate_links(sqlite3* db, const nlohmann::ordered_json& links) {
-    auto previous = prepare(db, "SELECT id,share_url,COALESCE(NULLIF(offer_checked,0),seen),"
-        "archive,archive_checked,archive_error,offer,host FROM releases WHERE share_url IS NOT NULL "
-        "ORDER BY COALESCE(offer_checked,seen),id");
-    std::size_t index = 0;
-    while (next(previous.get())) {
-        const auto id = sqlite3_column_int64(previous.get(), 0);
-        const auto url = string_column(previous.get(), 1);
-        const auto now = sqlite3_column_int64(previous.get(), 2);
-        auto optional_text = [&](int column) -> nlohmann::ordered_json {
-            return sqlite3_column_type(previous.get(), column) == SQLITE_NULL
-                 ? nlohmann::ordered_json() : nlohmann::ordered_json(string_column(previous.get(), column));
-        };
-        if (index >= links.size()) throw std::runtime_error("Legacy catalog changed during startup. Try again.");
-        const auto& link = links.at(index++);
-        if (link.at("id") != id || link.at("url") != url ||
-            link.at("old_offer") != optional_text(6) || link.at("old_host") != optional_text(7))
-            throw std::runtime_error("Legacy catalog changed during startup. Try again.");
-        const auto copy = attach_copy(db, id, link, now);
-        const auto archive = optional_text(3);
-        if (!archive.is_null() || sqlite3_column_type(previous.get(), 4) != SQLITE_NULL) {
-            const auto checked = sqlite3_column_int64(previous.get(), 4);
-            write(db, "UPDATE copies SET archive=CASE WHEN archive IS NULL OR ? >= COALESCE(archive_checked,0) "
-                      "THEN COALESCE(?,archive) ELSE archive END, archive_error=CASE WHEN ? >= COALESCE(archive_checked,0) "
-                      "THEN ? ELSE archive_error END, archive_checked=MAX(COALESCE(archive_checked,0),?) WHERE id=?",
-                  {checked, archive, checked, optional_text(5), checked, copy});
-        }
-    }
-    if (index != links.size()) throw std::runtime_error("Legacy catalog changed during startup. Try again.");
-}
-
 inline std::string journal_mode(sqlite3* db) {
     auto row = prepare(db, "PRAGMA journal_mode");
     next(row.get());
@@ -279,15 +248,15 @@ inline void initialize_catalog(sqlite3* db, const nlohmann::ordered_json& reques
         next(row.get());
         return sqlite3_column_int(row.get(), 0);
     };
+    // A new catalog (version 0) gets the current schema; only that revision opens.
     const auto current = version();
-    if (current < 0 || current > 2) throw std::runtime_error("Unsupported catalog schema revision");
-    if (current < 2) {
+    if (current != 0 && current != 2) throw std::runtime_error("Unsupported catalog schema revision");
+    if (current == 0) {
         Transaction transaction(db);
-        const auto old = version();
-        if (old < 0 || old > 2) throw std::runtime_error("Unsupported catalog schema revision");
-        if (old < 2) {
+        const auto created = version();
+        if (created != 0 && created != 2) throw std::runtime_error("Unsupported catalog schema revision");
+        if (created == 0) {
             execute(db, catalog_schema);
-            if (old == 0) migrate_links(db, request.at("legacy"));
             execute(db, "PRAGMA user_version=2");
         }
         transaction.commit();
