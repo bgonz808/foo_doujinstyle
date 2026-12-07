@@ -412,6 +412,12 @@ int main(int argc, char** argv) {
         assert(grid_spacing_for(1.3e6) == mib);
         assert(grid_spacing_for(16e6) == 8 * mib);
         assert(grid_spacing_for(50e6) == 32 * mib);
+
+        // Latency-aware: the host's first-byte time comes out of the half second, so a restore and its refetch fit.
+        assert(grid_spacing_for(4.0 * mib, 0.25) == mib);
+        assert(grid_spacing_for(16e6, 0.25) == 4 * mib);
+        assert(grid_spacing_for(16e6, 0.6) == units::kibi{512});  // first byte alone takes longer: the floor
+        assert(grid_spacing_for(16e6, std::nullopt) == 8 * mib);  // first byte unknown: throughput alone
     }
     {
         // Grid points: one per slot of the member's spacing, taken while inflating through anyway; a member's grid is
