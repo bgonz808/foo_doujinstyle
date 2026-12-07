@@ -4211,11 +4211,15 @@ doujin::Descriptor read_playback_reference(const file::ptr& file, const char* pa
     return track;
 }
 
+// The DoujinStyle submenu of the context menu; its items keep their own GUIDs (and so their keyboard shortcuts).
+constexpr GUID doujin_menu_id = {0xf14470ca, 0x5c08, 0x467c, {0xad,0x27,0x93,0xbe,0x2a,0xa7,0xac,0x40}};
+contextmenu_group_popup_factory doujin_menu_factory(doujin_menu_id, contextmenu_groups::root, "DoujinStyle");
+
 class BuildSeekIndexMenu : public contextmenu_item_simple {
-    GUID get_parent() override { return contextmenu_groups::root; }
+    GUID get_parent() override { return doujin_menu_id; }
     unsigned get_num_items() override { return 1; }
     GUID get_item_guid(unsigned) override { return {0x14731de4, 0xf352, 0x4006, {0xad,0xc8,0x57,0x7e,0x1a,0x18,0x6f,0x52}}; }
-    void get_item_name(unsigned, pfc::string_base& out) override { out = "Build DoujinStyle seek index"; }
+    void get_item_name(unsigned, pfc::string_base& out) override { out = "Build seek index"; }
     bool get_item_description(unsigned, pfc::string_base& out) override {
         out = "Fill missing seek checkpoints for the compressed (DEFLATE) ZIP members of the selected tracks.";
         return true;
@@ -4310,14 +4314,14 @@ class BuildSeekIndexMenu : public contextmenu_item_simple {
 };
 
 class ReleaseMenu : public contextmenu_item_simple {
-    GUID get_parent() override { return contextmenu_groups::root; }
+    GUID get_parent() override { return doujin_menu_id; }
     unsigned get_num_items() override { return 2; }
     GUID get_item_guid(unsigned item) override {
         if (item == 1) return {0x066f609b, 0xaad1, 0x403d, {0x9f,0xe1,0xf3,0xbe,0x89,0x29,0xee,0x74}};
         return {0xaccd21f5, 0xaba6, 0x4de1, {0x84,0x1d,0xb5,0xaa,0x08,0xc3,0x99,0xd2}};
     }
     void get_item_name(unsigned item, pfc::string_base& out) override {
-        out = item == 1 ? "Repair DoujinStyle metadata" : "Open DoujinStyle release";
+        out = item == 1 ? "Repair metadata" : "Open release";
     }
     bool get_item_description(unsigned item, pfc::string_base& out) override {
         out = item == 1 ? "Re-read the selected tracks' releases from their archives and republish their tracks."
