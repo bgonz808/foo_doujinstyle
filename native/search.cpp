@@ -2049,7 +2049,7 @@ private:
             };
             int hs = 0;
             in_small([&] { hs = extent(L"0").cy; });
-            const int h = extent(L"0").cy, radius = std::max(h / 4, 3), gap = std::max(h / 3, 3);
+            const int h = extent(L"0").cy, radius = std::max(h / 4, 3), gap = std::max(h / 4, 2);
             cache_line_ = h;
             cache_scroll_ = std::clamp(cache_scroll_, 0, std::max(cache_height_ - static_cast<int>(client.bottom), 0));
             const int dots_left = static_cast<int>(client.right) - 4 * radius - 10;
@@ -2057,7 +2057,7 @@ private:
             for (const auto& group : groups)
                 for (const auto& row : group.rows) name_width = std::max<int>(name_width, extent(wide(row.name)).cx);
             const int bar_left = std::min(h / 2 + name_width + h, dots_left - 60), bar_right = dots_left - h / 2;
-            const int bar_height = std::max(h / 2, 6);
+            const int bar_height = h + 2;
             const auto row_color = [&](std::size_t index) {
                 return palette.series[std::min<std::size_t>(2 + index, palette.series.size() - 1)];
             };
@@ -2081,12 +2081,19 @@ private:
                     x = end + 2;
                 }
             };
-            // What it holds above the bar's left end, its limit above the right end.
-            const auto bar_labels = [&](int y, const std::wstring& used, const std::wstring& bound) {
+            // What it holds inside the bar's left end, its limit inside the right end, each with a one-pixel halo of
+            // the background so it reads over any part.
+            const auto bar_labels = [&](int top, const std::wstring& used, const std::wstring& bound) {
                 in_small([&] {
-                    const int baseline = y + h - hs;
-                    write(bar_left, baseline, used, palette.text);
-                    if (!bound.empty()) write(bar_right - extent(bound).cx, baseline, bound, palette.muted);
+                    const int y = top + (bar_height - hs) / 2;
+                    const auto haloed = [&](int x, const std::wstring& label) {
+                        for (int dx = -1; dx <= 1; ++dx)
+                            for (int dy = -1; dy <= 1; ++dy)
+                                if (dx || dy) write(x + dx, y + dy, label, palette.surface);
+                        write(x, y, label, palette.text);
+                    };
+                    if (!used.empty()) haloed(bar_left + 4, used);
+                    if (!bound.empty()) haloed(bar_right - 4 - extent(bound).cx, bound);
                 });
             };
             const auto dot = [&](int x, int y, COLORREF color, bool on) {
@@ -2111,11 +2118,10 @@ private:
                 for (const auto& group : groups)
                     for (const auto& row : group.rows) shares.push_back({row.used, row_color(index++), false});
                 const int top = y;
-                write(0, y, L"All caches", palette.text);
-                bar_labels(y, size(sum.used), size(sum.bound));
-                y += h;
+                write(0, y + (bar_height - h) / 2, L"All caches", palette.text);
                 draw_bar(y, sum.bound, shares);
-                y += bar_height + 2;
+                bar_labels(y, size(sum.used), size(sum.bound));
+                y += bar_height + 1;
                 in_small([&] {
                     const int swatch = std::max(hs - 4, 6), swatch_top = y + (hs - swatch) / 2;
                     int x = bar_left;
@@ -2137,10 +2143,7 @@ private:
                 y += h;
                 for (const auto& row : group.rows) {
                     const int top = y;
-                    write(h / 2, y, wide(row.name), palette.text);
-                    bar_labels(y, wide(row.held), wide(row.limit));
-                    int dot_y = y + h / 2;
-                    y += h;
+                    write(h / 2, y + (bar_height - h) / 2, wide(row.name), palette.text);
                     if (row.used || row.bound) {  // rows of text only (Live's hosts) have no bar
                         std::vector<Part> pieces;
                         pieces.reserve(row.segments.size());
@@ -2151,9 +2154,10 @@ private:
                                                                  : row_color(index),
                                               segment.reserve});
                         draw_bar(y, row.bound ? row.bound : row.used, pieces);
-                        dot_y = y + bar_height / 2;
-                        y += bar_height + 2;
                     }
+                    bar_labels(y, wide(row.held), wide(row.limit));
+                    const int dot_y = y + bar_height / 2;
+                    y += bar_height + 1;
                     auto& seen = activity_[index];
                     seen.read_lit = lit(seen.read_at, now);
                     seen.write_lit = lit(seen.write_at, now);
