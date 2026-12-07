@@ -1316,6 +1316,12 @@ public:
         if (const auto rate = estimate.throughput(false)) return rate;
         return estimate.throughput(true);
     }
+    // Its first-byte time (seconds), reused connections first, when known.
+    std::optional<double> first_byte_estimate() const {
+        const auto estimate = doujin::link::registry().estimate(reuse_key());
+        if (const auto seconds = estimate.first_byte(false)) return seconds;
+        return estimate.first_byte(true);
+    }
 
     std::filesystem::path checkpoint_directory(const doujin::ZipMember& entry) const {
         if (etag_.size() < 2 || etag_.front() != L'"' || etag_.back() != L'"') return {};
@@ -3194,7 +3200,7 @@ private:
         const auto output = lane.store.reserve(doujin::MemoryWindow::chunk);  // inflate straight into the window
         const auto next = checkpoints_.next_after(lane.ready);
         // The archive cursor cache's grid: one point a slot of the host's spacing, taken while inflating anyway.
-        const auto spacing = doujin::grid_spacing_for(resource_->throughput_estimate());
+        const auto spacing = doujin::grid_spacing_for(resource_->throughput_estimate(), resource_->first_byte_estimate());
         const auto due = std::min(next, (lane.ready / spacing + 1) * spacing);
         if (api_.supports_checkpoints() && lane.next_checkpoint == 0) {
             if (lane.jump_target && lane.ready + output.size() >= lane.jump_target) lane.next_checkpoint = lane.jump_target;

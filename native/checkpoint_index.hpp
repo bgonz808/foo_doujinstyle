@@ -195,12 +195,15 @@ inline std::string member_key(std::uint64_t archive_size, const ZipMember& entry
            ":" + std::to_string(entry.size) + ":" + std::to_string(entry.crc);
 }
 
-// Grid spacing for a host: half a second of its throughput (bytes a second), rounded up to a power of two, never below
-// `floor`; the floor while the throughput is unknown, since cursors not taken cannot be had later.
-inline std::uint64_t grid_spacing_for(std::optional<double> throughput, double seconds = 0.5,
-                                      std::uint64_t floor = units::kibi{512}) {
+// Grid spacing for a host: what its throughput (bytes a second) moves in half a second less its first-byte time (so a
+// restore and its refetch fit), rounded up to a power of two, never below `floor`; the floor while the throughput is
+// unknown, since cursors not taken cannot be had later.
+inline std::uint64_t grid_spacing_for(std::optional<double> throughput, std::optional<double> first_byte = std::nullopt,
+                                      double seconds = 0.5, std::uint64_t floor = units::kibi{512}) {
     if (!throughput || !(*throughput > 0)) return floor;
-    const auto bytes = static_cast<std::uint64_t>(*throughput * seconds);
+    const auto left = seconds - (first_byte && *first_byte > 0 ? *first_byte : 0.0);
+    if (!(left > 0)) return floor;
+    const auto bytes = static_cast<std::uint64_t>(*throughput * left);
     return std::max(floor, std::bit_ceil(std::max<std::uint64_t>(bytes, 1)));
 }
 
