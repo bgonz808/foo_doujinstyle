@@ -6,12 +6,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <list>
 #include <map>
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -154,6 +156,27 @@ inline std::vector<Extent> predict_sibling(std::span<const Extent> learned, std:
             predicted.push_back(tail);
     }
     return predicted;
+}
+
+// The siblings a played track pre-warms, in order: the archive's other members (only those in the played member's
+// folder when more than `whole_archive` others), the ones after it by name first, then the ones before; at most
+// `most`, each once.
+inline std::vector<std::string> prewarm_order(std::string_view played, std::vector<std::string> members,
+                                              std::size_t whole_archive = 24, std::size_t most = 12) {
+    std::ranges::sort(members);
+    const auto [first, last] = std::ranges::unique(members);
+    members.erase(first, last);
+    std::erase(members, played);
+    if (members.size() > whole_archive) {
+        const auto folder = played.substr(0, played.rfind('/') + 1);
+        std::erase_if(members, [&](const std::string& member) {
+            return member.substr(0, member.rfind('/') + 1) != folder;
+        });
+    }
+    const auto later = std::ranges::upper_bound(members, played, std::less<>{});
+    std::ranges::rotate(members, later);
+    if (members.size() > most) members.resize(most);
+    return members;
 }
 
 // A decoder's reads through the start sets: served from memory when held whole; otherwise read from the file
