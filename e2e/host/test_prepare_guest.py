@@ -20,6 +20,7 @@ class PreparationContracts(unittest.TestCase):
         self.package=self.root/"test-e2e-trace.fb2k-component"
         with ZipFile(self.package,"w") as z:
             z.writestr(MEMBER,b"synthetic trace DLL")
+            z.writestr("x64/foo_doujinstyle_worker.exe",b"synthetic worker")  # beside the DLL (#179)
         self.dest=self.root/"prepared"
         self.path="user-components/foo_doujinstyle/foo_doujinstyle.dll"
 
@@ -33,6 +34,7 @@ class PreparationContracts(unittest.TestCase):
         result=self.install()
         self.assertEqual(result,sha256(self.dest/self.path))
         self.assertEqual((self.dest/self.path).read_bytes(),b"synthetic trace DLL")
+        self.assertEqual(((self.dest/self.path).parent/"foo_doujinstyle_worker.exe").read_bytes(),b"synthetic worker")
         self.assertEqual(template_digest(self.base)[0],self.tree)
         self.assertFalse((self.base/self.path).exists())
         with self.assertRaises(QualificationError):
@@ -44,6 +46,14 @@ class PreparationContracts(unittest.TestCase):
                    {"dest":self.base/"nested"}):
             with self.subTest(kw=kw),self.assertRaises(QualificationError):
                 self.install(**kw)
+        self.assertFalse(self.dest.exists())
+
+    def test_reject_missing_or_extra_worker(self):
+        for names in ([MEMBER],[MEMBER,"x64/foo_doujinstyle_worker.exe","x64/evil.exe"]):
+            with ZipFile(self.package,"w") as z:
+                for name in names:z.writestr(name,b"fixture")
+            with self.subTest(names=names),self.assertRaises(QualificationError):
+                self.install()
         self.assertFalse(self.dest.exists())
 
     def test_reject_existing_component_in_base(self):

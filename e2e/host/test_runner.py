@@ -35,8 +35,14 @@ class HostManifestContracts(unittest.TestCase):
             raw=b"test DLL"
             with ZipFile(package,"w") as z:
                 z.writestr(MEMBER,raw)
+                z.writestr("x64/foo_doujinstyle_worker.exe",b"test worker")  # beside the DLL (#179)
             spec={"component_sha256":hashlib.sha256(raw).hexdigest()}
             verify_package(package,sha256(package),spec)
+            alone=Path(td)/"alone-e2e-trace.fb2k-component"
+            with ZipFile(alone,"w") as z:
+                z.writestr(MEMBER,raw)
+            with self.assertRaises(QualificationError):
+                verify_package(alone,sha256(alone),spec)
             with self.assertRaises(QualificationError):
                 verify_package(package,"a"*64,spec)
             with self.assertRaises(QualificationError):
