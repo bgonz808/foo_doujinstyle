@@ -90,6 +90,23 @@ int main() {
         assert(small.allocated() == 3 && small.spares() == 1);  // past the cap, chunks are freed
     }
     {
+        // A start sees the memory it newly asked for; chunks reused from the pool are not new.
+        doujin::ChunkPool pool;
+        doujin::timeline::Tally tally;
+        {
+            const doujin::timeline::WorkScope scope(&tally);
+            MemoryWindow first(4 * chunk, pool);
+            first.append(source.data(), 2 * chunk);
+        }
+        assert(tally.snapshot().new_memory == 2 * chunk);
+        {
+            const doujin::timeline::WorkScope scope(&tally);
+            MemoryWindow again(4 * chunk, pool);
+            again.append(source.data(), 2 * chunk);
+        }
+        assert(tally.snapshot().new_memory == 2 * chunk);
+    }
+    {
         // Which lane serves a read: one that keeps it or can inflate forward to it, else a rebuilt one.
         using doujin::choose_lane;
         using doujin::LaneChoice;
