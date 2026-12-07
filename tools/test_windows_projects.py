@@ -147,6 +147,10 @@ class WindowsProjectLayoutTests(unittest.TestCase):
                 self.assertIn('#include "version_info.rc2"', wrapper)
         about = (ROOT / "component.cpp").read_text(encoding="utf-8")
         self.assertIn('"Not affiliated with DoujinStyle."', about)
+        # USER DECISION 2026-12-07: say less; no invented terms (.djt references, indexing) in the description.
+        self.assertIn('"Browse DoujinStyle releases and charts, and play tracks streamed from supported remote archives.\\n"\n'
+                      '    "Open Library > Search DoujinStyle to start.\\n\\n"', about)
+        self.assertNotIn(".djt track references", about)
         self.assertNotIn("DoujinStyle or foobar2000", about)
 
     def test_portable_sqlite_is_compiled_once(self):
