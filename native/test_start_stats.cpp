@@ -315,9 +315,11 @@ int main() {
     assert(std::string_view(category_names(Kind::start_cache)[1]) == "Partly served");
     assert(std::string_view(category_names(Kind::start_cache)[2]) == "Not held");
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::archive_cursor)]) == "Archive cursor");
-    assert(category_count(Kind::archive_cursor) == 3 && measures_bytes(Kind::archive_cursor));
+    // Without a cursor: a first pass (never inflated there, so none could exist) or missed (inflated before, none kept).
+    assert(category_count(Kind::archive_cursor) == 4 && measures_bytes(Kind::archive_cursor));
     assert(std::string_view(category_names(Kind::archive_cursor)[0]) == "Sticky cursor");
     assert(std::string_view(category_names(Kind::archive_cursor)[1]) == "Grid cursor");
-    assert(std::string_view(category_names(Kind::archive_cursor)[2]) == "No cursor");
+    assert(std::string_view(category_names(Kind::archive_cursor)[2]) == "First pass");
+    assert(std::string_view(category_names(Kind::archive_cursor)[3]) == "Missed");
     assert(from_playback(Kind::start_cache) && from_playback(Kind::archive_cursor));
 }

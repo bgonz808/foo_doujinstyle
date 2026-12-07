@@ -447,6 +447,17 @@ int main(int argc, char** argv) {
         assert(summary.not_inflated == 3 * mib && summary.last_hit != std::chrono::steady_clock::time_point{});
         assert(cursors.nearest_output("b", 3 * mib) == 2 * mib && cursors.summary().hits[2] == 2);  // a peek counts nothing
         {
+            // How far each member has ever been inflated, kept when its cursors are shed or cleared.
+            ArchiveCursors seen(64 * 1024);
+            assert(seen.inflated_until("m") == 0);
+            seen.note_inflated("m", 3 * mib);
+            seen.note_inflated("m", 2 * mib);  // never goes back
+            assert(seen.inflated_until("m") == 3 * mib);
+            seen.remember_grid("m", at(mib), mib);
+            seen.clear();
+            assert(seen.inflated_until("m") == 3 * mib && seen.bytes() == 0);
+        }
+        {
             ArchiveCursors cleared;
             cleared.remember_grid("c", at(mib), mib);
             cleared.clear();  // the Caches page's Clear
