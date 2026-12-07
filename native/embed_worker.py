@@ -1,4 +1,5 @@
-"""Build-time native worker embedding and evidence; no runtime interpreter."""
+"""Build-time native worker identity (its SHA-256 and size) for the component, and evidence; no runtime
+interpreter. The worker itself ships beside the component (#179)."""
 from __future__ import annotations
 
 import hashlib
@@ -19,21 +20,22 @@ def source_inventory(root: Path) -> dict:
                 if n.tag.rsplit("}", 1)[-1] == "Exec"]
     source = (root / "native/search.cpp").read_text(encoding="utf-8")
     embedding = [cmd for cmd in commands if "embed_worker.py" in cmd]
-    if (len(embedding) != 1 or "native_worker_payload.inc" not in embedding[0]
+    if (len(embedding) != 1 or "native_worker_identity.inc" not in embedding[0]
             or "publish_references.exe" not in embedding[0]
             or any("pack_search_worker.py" in cmd or "search_worker_payload.inc" in cmd
                    for cmd in commands)
-            or '#include "native_worker_payload.inc"' not in source
-            or "WriteFile(file, native_worker_payload" not in source
+            or '#include "native_worker_identity.inc"' not in source
+            or "native_worker_payload" in source
+            or "native_worker_sha256" not in source
             or any(marker in source for marker in
                    ("python_launcher", "py.exe", "search_worker_payload", "native_worker_offset"))
             or "launch_process(worker, profile, std::move(command)" not in source):
         raise ValueError("Native-only source packaging contract is not satisfied")
-    return {"schema_version": 1, "scope": "production-source-packaging",
-            "embedding": "raw-native-executable", "python_lines": 0, "python_files": 0,
+    return {"schema_version": 2, "scope": "production-source-packaging",
+            "embedding": "worker-identity", "python_lines": 0, "python_files": 0,
             "fallback_python_lines": 0, "deprecated_active_lines": 0,
             "unmarked_python_lines": 0, "modules": {},
-            "binary_embedding_verified": False}
+            "worker_identity_verified": False}
 
 
 def read_worker(path: Path) -> bytes:
@@ -49,9 +51,11 @@ def read_worker(path: Path) -> bytes:
 
 
 def render(data: bytes) -> str:
-    lines = ["    " + ", ".join(f"0x{byte:02x}" for byte in data[offset:offset+16]) + ","
-             for offset in range(0, len(data), 16)]
-    return "constexpr unsigned char native_worker_payload[] = {\n" + "\n".join(lines) + "\n};\n"
+    digest = hashlib.sha256(data).digest()
+    return ("// The catalog worker this component launches; it ships beside the DLL.\n"
+            "constexpr unsigned char native_worker_sha256[32] = {" +
+            ", ".join(f"0x{byte:02x}" for byte in digest) + "};\n"
+            f"constexpr unsigned long long native_worker_size = {len(data)}ULL;\n")
 
 
 def embed(header: Path, worker: Path) -> None:
@@ -64,16 +68,19 @@ def embed(header: Path, worker: Path) -> None:
 def verify(header: Path, worker: Path, dll: Path) -> dict:
     data = read_worker(worker)
     if header.read_text(encoding="ascii") != render(data):
-        raise ValueError("Generated worker bytes differ from the built executable")
+        raise ValueError("Generated worker identity differs from the built executable")
     image = dll.read_bytes()
-    if data not in image:
-        raise ValueError("Exact worker executable missing from compiled component")
+    digest = hashlib.sha256(data).digest()
+    if digest not in image:
+        raise ValueError("Worker identity missing from the compiled component")
+    if data in image:
+        raise ValueError("Worker executable embedded in the component; it ships beside it")
     if any(name in image for name in LEGACY_NAMES):
         raise ValueError("Legacy Python zipapp member name found in compiled component")
-    return {"schema_version": 1, "scope": "built-component-embedding",
-            "embedding": "raw-native-executable", "binary_embedding_verified": True,
+    return {"schema_version": 2, "scope": "built-component-identity",
+            "embedding": "worker-identity", "worker_identity_verified": True,
             "known_legacy_member_names_absent": True,
-            "worker_bytes": len(data), "worker_sha256": hashlib.sha256(data).hexdigest(),
+            "worker_bytes": len(data), "worker_sha256": digest.hex(),
             "dll_sha256": hashlib.sha256(image).hexdigest(),
             "header_sha256": hashlib.sha256(header.read_bytes()).hexdigest()}
 

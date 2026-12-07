@@ -18,6 +18,7 @@
 #include "user_paths.hpp"
 #include "doujin_settings.hpp"
 #include "descriptor.hpp"
+#include "sha256.hpp"
 #include "heal_settle.hpp"
 #include "host_zlib.hpp"
 #include "result_projection.hpp"
@@ -54,7 +55,7 @@
 void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_callback& abort);
 
 namespace {
-#include "native_worker_payload.inc"
+#include "native_worker_identity.inc"
 
 namespace fs = std::filesystem;
 constexpr int id_query = 101, id_pages = 102, id_cache = 103, id_output = 104;
@@ -2879,39 +2880,52 @@ class DoujinPreferences : public preferences_page_v3 {
 
 preferences_page_factory_t<DoujinPreferences> doujin_preferences;
 
-fs::path install_worker(const fs::path& profile) {
+// The catalog worker ships beside this DLL (#179). Per-run copies older versions wrote to the profile are swept once.
+fs::path catalog_worker(const fs::path& profile) {
     fs::create_directories(profile);
-    // Preserve per-run executable isolation; the embedded bytes are the native
-    // worker itself, not a zipapp or a Python interpreter bootstrap.
-    std::array<wchar_t, MAX_PATH> name{};
-    if (!GetTempFileNameW(profile.c_str(), L"djs", 0, name.data()))
-        throw std::runtime_error("Could not reserve the catalog worker.");
-    fs::path reserved(name.data());
-    auto worker = reserved;
-    worker += L".exe";
-    // CREATE_NEW does not overwrite an existing executable; the file is held
-    // exclusively while writing. Retain the original reservation until done.
-    const HANDLE file = CreateFileW(worker.c_str(), GENERIC_WRITE, 0, nullptr,
-                                    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        DeleteFileW(reserved.c_str());
-        throw std::runtime_error("Could not create the catalog worker.");
+    static std::once_flag swept;
+    std::call_once(swept, [&] {
+        std::error_code error;
+        for (fs::directory_iterator it(profile, error), end; !error && it != end; it.increment(error)) {
+            const auto name = it->path().filename().wstring();
+            if (name.starts_with(L"djs") && (name.ends_with(L".exe") || name.ends_with(L".tmp")))
+                DeleteFileW(it->path().c_str());
+        }
+    });
+    std::vector<wchar_t> module(32768);
+    const auto length = GetModuleFileNameW(core_api::get_my_instance(), module.data(), static_cast<DWORD>(module.size()));
+    if (!length || length >= module.size()) throw std::runtime_error("Could not find DoujinStyle's folder.");
+    return fs::path(std::wstring(module.data(), length)).parent_path() / L"publish_references.exe";
+}
+
+// Opens the worker so it cannot be written or deleted until the handle closes, and checks its size and SHA-256
+// against the ones this build carries.
+void verify_worker(const fs::path& worker, Handle& held) {
+    held.reset(CreateFileW(worker.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (held.value == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("The catalog worker is missing beside DoujinStyle. Reinstall the component.");
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(held.value, &size) || static_cast<unsigned long long>(size.QuadPart) != native_worker_size)
+        throw std::runtime_error("The catalog worker beside DoujinStyle is not this version's. Reinstall the component.");
+    std::string bytes(static_cast<std::size_t>(native_worker_size), '\0');
+    for (std::size_t done = 0; done < bytes.size();) {
+        DWORD got = 0;
+        const auto wanted = static_cast<DWORD>(std::min<std::size_t>(bytes.size() - done, 1u << 20));
+        if (!ReadFile(held.value, bytes.data() + done, wanted, &got, nullptr) || !got)
+            throw std::runtime_error("Could not read the catalog worker beside DoujinStyle.");
+        done += got;
     }
-    static_assert(sizeof(native_worker_payload) <= 64ull * 1024 * 1024);
-    DWORD written = 0;
-    const auto size = static_cast<DWORD>(sizeof(native_worker_payload));
-    const bool ok = WriteFile(file, native_worker_payload, size, &written, nullptr) && written == size;
-    const bool closed = CloseHandle(file) != FALSE;
-    DeleteFileW(reserved.c_str());
-    if (!ok || !closed) {
-        DeleteFileW(worker.c_str());
-        throw std::runtime_error("Could not write the catalog worker.");
-    }
-    return worker;
+    const auto expected = doujin::encode_hex(std::string_view(reinterpret_cast<const char*>(native_worker_sha256),
+                                                              sizeof native_worker_sha256));
+    if (doujin::sha256_key(bytes) != expected)
+        throw std::runtime_error("The catalog worker beside DoujinStyle is not this version's. Reinstall the component.");
 }
 
 void launch_process(const fs::path& launcher, const fs::path& profile, std::wstring command,
                     Handle& job, Handle& running, Handle& reader, bool background) {
+    Handle held;  // the worker, unchangeable until it has started
+    verify_worker(launcher, held);
     SECURITY_ATTRIBUTES inheritance{sizeof inheritance, nullptr, TRUE};
     Handle write, input;
     if (!CreatePipe(&reader.value, &write.value, &inheritance, 0) ||
@@ -3005,7 +3019,7 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
     if (!native) throw std::runtime_error("Unsupported catalog job");
     const auto profile = profile_directory();
     const auto writing = std::chrono::steady_clock::now();
-    worker = install_worker(profile);
+    worker = catalog_worker(profile);
     const auto written = std::chrono::steady_clock::now();
     auto command = native_idle
         ? quote_command_arg(worker.wstring()) + L" --idle-backfill --cache " +
@@ -3047,7 +3061,7 @@ std::string read_child_output(HANDLE pipe) {
 std::optional<std::vector<std::string>> worker_catalog_read(const fs::path& cache, std::wstring_view mode,
                                                             const std::stop_token& stop) {
     const auto profile = profile_directory();
-    const auto worker = install_worker(profile);
+    const auto worker = catalog_worker(profile);
     Handle job, running, reader;
     std::optional<std::vector<std::string>> result;
     try {
@@ -3080,7 +3094,6 @@ std::optional<std::vector<std::string>> worker_catalog_read(const fs::path& cach
     if (running.value) WaitForSingleObject(running.value, 100);
     running.reset();
     reader.reset();
-    DeleteFileW(worker.c_str());
     return result;
 }
 
@@ -3189,7 +3202,7 @@ private:
             return;
         }
         const auto profile = profile_directory();
-        worker_ = install_worker(profile);
+        worker_ = catalog_worker(profile);
         std::wstring command = quote_command_arg(worker_.wstring()) + L" --bangumi " +
             quote_command_arg(cache.wstring()) + L" " + quote_command_arg(output_.wstring());
         while (!pending_.empty() && active_.size() < 6) {
@@ -3233,7 +3246,6 @@ private:
         if (process_.value) WaitForSingleObject(process_.value, 100);
         process_.reset();
         reader_.reset();
-        if (!worker_.empty()) DeleteFileW(worker_.c_str());
         worker_.clear();
         active_.clear();
         output_text_.clear();
@@ -3329,7 +3341,7 @@ private:
         output_ = configured_path(export_path, default_output);
         if (!cache.is_absolute() || !output_.is_absolute() || !fs::exists(cache)) return;
         const auto profile = profile_directory();
-        worker_ = install_worker(profile);
+        worker_ = catalog_worker(profile);
         current_ = std::move(*heal);
         std::wstring command = quote_command_arg(worker_.wstring()) + L" --heal-seek-map --cache " +
             quote_command_arg(cache.wstring()) + L" --output " + quote_command_arg(output_.wstring()) +
@@ -3375,7 +3387,6 @@ private:
         if (process_.value) WaitForSingleObject(process_.value, 100);
         process_.reset();
         reader_.reset();
-        if (!worker_.empty()) DeleteFileW(worker_.c_str());
         worker_.clear();
         output_text_.clear();
     }
@@ -3509,7 +3520,6 @@ private:
         if (process_.value) WaitForSingleObject(process_.value, 100);
         process_.reset();
         reader_.reset();
-        if (!worker_.empty()) DeleteFileW(worker_.c_str());
         worker_.clear();
         output_text_.clear();
     }
@@ -5361,19 +5371,12 @@ private:
         charts_job_.reset();
         charts_process_.reset();
         charts_read_.reset();
-        if (!charts_worker_.empty() && !DeleteFileW(charts_worker_.c_str())) {
-            // A canceled launcher may still be releasing its zip file.
-            retired_charts_workers_.push_back(std::move(charts_worker_));
-        }
         charts_worker_.clear();
         charts_pending_.clear();
     }
 
     void poll_charts() {
         if (process_.value) return;
-        std::erase_if(retired_charts_workers_, [](const auto& path) {
-            return DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
-        });
         if (!charts_process_.value) {
             try {
                 const auto cache = configured_path(cache_path, default_catalog);
@@ -5479,7 +5482,6 @@ private:
         if (process_.value) WaitForSingleObject(process_.value, 200);
         process_.reset();
         read_.reset();
-        if (!worker_.empty()) DeleteFileW(worker_.c_str());
         worker_.clear();
         pending_.clear();
         updated_tracks_.clear();
@@ -5815,7 +5817,6 @@ private:
     fs::path worker_, art_folder_, track_folder_;
     fs::path charts_worker_, charts_output_, charts_catalog_;
     ULONGLONG charts_due_ = 0;
-    std::vector<fs::path> retired_charts_workers_;
     std::string charts_pending_;
     std::vector<std::wstring> charts_updated_;
     pfc::com_ptr_t<IWICImagingFactory> wic_;
