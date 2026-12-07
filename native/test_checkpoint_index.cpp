@@ -454,7 +454,7 @@ int main(int argc, char** argv) {
         assert(cursors.nearest_output("b", 3 * mib) == 2 * mib && cursors.summary().hits[2] == 2);  // a peek counts nothing
         {
             // How far each member has ever been inflated, kept when its cursors are shed or cleared.
-            ArchiveCursors seen(64 * 1024);
+            ArchiveCursors seen(units::kibi{64});
             assert(seen.inflated_until("m") == 0);
             seen.note_inflated("m", 3 * mib);
             seen.note_inflated("m", 2 * mib);  // never goes back
