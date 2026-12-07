@@ -26,6 +26,9 @@ class NativeEmbeddingTests(unittest.TestCase):
             data[128:132] = b"PE\x00\x00"
             worker.write_bytes(data)
             embed(header, worker)
+            # A snapshot build's identity (no commit); the source identity check has its own test below.
+            (root / "doujinstyle_build_version.hpp").write_text(
+                '#define DOUJIN_GIT_COMMIT ""\n#define DOUJIN_SOURCE_SHA256 ""\n', encoding="ascii")
             self.assertEqual(header.read_text(encoding="ascii"), render(data))
             self.assertIn("native_worker_sha256", header.read_text(encoding="ascii"))
             digest = hashlib.sha256(data).digest()

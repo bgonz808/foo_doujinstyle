@@ -77,8 +77,16 @@ def verify(header: Path, worker: Path, dll: Path) -> dict:
         raise ValueError("Worker executable embedded in the component; it ships beside it")
     if any(name in image for name in LEGACY_NAMES):
         raise ValueError("Legacy Python zipapp member name found in compiled component")
+    # The component's own commit and source digest (reproducibility checks look for them in the binary).
+    build = header.parent / "doujinstyle_build_version.hpp"
+    defines = dict(line.split(" ", 2)[1:] for line in build.read_text(encoding="ascii").splitlines()
+                   if line.startswith("#define "))
+    for key in ("DOUJIN_GIT_COMMIT", "DOUJIN_SOURCE_SHA256"):
+        if json.loads(defines[key]).encode("ascii") not in image:
+            raise ValueError("Source identity missing from the compiled component: " + key)
     return {"schema_version": 2, "scope": "built-component-identity",
             "embedding": "worker-identity", "worker_identity_verified": True,
+            "source_identity_verified": True,
             "known_legacy_member_names_absent": True,
             "worker_bytes": len(data), "worker_sha256": digest.hex(),
             "dll_sha256": hashlib.sha256(image).hexdigest(),

@@ -90,8 +90,8 @@ void doujin_heal_seek_map(std::string release, std::wstring map, std::string url
                           std::uint32_t crc, std::uint64_t size, std::size_t points);
 
 // Keep the update-facing version numeric until foobar2000's comparison
-// behavior for SemVer prereleases is qualified. Full build identity is embedded
-// in the description and is also available from the companion worker --version.
+// behavior for SemVer prereleases is qualified. The full build string is in the description; the worker's --version
+// reports its own identity.
 #if defined(_M_ARM64EC)
 #define DOUJIN_ABOUT_ARCH "ARM64EC"
 #elif defined(_M_ARM64)
@@ -104,28 +104,30 @@ void doujin_heal_seek_map(std::string release, std::wstring map, std::string url
 #define DOUJIN_ABOUT_ARCH "unknown"
 #endif
 #if defined(DOUJIN_E2E_TRACE)
-#define DOUJIN_ABOUT_KIND "E2E instrumented test build - not a release"
+#define DOUJIN_ABOUT_KIND "Build type: E2E instrumented test build - not a release\n"
 #else
-#define DOUJIN_ABOUT_KIND "Standard component build"
+#define DOUJIN_ABOUT_KIND ""
 #endif
 DECLARE_COMPONENT_VERSION("DoujinStyle Library", DOUJIN_BASE_VERSION,
     "Browse DoujinStyle releases and charts, and play tracks streamed from supported remote archives.\n"
     "Open Library > Search DoujinStyle to start.\n\n"
-    "Component: foo_doujinstyle.dll\n"
-    "Version: " DOUJIN_PRODUCT_VERSION "\n"
-    "Project revision: " DOUJIN_PROJECT_REVISION "\n"
-    "Build: " DOUJIN_FULL_VERSION "\n"
-    "Architecture: " DOUJIN_ABOUT_ARCH "\n"
-    "Build type: " DOUJIN_ABOUT_KIND "\n"
-    "Source kind: " DOUJIN_SOURCE_KIND "\n"
-    "Git commit: " DOUJIN_GIT_COMMIT "\n"
-    "Source SHA-256: " DOUJIN_SOURCE_SHA256 "\n\n"
+    "Version: " DOUJIN_FULL_VERSION " (" DOUJIN_ABOUT_ARCH ")\n"
+    DOUJIN_ABOUT_KIND
+    "\n"
     "Project: https://github.com/bgonz808/foo_doujinstyle\n"
-    "Issues: https://github.com/bgonz808/foo_doujinstyle/issues\n"
-    "License: MIT (see repository LICENSE)\n"
+    "License: MIT\n"
     "Not affiliated with DoujinStyle.");
 #undef DOUJIN_ABOUT_ARCH
 #undef DOUJIN_ABOUT_KIND
+
+// The commit and source digest this DLL was built from, for reproducibility checks; the linker keeps it.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays): a plain array keeps the bytes as is.
+extern "C" const char doujin_source_identity[] = "commit=" DOUJIN_GIT_COMMIT " source=" DOUJIN_SOURCE_SHA256;
+#if defined(_M_IX86)
+#pragma comment(linker, "/INCLUDE:_doujin_source_identity")
+#else
+#pragma comment(linker, "/INCLUDE:doujin_source_identity")
+#endif
 VALIDATE_COMPONENT_FILENAME("foo_doujinstyle.dll");
 DECLARE_FILE_TYPE("DoujinStyle track references", "*.djt");
 
