@@ -11,8 +11,8 @@ int main() {
     doujin::OpenTracks tracks(128 * mib, 60s);
     assert(tracks.grants(t0).empty() && !tracks.next_expiry());
 
-    tracks.open("a", 32 * mib, t0);           // playing
-    tracks.open("b", 110 * mib, t0 + 170s);   // the next track
+    tracks.open("a", 32 * mib);   // playing
+    tracks.open("b", 110 * mib);   // the next track
     auto grants = tracks.grants(t0 + 170s);
     assert(grants.size() == 2 && grants[0].key == "a" && grants[0].bytes == 32 * mib);
     assert(grants[1].key == "b" && grants[1].bytes == 96 * mib);  // what is left of the budget
@@ -25,13 +25,13 @@ int main() {
     assert(tracks.next_expiry() == t0 + 240s);
 
     // Back within the grace period: a is open again (one entry, not two), opened after b.
-    tracks.open("a", 32 * mib, t0 + 200s);
+    tracks.open("a", 32 * mib);
     grants = tracks.grants(t0 + 200s);
     assert(grants.size() == 2 && grants[0].key == "b" && grants[1].key == "a" && grants[1].bytes == 18 * mib);
     assert(!tracks.next_expiry());
 
     // Two readers of one track: it closes when both have.
-    tracks.open("b", 110 * mib, t0 + 201s);
+    tracks.open("b", 110 * mib);
     tracks.close("b", t0 + 202s);
     assert(tracks.grants(t0 + 203s)[0].key == "b" && !tracks.next_expiry());
     tracks.close("b", t0 + 204s);
@@ -47,6 +47,6 @@ int main() {
     assert(tracks.grants(t0 + 271s).empty() && !tracks.next_expiry());
 
     // A track larger than the budget gets the whole budget.
-    tracks.open("image", 400 * mib, t0 + 300s);
+    tracks.open("image", 400 * mib);
     assert(tracks.grants(t0 + 300s)[0].bytes == 128 * mib);
 }
