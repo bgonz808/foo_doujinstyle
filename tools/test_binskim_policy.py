@@ -23,9 +23,9 @@ class BinSkimPolicyTests(unittest.TestCase):
                 folder.mkdir()
                 for name in BINARIES:
                     (folder / name).write_bytes(b"MZ" + bytes(300))
-                member = ("foo_doujinstyle.dll" if arch == "Win32" else
-                          ("x64" if arch == "x64" else "arm64ec") + "/foo_doujinstyle.dll")
-                package.writestr(member, (folder / "foo_doujinstyle.dll").read_bytes())
+                for name in BINARIES:  # the DLL and the worker beside it (#179)
+                    member = (name if arch == "Win32" else ("x64" if arch == "x64" else "arm64ec") + "/" + name)
+                    package.writestr(member, (folder / name).read_bytes())
                 for name in BINARIES:
                     target = f"{arch}/{name}"
                     self.report(target, self.clean(target))

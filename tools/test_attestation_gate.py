@@ -1,4 +1,5 @@
 """Attestation evidence is fail-closed against tampering and source substitution."""
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -41,12 +42,12 @@ class TestAttestationReadiness(unittest.TestCase):
                 folder = self.build / arch
                 folder.mkdir()
                 worker = b"MZ" + bytes(range(256)) * 2
-                dll = b"MZ" + worker + b"code" * 100
+                dll = b"MZ" + hashlib.sha256(worker).digest() + b"code" * 100  # the worker ships beside it (#179)
                 (folder / BINARIES[0]).write_bytes(dll)
                 (folder / BINARIES[1]).write_bytes(worker)
-                member = ("" if arch == "Win32" else
-                          ("x64/" if arch == "x64" else "arm64ec/")) + BINARIES[0]
-                z.writestr(member, dll)
+                prefix = "" if arch == "Win32" else ("x64/" if arch == "x64" else "arm64ec/")
+                z.writestr(prefix + BINARIES[0], dll)
+                z.writestr(prefix + BINARIES[1], worker)
                 for binary in BINARIES:
                     target = f"{arch}/{binary}"
                     sarif = {"version":"2.1.0","runs":[{"tool":{"driver":{"name":"BinSkim"}},
@@ -93,6 +94,17 @@ class TestAttestationReadiness(unittest.TestCase):
         doc["documentNamespace"] = "https://github.com/bgonz808/foo_doujinstyle/spdx/source/" + "c" * 40
         path.write_text(json.dumps(doc))
         with self.assertRaisesRegex(ValueError, "Partial source inventory"):
+            self.check()
+
+    def test_packaged_worker_bound_to_scanned_worker(self):
+        package = self.dist / self.name
+        with ZipFile(package) as source:
+            members = {name: source.read(name) for name in source.namelist()}
+        members["x64/" + BINARIES[1]] = b"MZ" + bytes(600)
+        with ZipFile(package, "w") as tampered:
+            for name, data in members.items():
+                tampered.writestr(name, data)
+        with self.assertRaises(ValueError):
             self.check()
 
     def test_tampered_binary_rejected(self):

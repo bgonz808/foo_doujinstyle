@@ -1,4 +1,5 @@
 """Portable evidence contracts, not actual Windows build qualification."""
+import hashlib
 from copy import deepcopy
 import struct
 import unittest
@@ -69,13 +70,16 @@ class ReproducibilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_source_receipt(before, after)
 
-    def test_worker_cannot_satisfy_dll_identity(self):
+    def test_worker_identity_in_dll_worker_beside_it(self):
+        # The DLL carries the worker's SHA-256 and its own source markers; the worker ships beside it (#179).
         source = {"git_commit": "a"*40, "source_sha256": "b"*64, "version": "0.2.0-dev.307+g" + "a"*12}
         markers = b"|".join(value.encode("ascii") for value in source.values())
         worker = b"MZworker|" + markers
-        dll = b"MZdll|" + markers + b"|" + worker
+        dll = b"MZdll|" + markers + b"|" + hashlib.sha256(worker).digest()
         verify_embedded_identity(dll, worker, source)
-        for bad in (b"MZdll|" + worker, dll + worker):
+        for bad in (b"MZdll|" + hashlib.sha256(worker).digest(),  # no source markers of its own
+                    b"MZdll|" + markers,                          # no worker identity
+                    dll + worker):                                # the worker inside it
             with self.assertRaises(ValueError):
                 verify_embedded_identity(bad, worker, source)
 
