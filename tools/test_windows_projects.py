@@ -151,6 +151,14 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertIn('"Browse DoujinStyle releases and charts, and play tracks streamed from supported remote archives.\\n"\n'
                       '    "Open Library > Search DoujinStyle to start.\\n\\n"', about)
         self.assertNotIn(".djt track references", about)
+        # USER DECISION 2026-12-07: one version line (the full build string and the architecture), the project link,
+        # the license; test builds say so.
+        self.assertIn('"Version: " DOUJIN_FULL_VERSION " (" DOUJIN_ABOUT_ARCH ")\\n"', about)
+        for gone in ('"Component: ', '"Project revision: ', '"Build: ', '"Architecture: ', '"Source kind: ',
+                     '"Git commit: ', '"Source SHA-256: ', '"Issues: ', "Standard component build",
+                     "(see repository LICENSE)"):
+            self.assertNotIn(gone, about)
+        self.assertIn('"License: MIT\\n"', about)
         self.assertNotIn("DoujinStyle or foobar2000", about)
 
     def test_portable_sqlite_is_compiled_once(self):
