@@ -62,6 +62,8 @@ int main() {
         assert(summary.last_hit != std::chrono::steady_clock::time_point{});
         sets.forget("sibling");
         assert(sets.summary().warmed_bytes == 0 && sets.summary().files == 1);
+        sets.clear();  // the Caches page's Clear
+        assert(sets.bytes() == 0 && sets.files() == 0 && !sets.serve("image", 10, out.data(), 100));
     }
     {
         // A decoder's reads through the start sets: the first start reads the file underneath and is learned; the

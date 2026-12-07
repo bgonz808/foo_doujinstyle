@@ -446,6 +446,12 @@ int main(int argc, char** argv) {
         assert(summary.used[0] == 1 && summary.used[1] == 1 && summary.used[2] == 0);  // the used grid point was thinned
         assert(summary.not_inflated == 3 * mib && summary.last_hit != std::chrono::steady_clock::time_point{});
         assert(cursors.nearest_output("b", 3 * mib) == 2 * mib && cursors.summary().hits[2] == 2);  // a peek counts nothing
+        {
+            ArchiveCursors cleared;
+            cleared.remember_grid("c", at(mib), mib);
+            cleared.clear();  // the Caches page's Clear
+            assert(cleared.bytes() == 0 && cleared.summary().members == 0 && !cleared.nearest_output("c", 2 * mib));
+        }
         assert(cursors.at_or_before("b", 3 * mib)->output == 2 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
 
         // Within the budget: any member's grid with two or more points thins, the least recently used first (some cursor
