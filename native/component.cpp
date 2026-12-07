@@ -1282,8 +1282,17 @@ public:
     }
 
     // Archive cursor statistics: one distant read's inflated bytes, by the cursor it started from.
-    void record_archive_cursor(int category, std::uint64_t bytes) noexcept {
-        record_value(doujin::stats::Kind::archive_cursor, category, bytes, 0);
+    // One distant read of a compressed member: the bytes it inflates to reach its target (the value), the cursor it
+    // started from (category), and the range requests and response bytes until it got there.
+    void record_archive_cursor(int category, std::uint64_t distance, std::uint32_t requests, std::uint64_t bytes,
+                               doujin::stats::Format format, std::uint32_t track) noexcept {
+        try {
+            doujin::read_log.record({std::max<std::uint64_t>(distance, 1), static_cast<doujin::stats::Prior>(category),
+                                     stats_host_, doujin::stats::Storage::compressed, format,
+                                     doujin::stats::Kind::archive_cursor, doujin::stats::Outcome::completed, track,
+                                     requests, bytes});
+        } catch (...) {
+        }
     }
 
     // The host's measured throughput (bytes a second), when known (link_estimate.hpp).
@@ -3005,6 +3014,7 @@ public:
         if (!wanted) return 0;
         const auto end = at + wanted;
         bool worked = false;  // inflated or waited before the bytes were there
+        std::optional<DistantRead> distant;
         for (;;) {
             abort.check();
             std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
@@ -3015,11 +3025,12 @@ public:
             if (cached) {
                 cached->store.read(at - cached->first, static_cast<unsigned char*>(data), wanted);
                 if (from_memory) *from_memory = !worked;
+                if (distant) record_distant(*distant);
                 return wanted;
             }
             worked = true;
             try {
-                auto& lane = lane_for(at, abort);
+                auto& lane = lane_for(at, abort, distant ? nullptr : &distant);
                 if (at > lane.ready + 4 * stream_block_size && logged_distant_read_ != at) {
                     logged_distant_read_ = at;
                     console::print(("DoujinStyle: uncached DEFLATE read at member byte " + std::to_string(at) +
@@ -3032,8 +3043,36 @@ public:
         }
     }
 
+    // What this member's distant reads are recorded as: its format and the track that opened it.
+    void describe(doujin::stats::Format format, const std::string& track) {
+        format_.store(static_cast<std::uint8_t>(format), std::memory_order_relaxed);
+        const std::lock_guard lock(about_mutex_);
+        track_ = track;
+    }
+
 private:
-    Lane& lane_for(std::uint64_t at, abort_callback& abort) {
+    struct DistantRead {
+        int category = 2;
+        std::uint64_t distance = 0;
+        unsigned ranges = 0;     // the session's range requests when it began
+        std::uint64_t bytes = 0; // and response bytes
+    };
+
+    void record_distant(const DistantRead& read) {
+        std::string track;
+        {
+            const std::lock_guard lock(about_mutex_);
+            track = track_;
+        }
+        const auto id = g_reading_path ? reading_track()
+                      : track.empty()  ? doujin::stats::no_track
+                                       : doujin::read_log.track(track);
+        resource_->record_archive_cursor(read.category, read.distance, resource_->range_count() - read.ranges,
+                                         resource_->body_bytes() - read.bytes,
+                                         static_cast<doujin::stats::Format>(format_.load(std::memory_order_relaxed)), id);
+    }
+
+    Lane& lane_for(std::uint64_t at, abort_callback& abort, std::optional<DistantRead>* distant = nullptr) {
         const auto span = [](const Lane& lane) { return doujin::LaneSpan{lane.kept_first(), lane.ready}; };
         const auto choice = doujin::choose_lane(at, span(prefix_), resumed_ ? std::optional(span(*resumed_)) : std::nullopt);
         auto* lane = choice == doujin::LaneChoice::resumed ? resumed_.get() : &prefix_;
@@ -3070,8 +3109,10 @@ private:
                 if (restored && sticky) doujin::timeline::note_sticky_restore();
                 if (restored && jump && point->output > otherwise) doujin::archive_cursors().saved(point->output - otherwise);
             }
-            // Archive cursor statistics: the bytes this distant read inflates, and the cursor it starts from.
-            resource_->record_archive_cursor(restored ? (sticky ? 0 : 1) : 2, at > lane->ready ? at - lane->ready : 0);
+            // Archive cursor statistics, recorded once the read has its bytes (read_at).
+            if (distant)
+                *distant = DistantRead{restored ? (sticky ? 0 : 1) : 2, at > lane->ready ? at - lane->ready : 0,
+                                       resource_->range_count(), resource_->body_bytes()};
             if (const auto plan = doujin::ArchiveCursors::plan(lane->ready, at); plan && !lane->jump_target)
                 lane->jump_target = *plan;
         }
@@ -3161,25 +3202,51 @@ private:
     Lane prefix_;
     std::unique_ptr<Lane> resumed_;
     std::uint64_t logged_distant_read_ = 0;
+    std::atomic<std::uint8_t> format_{static_cast<std::uint8_t>(doujin::stats::Format::other)};
+    std::mutex about_mutex_;
+    std::string track_;  // under about_mutex_
     std::atomic<std::uint64_t> lookup_count_{0}, restore_count_{0}, compressed_advance_{0};
     std::timed_mutex mutex_;
     std::exception_ptr failure_;
     doujin::PlaybackFollow follow_;
 };
 
+struct DeflatedMembers {
+    std::mutex mutex;
+    std::map<std::pair<RangeObject*, std::uint64_t>, std::weak_ptr<DeflatedMember>> members;
+};
+DeflatedMembers& deflated_members() {
+    static DeflatedMembers held;
+    return held;
+}
+
 std::shared_ptr<DeflatedMember> shared_deflated_member(const std::shared_ptr<RangeObject>& resource,
                                                      const doujin::ZipMember& entry, abort_callback& abort) {
     const auto* api = host_deflate_api();
     if (!api) throw exception_io_data("The foobar2000 zlib runtime is unavailable");
-    static std::mutex mutex;
-    static std::map<std::pair<RangeObject*, std::uint64_t>, std::weak_ptr<DeflatedMember>> members;
-    std::lock_guard lock(mutex);
+    auto& held = deflated_members();
+    std::lock_guard lock(held.mutex);
+    auto& members = held.members;
     std::erase_if(members, [](const auto& member) { return member.second.expired(); });
     auto& slot = members[{resource.get(), entry.offset}];
     if (auto running = slot.lock()) return running;
     auto member = as_io([&] { return std::make_shared<DeflatedMember>(resource, entry, *api, abort); });
     slot = member;
     return member;
+}
+
+// An open compressed member's format and the track that opened it (its distant reads' attribution); none open, none.
+void describe_deflated_member(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
+                              doujin::stats::Format format, const std::string& track) {
+    if (entry.method != 8) return;
+    std::shared_ptr<DeflatedMember> member;
+    {
+        auto& held = deflated_members();
+        const std::lock_guard lock(held.mutex);
+        if (const auto found = held.members.find({resource.get(), entry.offset}); found != held.members.end())
+            member = found->second.lock();
+    }
+    if (member) member->describe(format, track);
 }
 
 class DeflateCursor : public file_readonly {
@@ -4782,6 +4849,7 @@ public:
                     path = std::string(member_prefix) + locator + "/" + descriptor_.filename;
                     if (entry->method == 8 && playback_)
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
+                    if (playback_member_) playback_member_->describe(member_format_, descriptor_path_);
                     // Bounded decoder startup for every audio format and member storage. CUE tracks
                     // are excluded: their track-start seek is deliberate and bounded by seek points.
                     const auto storage = entry->method == 0 ? doujin::MemberStorage::stored
@@ -4791,8 +4859,9 @@ public:
                                                               : doujin::stats::Storage::compressed;
                     {
                         const auto codec = descriptor_.technical_text.find("CODEC");
-                        archive_resource_->stats_context(storage_, doujin::stats::format_of(
-                            codec == descriptor_.technical_text.end() ? std::string_view{} : std::string_view(codec->second)));
+                        member_format_ = doujin::stats::format_of(
+                            codec == descriptor_.technical_text.end() ? std::string_view{} : std::string_view(codec->second));
+                        archive_resource_->stats_context(storage_, member_format_);
                     }
                     if (metadata_pending_ && !descriptor_.track_frames &&
                         (entry->method == 0 || playback_member_) &&
@@ -4833,6 +4902,7 @@ public:
                                                                reader_role(), std::move(observer));
                     } else {
                         source = open_member_cursor(resource, *entry, abort, reader_role());
+                        describe_deflated_member(resource, *entry, member_format_, descriptor_path_);
                     }
                 } else {
                     const auto outer = std::string(archive_prefix) + locator + std::string(zip_container.outer_suffix);
@@ -5190,6 +5260,7 @@ private:
                 source = playback_deflate_;
             } else {
                 source = open_member_cursor(archive_resource_, *budgeted_member_, abort);  // NOLINT(bugprone-unchecked-optional-access): set before a budgeted start
+                describe_deflated_member(archive_resource_, *budgeted_member_, member_format_, descriptor_path_);  // NOLINT(bugprone-unchecked-optional-access): set before a budgeted start
             }
         } else {
             const bool seekable = mode == doujin::StartupMode::bounded;
@@ -5425,6 +5496,7 @@ private:
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
     std::string start_set_key_;     // the audio file and its revision, for the start sets
     std::string kept_track_;        // its key in the open-track tier while open for playback
+    doujin::stats::Format member_format_ = doujin::stats::Format::other;
     std::uint64_t start_set_size_ = 0;  // that member's size
     service_ptr_t<StartSetFile> start_set_file_;  // while the start's reads are still learned
     double runway_seconds_ = 0;     // audio decoded since the start, while learning
