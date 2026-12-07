@@ -31,7 +31,10 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertEqual([n.get("Include") for n in shared.findall(".//" + NS + "ClCompile") if n.get("Include")],
                          ["sqlite_amalgamation.c"])
         self.assertEqual(shared.find(".//" + NS + "ConfigurationType").text, "StaticLibrary")
-        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreadedDLL")
+        # USER DECISION 2026-12-07 (#179): the worker carries a static C++ runtime (it runs outside foobar2000's
+        # folder, where the runtime foobar2000 ships is not found); its libraries match. No SQLite object links
+        # into the component DLL, which keeps the dynamic runtime.
+        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreaded")
         self.assertEqual(shared.find(".//" + NS + "ControlFlowGuard").text, "Guard")
         self.assertEqual(shared.find(".//" + NS + "SDLCheck").text, "true")
         self.assertEqual(shared.find(".//" + NS + "BufferSecurityCheck").text, "true")
@@ -59,7 +62,7 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         units = [Path(n.get("Include").replace("\\", "/")).name for n in shared.findall(".//" + NS + "ClCompile") if n.get("Include")]
         self.assertEqual(units, list(unrar_source.COMPILE))
         self.assertEqual(shared.find(".//" + NS + "ConfigurationType").text, "StaticLibrary")
-        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreadedDLL")
+        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreaded")  # the worker's (#179)
         self.assertEqual(shared.find(".//" + NS + "ControlFlowGuard").text, "Guard")
         self.assertEqual(shared.find(".//" + NS + "SDLCheck").text, "true")
         self.assertEqual(shared.find(".//" + NS + "BufferSecurityCheck").text, "true")
@@ -108,6 +111,10 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         # the rest of the component, the playback path, keeps /O2.
         worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
         self.assertEqual({e.text for e in worker.iter(NS + "Optimization")}, {"MinSpace"})
+        # USER DECISION 2026-12-07 (#179): the worker, whole-program optimised (73 KB smaller measured), with a
+        # static C++ runtime; the component keeps the dynamic runtime foobar2000 ships.
+        self.assertEqual({e.text for e in worker.iter(NS + "WholeProgramOptimization")}, {"true"})
+        self.assertEqual({e.text for e in worker.iter(NS + "RuntimeLibrary")}, {"MultiThreaded"})
         component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
         project_wide = [e.text for group in component.iter(NS + "ItemDefinitionGroup")
                         for e in group.iter(NS + "Optimization")]
@@ -115,6 +122,7 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         per_file = {item.get("Include"): opt.text for item in component.iter(NS + "ClCompile")
                     for opt in item.iter(NS + "Optimization") if item.get("Include")}
         self.assertEqual(per_file, {"search.cpp": "MinSpace"})
+        self.assertEqual({e.text for e in component.iter(NS + "RuntimeLibrary")}, {"MultiThreadedDLL"})
 
     def test_shipped_code_has_no_regex(self):
         # Owner direction 2026-12-04 ("we don't need regex"): MSVC's <regex> is large and the two
