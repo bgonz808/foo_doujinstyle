@@ -2880,18 +2880,9 @@ class DoujinPreferences : public preferences_page_v3 {
 
 preferences_page_factory_t<DoujinPreferences> doujin_preferences;
 
-// The catalog worker ships beside this DLL (#179). Per-run copies older versions wrote to the profile are swept once.
+// The catalog worker ships beside this DLL (#179).
 fs::path catalog_worker(const fs::path& profile) {
     fs::create_directories(profile);
-    static std::once_flag swept;
-    std::call_once(swept, [&] {
-        std::error_code error;
-        for (fs::directory_iterator it(profile, error), end; !error && it != end; it.increment(error)) {
-            const auto name = it->path().filename().wstring();
-            if (name.starts_with(L"djs") && (name.ends_with(L".exe") || name.ends_with(L".tmp")))
-                DeleteFileW(it->path().c_str());
-        }
-    });
     std::vector<wchar_t> module(32768);
     const auto length = GetModuleFileNameW(core_api::get_my_instance(), module.data(), static_cast<DWORD>(module.size()));
     if (!length || length >= module.size()) throw std::runtime_error("Could not find DoujinStyle's folder.");
