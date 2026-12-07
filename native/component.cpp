@@ -17,6 +17,7 @@
 #include "mediafire_page.hpp"
 #include "checkpoint_index.hpp"
 #include "memory_window.hpp"
+#include "start_sets.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
@@ -3007,6 +3008,54 @@ file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const
     return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
 }
 
+// The decoder's file during playback, through the start sets (start_sets.hpp): what earlier starts of this audio file
+// read before first audio and just after is served from memory; the rest comes from the file underneath and is learned
+// while the start is pending.
+class StartSetFile : public file_readonly {
+    struct Underneath {
+        file::ptr file;
+        abort_callback* abort = nullptr;
+        void seek(std::uint64_t at) { file->seek(at, *abort); }
+        std::size_t read(unsigned char* into, std::size_t size) { return file->read(into, size, *abort); }
+    };
+
+public:
+    StartSetFile(file::ptr inner, std::string key, std::uint64_t size) :
+        reader_(Underneath{inner}, std::move(key), size, doujin::start_sets()), inner_(std::move(inner)), size_(size) {}
+
+    t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
+        abort.check();
+        reader_.underneath().abort = &abort;
+        const doujin::timeline::ReadTimer timer;
+        const auto served = reader_.served();
+        const auto got = reader_.read(static_cast<unsigned char*>(buffer), bytes);
+        if (reader_.served() != served) timer.done(got, true);  // the file underneath counts its own reads
+        return got;
+    }
+    t_filesize get_size(abort_callback& abort) override { return inner_->get_size(abort); }
+    t_filesize get_position(abort_callback&) override { return reader_.position(); }
+    void seek(t_filesize at, abort_callback& abort) override {
+        abort.check();
+        if (!inner_->can_seek()) throw exception_io_object_not_seekable();
+        if (at > size_) throw exception_io_seek_out_of_range();
+        reader_.seek(at);
+    }
+    void reopen(abort_callback& abort) override { seek(0, abort); }
+    bool can_seek() override { return inner_->can_seek(); }
+    bool is_remote() override { return inner_->is_remote(); }
+    bool get_content_type(pfc::string_base& type) override { return inner_->get_content_type(type); }
+    t_filetimestamp get_timestamp(abort_callback& abort) override { return inner_->get_timestamp(abort); }
+    void stop_learning() { reader_.stop_learning(); }
+
+private:
+    doujin::StartSetReader<Underneath> reader_;
+    file::ptr inner_;
+    std::uint64_t size_;
+};
+
+// Decoded audio past a start that is still learned into its start set: the start region.
+constexpr double start_runway_seconds = 1.5;
+
 // Saved seek map of one FLAC image under the profile (tens of bytes per point).
 std::vector<doujin::flac::SeekPoint> load_seek_map(const std::filesystem::path& file, const doujin::flac::Metadata& meta) {
     std::ifstream in{file, std::ios::binary};
@@ -4240,6 +4289,8 @@ public:
         track_kbps_.reset();
         session_reused_ = start_known_ = link_remembered_ = false;
         decoded_seconds_ = 0;
+        start_set_key_.clear();
+        start_set_file_.release();
         if (playback_ && !sampling_) {
             sampling_ = true;
             PlayingSampler::get().decoder_started();
@@ -4295,6 +4346,8 @@ public:
                     console::print("DoujinStyle: ZIP layout requires the standard archive reader");
                 }
                 if (streaming) {
+                    start_set_key_ = descriptor_.url + "\n" + descriptor_.member + "\n" + std::to_string(entry->size) +
+                                     "\n" + std::to_string(entry->crc);
                     path = std::string(member_prefix) + locator + "/" + descriptor_.filename;
                     if (entry->method == 8 && playback_)
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
@@ -4386,6 +4439,7 @@ public:
                 console::print("DoujinStyle: archive playback read-ahead unavailable");
             }
         }
+        read_through_start_sets(source, abort);
         playback_stage("audio decoder open", [&] {
             input_entry::g_open_for_decoding(decoder, source, path.c_str(), abort, true);
         });
@@ -4430,6 +4484,10 @@ public:
         try {
             const bool more = run_decoder(chunk, abort);
             if (more) decoded_seconds_ += chunk.get_duration();
+            if (more && start_set_file_.is_valid() && (runway_seconds_ += chunk.get_duration()) >= start_runway_seconds) {
+                start_set_file_->stop_learning();
+                start_set_file_.release();
+            }
             if (steady && g_decode_effort > 0) record_headroom(decoded_before, std::chrono::steady_clock::now() - began);
             return more;
         } catch (const exception_aborted&) {
@@ -4547,9 +4605,24 @@ public:
         }
         return result;
     }
+    // During playback, the decoder reads its file through the start sets (StartSetFile).
+    void read_through_start_sets(file::ptr& source, abort_callback& abort) {
+        if (!playback_) return;
+        const auto size = source->get_size(abort);
+        auto key = start_set_key_.empty() ? descriptor_.url + "\n" + descriptor_.member + "\n" + std::to_string(size)
+                                          : start_set_key_;
+        start_set_file_ = fb2k::service_new<StartSetFile>(source, std::move(key), size == filesize_invalid ? UINT64_MAX : size);
+        source = start_set_file_;
+        runway_seconds_ = 0;
+    }
+
     void decode_seek(double seconds, abort_callback& abort) {
         const ReadingTrack reading(descriptor_path_);
         decoded_seconds_ = seconds;
+        if (!first_audio_ && start_set_file_.is_valid()) {  // the listener's seek, not part of a start
+            start_set_file_->stop_learning();
+            start_set_file_.release();
+        }
         if (budgeted_source_.is_valid() && budgeted_source_->can_seek()) budgeted_source_->permit_playback_reads();
         finish_unfinished_seek();
         seek_trace_.reset();
@@ -4670,6 +4743,7 @@ private:
         }
         const bool seekable = mode != doujin::StartupMode::sequential;
         input_decoder::ptr decoder;
+        read_through_start_sets(source, abort);
         playback_stage("audio decoder open", [&] {
             input_entry::g_open_for_decoding(decoder, source, budgeted_path_.c_str(), abort, true);
         });
@@ -4891,6 +4965,9 @@ private:
     bool start_pending_ = false, start_failed_ = false;  // a playback open not yet at its first audio
     StageTrace stage_trace_;  // the pending start's stages
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
+    std::string start_set_key_;     // the audio file and its revision, for the start sets
+    service_ptr_t<StartSetFile> start_set_file_;  // while the start's reads are still learned
+    double runway_seconds_ = 0;     // audio decoded since the start, while learning
     bool sampling_ = false;       // holds the playing sampler while this decoder plays
     bool link_remembered_ = false;  // a remembered direct link stood in for resolution
 

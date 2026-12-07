@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "units.hpp"
 
@@ -117,6 +118,50 @@ private:
     std::unordered_map<std::string, Entry> files_;
     std::list<std::string> lru_;  // most recently used first
     std::size_t total_ = 0;
+};
+
+// A decoder's reads through the start sets: served from memory when held whole; otherwise read from the file
+// underneath (sought only when its position differs) and learned while the start is pending. Reads are clamped at
+// the file's `size`. Underneath: void seek(std::uint64_t); std::size_t read(unsigned char*, std::size_t).
+template <class Underneath>
+class StartSetReader {
+public:
+    StartSetReader(Underneath underneath, std::string file, std::uint64_t size, StartSets& sets) :
+        underneath_(std::move(underneath)), file_(std::move(file)), size_(size), sets_(&sets) {}
+
+    std::size_t read(unsigned char* into, std::size_t wanted) {
+        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, size_ > position_ ? size_ - position_ : 0));
+        if (!size) return 0;
+        if (sets_->serve(file_, position_, into, size)) {
+            position_ += size;
+            served_ += size;
+            return size;
+        }
+        if (below_ != position_) {
+            underneath_.seek(position_);
+            below_ = position_;
+        }
+        const auto got = underneath_.read(into, size);
+        if (learning_) sets_->learn(file_, position_, std::span<const unsigned char>(into, got));
+        position_ += got;
+        below_ += got;
+        return got;
+    }
+
+    void seek(std::uint64_t at) { position_ = at; }
+    std::uint64_t position() const { return position_; }
+    void stop_learning() { learning_ = false; }
+    bool learning() const { return learning_; }
+    std::uint64_t served() const { return served_; }  // bytes served from the start sets
+    Underneath& underneath() { return underneath_; }
+
+private:
+    Underneath underneath_;
+    std::string file_;
+    std::uint64_t size_;
+    StartSets* sets_;
+    std::uint64_t position_ = 0, below_ = 0, served_ = 0;  // below_: where the file underneath is
+    bool learning_ = true;
 };
 
 // The plugin's start sets; never destroyed, like the chunk pool.
