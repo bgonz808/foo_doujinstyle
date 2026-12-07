@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+#include "start_timeline.hpp"
 #include "units.hpp"
 
 namespace doujin {
@@ -37,6 +38,7 @@ public:
             }
             ++allocated_;
         }
+        timeline::note_new_memory(chunk);
         return std::make_unique_for_overwrite<unsigned char[]>(chunk);
     }
     void give(Chunk spare) {

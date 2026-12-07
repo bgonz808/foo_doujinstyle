@@ -58,7 +58,7 @@ public:
             checksum_ = start->prefix_crc;
             last_input_byte_ = static_cast<unsigned char>(start->bit_value << (8 - start->bit_count));
         }
-        timeline::note_restart();
+        timeline::note_restart(start != nullptr);
     }
     ~DeflateStream() { api_.end(&state_); }
     DeflateStream(const DeflateStream&) = delete;

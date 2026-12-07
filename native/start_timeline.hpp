@@ -61,11 +61,12 @@ private:
 
 // Work done for a start that stage times alone do not show: decompressor (re)starts, from a restore point or
 // the member's start; bytes inflated and the nanoseconds it took; the decoder's read calls (bytes, time, sizes by
-// power of two, and those served straight from memory); waits on another reader of the same track.
+// power of two, and those served straight from memory); waits on another reader of the same track; memory newly
+// asked of the system.
 struct Work {
     static constexpr std::size_t size_buckets = 33;  // std::bit_width of a read's size
     std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0, waits = 0,
-                  wait_ns = 0, memory_reads = 0, memory_ns = 0;
+                  wait_ns = 0, memory_reads = 0, memory_ns = 0, restored = 0, new_memory = 0;
     std::array<std::uint64_t, size_buckets> sizes{};
     Work operator-(const Work& earlier) const {
         auto diff = *this;
@@ -79,6 +80,8 @@ struct Work {
         diff.wait_ns -= earlier.wait_ns;
         diff.memory_reads -= earlier.memory_reads;
         diff.memory_ns -= earlier.memory_ns;
+        diff.restored -= earlier.restored;
+        diff.new_memory -= earlier.new_memory;
         for (std::size_t bucket = 0; bucket < size_buckets; ++bucket) diff.sizes[bucket] -= earlier.sizes[bucket];
         return diff;
     }
@@ -87,7 +90,11 @@ struct Work {
 // A start's Work, counted from every thread that reads for it until the start ends.
 class Tally : public std::enable_shared_from_this<Tally> {
 public:
-    void restart() { restarts_.fetch_add(1, std::memory_order_relaxed); }
+    void restart(bool from_point) {
+        restarts_.fetch_add(1, std::memory_order_relaxed);
+        if (from_point) restored_.fetch_add(1, std::memory_order_relaxed);
+    }
+    void allocate(std::uint64_t bytes) { new_memory_.fetch_add(bytes, std::memory_order_relaxed); }
     void inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
         inflated_.fetch_add(bytes, std::memory_order_relaxed);
         inflate_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
@@ -118,6 +125,8 @@ public:
         work.wait_ns = wait_ns_.load(std::memory_order_relaxed);
         work.memory_reads = memory_reads_.load(std::memory_order_relaxed);
         work.memory_ns = memory_ns_.load(std::memory_order_relaxed);
+        work.restored = restored_.load(std::memory_order_relaxed);
+        work.new_memory = new_memory_.load(std::memory_order_relaxed);
         for (std::size_t bucket = 0; bucket < Work::size_buckets; ++bucket)
             work.sizes[bucket] = sizes_[bucket].load(std::memory_order_relaxed);
         return work;
@@ -127,7 +136,7 @@ public:
 
 private:
     std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0},
-        waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0};
+        waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0}, restored_{0}, new_memory_{0};
     std::array<std::atomic<std::uint64_t>, Work::size_buckets> sizes_{};
     std::atomic<bool> open_{true};
 };
@@ -159,8 +168,13 @@ private:
 };
 
 inline bool counting() { return current_tally && current_tally->open(); }
-inline void note_restart() {
-    if (counting()) current_tally->restart();
+// A decompressor (re)started, from the member's start or from a restore point.
+inline void note_restart(bool from_point = false) {
+    if (counting()) current_tally->restart(from_point);
+}
+// Memory newly asked of the system (not reused).
+inline void note_new_memory(std::uint64_t bytes) {
+    if (counting()) current_tally->allocate(bytes);
 }
 inline void note_inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
     if (counting()) current_tally->inflate(bytes, nanoseconds);
@@ -227,10 +241,15 @@ inline std::string work_text(const Work& work) {
     if (work.inflated)
         text += " \xc2\xb7 inflated " + iec_label(static_cast<double>(work.inflated)) + " in " +
                 trace_duration(static_cast<double>(work.inflate_ns) / 1e9);
-    if (work.restarts) text += " \xc2\xb7 " + std::to_string(work.restarts) + (work.restarts == 1 ? " restart" : " restarts");
+    if (work.restarts) {
+        text += " \xc2\xb7 " + grouped(work.restarts) + (work.restarts == 1 ? " restart" : " restarts");
+        if (work.restored == work.restarts) text += work.restored == 1 ? " from a restore point" : " from restore points";
+        else if (work.restored) text += ", " + grouped(work.restored) + " from a restore point";
+    }
     if (work.waits)
         text += " \xc2\xb7 waited " + trace_duration(static_cast<double>(work.wait_ns) / 1e9) +
                 (work.waits == 1 ? std::string(" on another reader") : " on other readers in " + grouped(work.waits) + " waits");
+    if (work.new_memory) text += " \xc2\xb7 " + iec_label(static_cast<double>(work.new_memory)) + " new memory";
     return text;
 }
 
