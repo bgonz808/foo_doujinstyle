@@ -22,6 +22,7 @@ from e2e.host.runner import (QualificationError, checked_digest, read_manifest,
 PROFILES=("window","fixture-direct","fixture-zip-store","fixture-zip-deflate")
 PAIRED_PROFILES=("fixture-local","fixture-direct","fixture-zip-store","fixture-zip-deflate")
 MEMBER="x64/foo_doujinstyle.dll"
+WORKER="x64/foo_doujinstyle_worker.exe"  # beside the DLL (#179)
 
 
 def verify_package(package, expected, manifest):
@@ -33,6 +34,8 @@ def verify_package(package, expected, manifest):
         dlls=[n for n in z.namelist() if n.lower().endswith(".dll")]
         if dlls!=[MEMBER] or z.getinfo(MEMBER).file_size>128*1024**2:
             raise QualificationError("Unexpected test package DLL inventory")
+        if [n for n in z.namelist() if n.lower().endswith(".exe")]!=[WORKER]:
+            raise QualificationError("Unexpected test package worker inventory")
         h=hashlib.sha256()
         with z.open(MEMBER) as stream:
             for chunk in iter(lambda:stream.read(1024*1024),b""):

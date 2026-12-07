@@ -17,7 +17,7 @@ from zipfile import ZipFile
 
 from e2e.host.manifest_generator import build_spec
 from e2e.host.native_export import verify_exporter
-from e2e.host.run_readiness import MEMBER, no_host, verify_package
+from e2e.host.run_readiness import MEMBER, WORKER, no_host, verify_package
 from e2e.host.runner import (QualificationError, checked_digest, relative_path,
     sha256, template_digest, verify_desktop_and_egress, verify_source_identity,
     verify_test_dependencies, check_template)
@@ -61,6 +61,8 @@ def install_copy(base, dest, package, package_sha, component_path, expected_tree
         dlls=[p for p in z.namelist() if p.lower().endswith(".dll")]
         if dlls!=[MEMBER] or not 0<z.getinfo(MEMBER).file_size<=MAX_DLL:
             raise QualificationError("Unexpected package DLL inventory")
+        if [p for p in z.namelist() if p.lower().endswith(".exe")]!=[WORKER] or not 0<z.getinfo(WORKER).file_size<=MAX_DLL:
+            raise QualificationError("Unexpected package worker inventory")
         shutil.copytree(base,dest)
         if template_digest(dest)!=original:
             raise QualificationError("Portable copy identity mismatch")
@@ -77,6 +79,12 @@ def install_copy(base, dest, package, package_sha, component_path, expected_tree
                 digest.update(block)
         if size!=z.getinfo(MEMBER).file_size or sha256(target)!=digest.hexdigest():
             raise QualificationError("Installed DLL bytes mismatch")
+        # The component launches the worker from its own folder (#179).
+        worker=target.parent/"foo_doujinstyle_worker.exe"
+        with z.open(WORKER) as source,worker.open("xb") as output:
+            shutil.copyfileobj(source,output,1024**2)
+        if worker.stat().st_size!=z.getinfo(WORKER).file_size:
+            raise QualificationError("Installed worker bytes mismatch")
     if template_digest(base)!=original:
         raise QualificationError("Base changed during preparation")
     verify_package(package,package_sha,{"component_sha256":digest.hexdigest()})
