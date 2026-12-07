@@ -3080,8 +3080,9 @@ class StartSetFile : public file_readonly {
     };
 
 public:
-    StartSetFile(file::ptr inner, std::string key, std::uint64_t size) :
-        reader_(Underneath{inner}, std::move(key), size, doujin::start_sets()), inner_(std::move(inner)), size_(size) {}
+    StartSetFile(file::ptr inner, std::string key, std::uint64_t size, std::string track) :
+        reader_(Underneath{inner}, std::move(key), size, doujin::start_sets(), std::move(track)), inner_(std::move(inner)),
+        size_(size) {}
 
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
@@ -3256,7 +3257,7 @@ private:
                         done += got;
                     }
                 }
-                doujin::start_sets().learn(key, extent.at, bytes);
+                doujin::start_sets().learn(key, extent.at, bytes, doujin::StartSets::Source::warmed);
                 fetched += extent.size;
                 ++(tail ? tails : heads);
                 any = true;
@@ -4869,7 +4870,8 @@ public:
         const auto size = source->get_size(abort);
         auto key = start_set_key_.empty() ? descriptor_.url + "\n" + descriptor_.member + "\n" + std::to_string(size)
                                           : start_set_key_;
-        start_set_file_ = fb2k::service_new<StartSetFile>(source, std::move(key), size == filesize_invalid ? UINT64_MAX : size);
+        start_set_file_ = fb2k::service_new<StartSetFile>(source, std::move(key), size == filesize_invalid ? UINT64_MAX : size,
+                                                          descriptor_path_);
         source = start_set_file_;
         runway_seconds_ = 0;
     }

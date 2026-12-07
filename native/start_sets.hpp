@@ -4,12 +4,14 @@
 // served to the next start of that file. Ranges merge where they touch; each file keeps at most its cap; the store
 // keeps its budget, dropping the least recently used file whole.
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <iterator>
 #include <list>
 #include <map>
+#include <set>
 #include <mutex>
 #include <span>
 #include <string>
@@ -33,14 +35,19 @@ public:
         std::size_t per_file = units::mebi{8};  // a CUE image's tracks share one file's start set
     };
 
+    // Who learned bytes: a playback start, or pre-warm predicting a sibling's.
+    enum class Source { played, warmed };
+
     StartSets() : StartSets(Limits{}) {}
     explicit StartSets(Limits limits) : limits_(limits) {}
 
-    // Bytes a start read at `at` of `file`; kept unless the file is at its cap.
-    void learn(const std::string& file, std::uint64_t at, std::span<const unsigned char> bytes) {
+    // Bytes a start read at `at` of `file` (for `track`, when named); kept unless the file is at its cap.
+    void learn(const std::string& file, std::uint64_t at, std::span<const unsigned char> bytes,
+               Source source = Source::played, std::string_view track = {}) {
         if (bytes.empty()) return;
         const std::lock_guard lock(mutex_);
         auto& entry = touch(file);
+        if (!track.empty()) entry.tracks.emplace(track);
         const auto end = at + bytes.size();
         auto from = entry.ranges.upper_bound(at);
         if (from != entry.ranges.begin() && std::prev(from)->first + std::prev(from)->second.size() >= at) --from;
@@ -64,6 +71,10 @@ public:
         entry.ranges.emplace(first, std::move(merged));
         entry.bytes += growth;
         total_ += growth;
+        if (growth) {
+            ++writes_;
+            (source == Source::warmed ? entry.warmed : entry.played) += growth;
+        }
         while (total_ > limits_.budget && lru_.size() > 1) drop(lru_.back() == file ? *std::prev(lru_.end(), 2) : lru_.back());
     }
 
@@ -78,6 +89,9 @@ public:
         if (range->first + range->second.size() < at + size) return false;
         std::memcpy(out, range->second.data() + (at - range->first), size);
         touch(file);
+        ++served_reads_;
+        served_bytes_ += size;
+        last_hit_ = std::chrono::steady_clock::now();
         return true;
     }
 
@@ -113,10 +127,28 @@ public:
         return limits_.budget;
     }
 
+    // What the cache holds and how it is used, for the Caches page.
+    struct Summary {
+        std::size_t files = 0, tracks = 0, bytes = 0, budget = 0, played_bytes = 0, warmed_bytes = 0;
+        std::uint64_t served_reads = 0, served_bytes = 0, writes = 0;
+        std::chrono::steady_clock::time_point last_hit{};
+    };
+    Summary summary() const {
+        const std::lock_guard lock(mutex_);
+        Summary held{files_.size(), 0, total_, limits_.budget, 0, 0, served_reads_, served_bytes_, writes_, last_hit_};
+        for (const auto& [file, entry] : files_) {
+            held.tracks += entry.tracks.size();
+            held.played_bytes += entry.played;
+            held.warmed_bytes += entry.warmed;
+        }
+        return held;
+    }
+
 private:
     struct Entry {
         std::map<std::uint64_t, std::vector<unsigned char>> ranges;
-        std::size_t bytes = 0;
+        std::size_t bytes = 0, played = 0, warmed = 0;
+        std::set<std::string, std::less<>> tracks;
         std::list<std::string>::iterator recent;
     };
 
@@ -142,6 +174,8 @@ private:
     std::unordered_map<std::string, Entry> files_;
     std::list<std::string> lru_;  // most recently used first
     std::size_t total_ = 0;
+    std::uint64_t served_reads_ = 0, served_bytes_ = 0, writes_ = 0;
+    std::chrono::steady_clock::time_point last_hit_{};
 };
 
 // What a sibling of a played file (same release: usually the same format, encoder and layout) is predicted to read
@@ -193,8 +227,8 @@ inline std::vector<std::string> prewarm_order(std::string_view played, std::vect
 template <class Underneath>
 class StartSetReader {
 public:
-    StartSetReader(Underneath underneath, std::string file, std::uint64_t size, StartSets& sets) :
-        underneath_(std::move(underneath)), file_(std::move(file)), size_(size), sets_(&sets) {}
+    StartSetReader(Underneath underneath, std::string file, std::uint64_t size, StartSets& sets, std::string track = {}) :
+        underneath_(std::move(underneath)), file_(std::move(file)), track_(std::move(track)), size_(size), sets_(&sets) {}
 
     std::size_t read(unsigned char* into, std::size_t wanted) {
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, size_ > position_ ? size_ - position_ : 0));
@@ -209,7 +243,7 @@ public:
             below_ = position_;
         }
         const auto got = underneath_.read(into, size);
-        if (learning_) sets_->learn(file_, position_, std::span<const unsigned char>(into, got));
+        if (learning_) sets_->learn(file_, position_, std::span<const unsigned char>(into, got), StartSets::Source::played, track_);
         position_ += got;
         below_ += got;
         read_below_ += got;
@@ -226,7 +260,7 @@ public:
 
 private:
     Underneath underneath_;
-    std::string file_;
+    std::string file_, track_;  // the audio file, and the track whose start this is
     std::uint64_t size_;
     StartSets* sets_;
     std::uint64_t position_ = 0, below_ = 0, served_ = 0, read_below_ = 0;  // below_: where the file underneath is
