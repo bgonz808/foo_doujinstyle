@@ -25,8 +25,8 @@ int main() {
     assert(!our_command("DoujinStyle"));
 
     // The names the plugin registers are the names recognised.
-    assert(our_submenu(std::string(submenu), {std::string(build_seek_index)}));
-    assert(our_submenu(std::string(submenu), {std::string(open_release)}));
-    assert(our_submenu(std::string(submenu), {std::string(repair_metadata)}));
-    assert(our_command(std::string(search)));
+    assert(our_submenu(submenu, {std::string(build_seek_index)}));
+    assert(our_submenu(submenu, {std::string(open_release)}));
+    assert(our_submenu(submenu, {std::string(repair_metadata)}));
+    assert(our_command(search));
 }
