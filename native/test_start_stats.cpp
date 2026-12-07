@@ -321,5 +321,13 @@ int main() {
     assert(std::string_view(category_names(Kind::archive_cursor)[1]) == "Grid cursor");
     assert(std::string_view(category_names(Kind::archive_cursor)[2]) == "First pass");
     assert(std::string_view(category_names(Kind::archive_cursor)[3]) == "Missed");
+
+    // Seeks on compressed members by what they started from: the archive cursor categories, or no distant read.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::seek_cursor)]) == "Seek by cursor");
+    assert(category_count(Kind::seek_cursor) == 5 && !measures_bytes(Kind::seek_cursor));
+    for (std::size_t category = 0; category < 4; ++category)
+        assert(std::string_view(category_names(Kind::seek_cursor)[category]) ==
+               std::string_view(category_names(Kind::archive_cursor)[category]));
+    assert(std::string_view(category_names(Kind::seek_cursor)[4]) == "In memory");
     assert(from_playback(Kind::start_cache) && from_playback(Kind::archive_cursor));
 }
