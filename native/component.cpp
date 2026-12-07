@@ -124,7 +124,7 @@ DECLARE_COMPONENT_VERSION("DoujinStyle Library", DOUJIN_BASE_VERSION,
     "Project: https://github.com/bgonz808/foo_doujinstyle\n"
     "Issues: https://github.com/bgonz808/foo_doujinstyle/issues\n"
     "License: MIT (see repository LICENSE)\n"
-    "Unofficial component; not affiliated with DoujinStyle or foobar2000.");
+    "Not affiliated with DoujinStyle.");
 #undef DOUJIN_ABOUT_ARCH
 #undef DOUJIN_ABOUT_KIND
 VALIDATE_COMPONENT_FILENAME("foo_doujinstyle.dll");
