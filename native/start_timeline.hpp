@@ -35,6 +35,11 @@ public:
         else ++dropped_;
     }
     const std::vector<Event>& events() const { return events_; }
+    std::size_t memory_bytes() const {
+        std::size_t held = events_.capacity() * sizeof(Event);
+        for (const auto& event : events_) held += event.what.capacity();
+        return held;
+    }
     std::size_t dropped() const { return dropped_; }
     bool empty() const { return events_.empty(); }
 
@@ -66,7 +71,8 @@ private:
 struct Work {
     static constexpr std::size_t size_buckets = 33;  // std::bit_width of a read's size
     std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0, waits = 0,
-                  wait_ns = 0, memory_reads = 0, memory_ns = 0, restored = 0, new_memory = 0;
+                  wait_ns = 0, memory_reads = 0, memory_ns = 0, restored = 0, new_memory = 0,
+                  restored_sticky = 0, start_cache = 0;
     std::array<std::uint64_t, size_buckets> sizes{};
     Work operator-(const Work& earlier) const {
         auto diff = *this;
@@ -81,6 +87,8 @@ struct Work {
         diff.memory_reads -= earlier.memory_reads;
         diff.memory_ns -= earlier.memory_ns;
         diff.restored -= earlier.restored;
+        diff.restored_sticky -= earlier.restored_sticky;
+        diff.start_cache -= earlier.start_cache;
         diff.new_memory -= earlier.new_memory;
         for (std::size_t bucket = 0; bucket < size_buckets; ++bucket) diff.sizes[bucket] -= earlier.sizes[bucket];
         return diff;
@@ -95,6 +103,8 @@ public:
         if (from_point) restored_.fetch_add(1, std::memory_order_relaxed);
     }
     void allocate(std::uint64_t bytes) { new_memory_.fetch_add(bytes, std::memory_order_relaxed); }
+    void sticky_restore() { restored_sticky_.fetch_add(1, std::memory_order_relaxed); }
+    void serve(std::uint64_t bytes) { start_cache_.fetch_add(bytes, std::memory_order_relaxed); }
     void inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
         inflated_.fetch_add(bytes, std::memory_order_relaxed);
         inflate_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
@@ -126,6 +136,8 @@ public:
         work.memory_reads = memory_reads_.load(std::memory_order_relaxed);
         work.memory_ns = memory_ns_.load(std::memory_order_relaxed);
         work.restored = restored_.load(std::memory_order_relaxed);
+        work.restored_sticky = restored_sticky_.load(std::memory_order_relaxed);
+        work.start_cache = start_cache_.load(std::memory_order_relaxed);
         work.new_memory = new_memory_.load(std::memory_order_relaxed);
         for (std::size_t bucket = 0; bucket < Work::size_buckets; ++bucket)
             work.sizes[bucket] = sizes_[bucket].load(std::memory_order_relaxed);
@@ -136,7 +148,8 @@ public:
 
 private:
     std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0},
-        waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0}, restored_{0}, new_memory_{0};
+        waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0}, restored_{0}, new_memory_{0}, restored_sticky_{0},
+        start_cache_{0};
     std::array<std::atomic<std::uint64_t>, Work::size_buckets> sizes_{};
     std::atomic<bool> open_{true};
 };
@@ -168,37 +181,58 @@ private:
 };
 
 inline bool counting() { return current_tally && current_tally->open(); }
+
+// The whole session's work, every thread, with or without a start pending (the Live page).
+inline Tally& session() {
+    static Tally tally;
+    return tally;
+}
+
 // A decompressor (re)started, from the member's start or from a restore point.
 inline void note_restart(bool from_point = false) {
+    session().restart(from_point);
     if (counting()) current_tally->restart(from_point);
+}
+// A restart from a sticky cursor of the archive cursor cache (where a decoder jumped), not a grid one.
+inline void note_sticky_restore() {
+    session().sticky_restore();
+    if (counting()) current_tally->sticky_restore();
+}
+// Bytes the start cache served.
+inline void note_start_cache(std::uint64_t bytes) {
+    session().serve(bytes);
+    if (counting()) current_tally->serve(bytes);
 }
 // Memory newly asked of the system (not reused).
 inline void note_new_memory(std::uint64_t bytes) {
+    session().allocate(bytes);
     if (counting()) current_tally->allocate(bytes);
 }
 inline void note_inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
+    session().inflate(bytes, nanoseconds);
     if (counting()) current_tally->inflate(bytes, nanoseconds);
 }
 // One read call of the decoder's: the bytes it got, the nanoseconds spent inside the call, and whether the bytes
 // came straight from memory (no inflating, waiting or fetching).
 inline void note_delivered(std::uint64_t bytes, std::uint64_t nanoseconds, bool from_memory = false) {
+    session().deliver(bytes, nanoseconds, from_memory);
     if (counting()) current_tally->deliver(bytes, nanoseconds, from_memory);
 }
 // A wait for another reader of the same track to let go of its decompressor.
 inline void note_wait(std::uint64_t nanoseconds) {
+    session().wait(nanoseconds);
     if (counting()) current_tally->wait(nanoseconds);
 }
 
 // Times one read call while a start is pending on this thread; done() counts its bytes and time.
 class ReadTimer {
 public:
-    ReadTimer() : began_(counting() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
+    ReadTimer() : began_(std::chrono::steady_clock::now()) {}
     void done(std::uint64_t bytes, bool from_memory = false) const {
-        if (counting())
-            note_delivered(bytes,
-                           static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                               std::chrono::steady_clock::now() - began_).count()),
-                           from_memory);
+        note_delivered(bytes,
+                       static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now() - began_).count()),
+                       from_memory);
     }
 
 private:
@@ -238,13 +272,19 @@ inline std::string work_text(const Work& work) {
                     trace_duration(static_cast<double>(work.memory_ns) / 1e9);
         text += ')';
     }
+    if (work.start_cache) text += " \xc2\xb7 " + iec_label(static_cast<double>(work.start_cache)) + " from the start cache";
     if (work.inflated)
         text += " \xc2\xb7 inflated " + iec_label(static_cast<double>(work.inflated)) + " in " +
                 trace_duration(static_cast<double>(work.inflate_ns) / 1e9);
     if (work.restarts) {
         text += " \xc2\xb7 " + grouped(work.restarts) + (work.restarts == 1 ? " restart" : " restarts");
-        if (work.restored == work.restarts) text += work.restored == 1 ? " from a restore point" : " from restore points";
-        else if (work.restored) text += ", " + grouped(work.restored) + " from a restore point";
+        if (work.restored) {
+            const auto sticky = std::min(work.restored_sticky, work.restored), grid = work.restored - sticky;
+            text += work.restored == work.restarts ? std::string(" from ") : ", " + grouped(work.restored) + " from ";
+            text += !grid    ? (sticky == 1 ? std::string("a sticky cursor") : std::string("sticky cursors"))
+                  : !sticky ? (grid == 1 ? std::string("a grid cursor") : std::string("grid cursors"))
+                            : "cursors (" + grouped(sticky) + " sticky, " + grouped(grid) + " grid)";
+        }
     }
     if (work.waits)
         text += " \xc2\xb7 waited " + trace_duration(static_cast<double>(work.wait_ns) / 1e9) +
@@ -253,28 +293,45 @@ inline std::string work_text(const Work& work) {
     return text;
 }
 
-// The latest timelines, under rising ids (0 is none).
+// The latest timelines, under rising ids (0 is none): the latest `kept` of each shelf.
 class Book {
 public:
     static constexpr std::size_t kept = 64;
+    enum class Shelf : std::uint8_t { starts, seeks, distant_reads };
 
-    std::uint32_t keep(Trace trace) {
+    std::uint32_t keep(Trace trace, Shelf shelf = Shelf::starts) {
         std::lock_guard lock(mutex_);
+        auto& traces = traces_[static_cast<std::size_t>(shelf)];
         const auto id = ++last_;
-        traces_.emplace_back(id, std::move(trace));
-        while (traces_.size() > kept) traces_.pop_front();
+        traces.emplace_back(id, std::move(trace));
+        while (traces.size() > kept) traces.pop_front();
         return id;
     }
+    std::size_t size() const {
+        std::lock_guard lock(mutex_);
+        std::size_t held = 0;
+        for (const auto& traces : traces_) held += traces.size();
+        return held;
+    }
+    std::size_t memory_bytes() const {
+        std::lock_guard lock(mutex_);
+        std::size_t held = 0;
+        for (const auto& traces : traces_)
+            for (const auto& [id, trace] : traces) held += sizeof(std::pair<std::uint32_t, Trace>) + trace.memory_bytes();
+        return held;
+    }
+
     std::optional<Trace> find(std::uint32_t id) const {
         std::lock_guard lock(mutex_);
-        for (const auto& [kept_id, trace] : traces_)
-            if (kept_id == id) return trace;
+        for (const auto& traces : traces_)
+            for (const auto& [kept_id, trace] : traces)
+                if (kept_id == id) return trace;
         return std::nullopt;
     }
 
 private:
     mutable std::mutex mutex_;
-    std::deque<std::pair<std::uint32_t, Trace>> traces_;
+    std::array<std::deque<std::pair<std::uint32_t, Trace>>, 3> traces_;
     std::uint32_t last_ = 0;
 };
 

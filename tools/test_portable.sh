@@ -281,6 +281,7 @@ linked_test catalog_robots_advisory
 linked_test catalog_search_frontend
 linked_test catalog_tags build-linux/catalog-tags-layout.sqlite layout-fixture
 linked_test catalog_zip_range
+linked_test cache_usage
 linked_test checkpoint_index build-linux/checkpoint-index
 linked_test deflate_stream
 linked_test failure_report
@@ -292,6 +293,9 @@ linked_test mega_public
 linked_test mega_transfer
 linked_test mega_zip_catalog
 linked_test memory_window
+linked_test live_view
+linked_test menu_label
+linked_test open_tracks
 linked_test post_attempt_ledger
 linked_test result_projection
 linked_test start_sets

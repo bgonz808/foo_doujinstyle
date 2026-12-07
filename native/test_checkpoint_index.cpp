@@ -367,13 +367,13 @@ int main(int argc, char** argv) {
     {
         // Where a decoder jumps, a restore point just before its target: the next open of the member (a restart)
         // inflates at most the margin and a block to get there, not everything before it.
-        using doujin::JumpPoints;
-        constexpr auto margin = JumpPoints::margin;
-        assert(!JumpPoints::plan(0, 2 * margin));                // a short way: inflating it is cheap
-        assert(JumpPoints::plan(0, 5 * mib) == 5 * mib - margin);
-        assert(!JumpPoints::plan(5 * mib - margin, 5 * mib));   // already starting close enough
+        using doujin::ArchiveCursors;
+        constexpr auto margin = ArchiveCursors::margin;
+        assert(!ArchiveCursors::plan(0, 2 * margin));                // a short way: inflating it is cheap
+        assert(ArchiveCursors::plan(0, 5 * mib) == 5 * mib - margin);
+        assert(!ArchiveCursors::plan(5 * mib - margin, 5 * mib));   // already starting close enough
         const auto target = 5 * mib + 12345;
-        const auto wanted = *JumpPoints::plan(0, target);  // NOLINT(bugprone-unchecked-optional-access): planned above
+        const auto wanted = *ArchiveCursors::plan(0, target);  // NOLINT(bugprone-unchecked-optional-access): planned above
         doujin::DeflateStream stream(api, entry, nullptr);
         std::array<unsigned char, 8192> buffer{};
         std::uint64_t in = 0, out = 0;
@@ -387,26 +387,109 @@ int main(int argc, char** argv) {
             if (learning) taken = stream.checkpoint(wanted);
         }
         assert(taken && taken->output >= wanted && taken->output <= target);
-        // Kept for the process, by the member's identity (any session of the same archive finds them).
-        JumpPoints jumps;
+        // The archive cursor cache: kept for the process by the member's identity (any session of the same archive
+        // finds them). Sticky points, where decoders jump, are kept as taken.
+        ArchiveCursors cursors;
         const auto member = doujin::member_key(40 * mib, entry);
         auto moved = entry;
         moved.offset += 1;
         const auto other = doujin::member_key(40 * mib, moved);
         assert(member != other && member != doujin::member_key(41 * mib, entry));
-        jumps.remember(member, *taken);
-        const auto point = jumps.at_or_before(member, target);
+        cursors.remember(member, *taken);
+        const auto point = cursors.at_or_before(member, target);
         assert(point && point->output == taken->output);
-        assert(!jumps.at_or_before(member, wanted - 1) && !jumps.at_or_before(other, target));
+        assert(!cursors.at_or_before(member, wanted - 1) && !cursors.at_or_before(other, target));
         decode(&*point, nullptr);  // restores there and inflates to the end, checking every byte
-        jumps.remember(member, *taken);  // the same jump again: kept once
-        assert(jumps.size() == 1);
-        // Bounded: the oldest go first.
-        static_assert(JumpPoints::most == 256);
-        for (std::uint64_t at = 1; at <= JumpPoints::most; ++at)
-            jumps.remember(other, {at * mib / 2, at * mib, 0, 0, 0, Bytes(doujin::deflate_window)});
-        assert(jumps.size() == JumpPoints::most && !jumps.at_or_before(member, target));
-        assert(jumps.at_or_before(other, 3 * mib + 1)->output == 3 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+        cursors.remember(member, *taken);  // the same jump again: kept once
+        assert(cursors.sticky(member) == 1 && cursors.bytes() == taken->dictionary.size());
+    }
+    {
+        // Grid spacing from the host's throughput: half a second of it, a power of two, never below 512 KiB; eager
+        // (512 KiB) while the throughput is unknown.
+        using doujin::grid_spacing_for;
+        assert(grid_spacing_for(std::nullopt) == units::kibi{512});
+        assert(grid_spacing_for(0.45e6) == units::kibi{512});  // the floor
+        assert(grid_spacing_for(1.3e6) == mib);
+        assert(grid_spacing_for(16e6) == 8 * mib);
+        assert(grid_spacing_for(50e6) == 32 * mib);
+
+        // Latency-aware: the host's first-byte time comes out of the half second, so a restore and its refetch fit.
+        assert(grid_spacing_for(4.0 * mib, 0.25) == mib);
+        assert(grid_spacing_for(16e6, 0.25) == 4 * mib);
+        assert(grid_spacing_for(16e6, 0.6) == units::kibi{512});  // first byte alone takes longer: the floor
+        assert(grid_spacing_for(16e6, std::nullopt) == 8 * mib);  // first byte unknown: throughput alone
+    }
+    {
+        // Grid points: one per slot of the member's spacing, taken while inflating through anyway; a member's grid is
+        // thinned to a coarser spacing by keeping every other slot, so the points stay evenly spread.
+        using doujin::ArchiveCursors;
+        const auto at = [](std::uint64_t output) {
+            return doujin::DeflateCheckpoint{output / 2, output, 0, 0, 0, Bytes(doujin::deflate_window)};
+        };
+        constexpr auto point = doujin::deflate_window;
+        ArchiveCursors cursors;
+        for (std::uint64_t slot = 1; slot <= 8; ++slot) cursors.remember_grid("b", at(slot * mib), mib);
+        cursors.remember_grid("b", at(3 * mib + 5), mib);  // that slot is taken: the first stays
+        assert(cursors.grid("b") == 8 && cursors.spacing("b") == mib);
+        assert(cursors.at_or_before("b", 5 * mib + 100)->output == 5 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+        using Tier = ArchiveCursors::Tier;
+        auto tier = Tier::start;
+        assert(cursors.at_or_before("b", 5 * mib + 100, &tier) && tier == Tier::grid);  // a lookup tells its tier
+        cursors.remember("b", at(5 * mib + 50));                                     // a start point nearer: chosen
+        assert(cursors.at_or_before("b", 5 * mib + 100, &tier)->output == 5 * mib + 50 && tier == Tier::start);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+        cursors.remember("b", at(7 * mib + 50), Tier::tail);  // sticky points are starts or tails
+        assert(cursors.at_or_before("b", 7 * mib + 100, &tier) && tier == Tier::tail);
+        cursors.remember_grid("b", at(10 * mib), 2 * mib);  // the host proved faster: thinned to its spacing first
+        assert(cursors.spacing("b") == 2 * mib && cursors.grid("b") == 5);  // 2, 4, 6, 8 and 10 MiB
+        cursors.remember_grid("z", at(mib), mib);
+        cursors.saved(3 * mib);  // bytes a restore did not have to inflate
+        const auto summary = cursors.summary();  // for the Caches page
+        assert(summary.members == 2 && summary.starts == 1 && summary.tails == 1 && summary.grid == 6);
+        assert(summary.budget == 32 * mib && summary.writes == 12);
+        assert(summary.spacing.size() == 2 && summary.spacing.at(mib) == 1 && summary.spacing.at(2 * mib) == 1);
+        // Hits by tier (lookups that found a point) and how many points have ever been used.
+        assert(summary.hits[0] == 1 && summary.hits[1] == 1 && summary.hits[2] == 2);
+        assert(summary.used[0] == 1 && summary.used[1] == 1 && summary.used[2] == 0);  // the used grid point was thinned
+        assert(summary.not_inflated == 3 * mib && summary.last_hit != std::chrono::steady_clock::time_point{});
+        assert(cursors.nearest_output("b", 3 * mib) == 2 * mib && cursors.summary().hits[2] == 2);  // a peek counts nothing
+        {
+            // How far each member has ever been inflated, kept when its cursors are shed or cleared.
+            ArchiveCursors seen(units::kibi{64});
+            assert(seen.inflated_until("m") == 0);
+            seen.note_inflated("m", 3 * mib);
+            seen.note_inflated("m", 2 * mib);  // never goes back
+            assert(seen.inflated_until("m") == 3 * mib);
+            seen.remember_grid("m", at(mib), mib);
+            seen.clear();
+            assert(seen.inflated_until("m") == 3 * mib && seen.bytes() == 0);
+        }
+        {
+            ArchiveCursors cleared;
+            cleared.remember_grid("c", at(mib), mib);
+            cleared.clear();  // the Caches page's Clear
+            assert(cleared.bytes() == 0 && cleared.summary().members == 0 && !cleared.nearest_output("c", 2 * mib));
+        }
+        assert(cursors.at_or_before("b", 3 * mib)->output == 2 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+
+        // Within the budget: any member's grid with two or more points thins, the least recently used first (some cursor
+        // beats none); then grids' last points go, least recently used first; sticky points (starts) go last.
+        ArchiveCursors small(4 * point);
+        small.remember("a", at(7 * mib));
+        for (std::uint64_t slot = 1; slot <= 3; ++slot) small.remember_grid("b", at(slot * mib), mib);
+        assert(small.bytes() == 4 * point);
+        (void)small.at_or_before("a", 8 * mib);  // a is now the more recently used
+        small.remember_grid("c", at(mib), mib);  // over: b thins (slot 2 is kept)
+        assert(small.grid("b") == 1 && small.spacing("b") == 2 * mib && small.sticky("a") == 1 && small.grid("c") == 1);
+        small.remember_grid("c", at(2 * mib), mib);
+        assert(small.grid("c") == 2 && small.bytes() == 4 * point);
+        small.remember("d", at(9 * mib));  // over: c, the only grid with two, thins
+        assert(small.grid("c") == 1 && small.grid("b") == 1);
+        small.remember("e", at(9 * mib));  // over: every grid is down to one; b's (least recently used) goes
+        assert(small.grid("b") == 0 && small.grid("c") == 1);
+        small.remember("f", at(9 * mib));  // over: c's goes
+        assert(small.grid("c") == 0 && small.sticky("a") == 1);
+        small.remember("g", at(9 * mib));  // over with sticky points only: the least recently used (a) goes
+        assert(small.sticky("a") == 0 && small.bytes() == 4 * point);
     }
     test_budget(location / "budget", entry, api, location);
     unsigned unaligned = 0;

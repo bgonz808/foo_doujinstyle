@@ -93,7 +93,10 @@
     <ClCompile Include="host_trace_etw.cpp" Condition="'$(DoujinE2ETrace)' == 'true'" />
     <ClCompile Include="host_pcm_observer.cpp" Condition="'$(DoujinE2ETrace)' == 'true'" />
     <ClCompile Include="descriptor.cpp" />
-    <ClCompile Include="search.cpp" />
+    <ClCompile Include="search.cpp">
+      <!-- The UI (search window, preferences, charts) runs on clicks and repaints, not per audio buffer: built for size. -->
+      <Optimization>MinSpace</Optimization>
+    </ClCompile>
     <ClInclude Include="descriptor.hpp" />
     <ClInclude Include="catalog_status.hpp" />
     <ClInclude Include="catalog_tags.hpp" />

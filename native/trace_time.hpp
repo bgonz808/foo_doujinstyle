@@ -3,7 +3,6 @@
 #include <array>
 #include <cstdio>
 #include <iterator>
-#include <charconv>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -18,11 +17,14 @@ inline std::string trace_duration(double seconds) {
     while (unit + 1 < scales.size() && seconds / scales[unit] >= 999.5) ++unit;
     const auto value = seconds / scales.at(unit);
     const int decimals = value >= 99.95 ? 0 : (value >= 9.995 ? 1 : 2);
-    std::array<char, 32> buffer{};
-    const auto [end, error] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value,
-                                            std::chars_format::fixed, decimals);
-    if (error != std::errc{}) return "n/a";
-    auto text = std::string(buffer.data(), end);
+    // Integer formatting: std::to_chars for doubles brings 114 KB of tables into a binary.
+    const long long scale = decimals == 2 ? 100 : decimals == 1 ? 10 : 1;
+    const auto scaled = std::llround(value * static_cast<double>(scale));
+    auto text = std::to_string(scaled / scale);
+    if (decimals) {
+        const auto fraction = std::to_string(scaled % scale);
+        text += '.' + std::string(static_cast<std::size_t>(decimals) - fraction.size(), '0') + fraction;
+    }
     text += units.at(unit);
     return text;
 }

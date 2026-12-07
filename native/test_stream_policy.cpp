@@ -114,6 +114,11 @@ int main() {
     assert(doujin::stream::cache_budget(8, 16 * mib, 2 * mib, 128 * mib) == 16 * mib);
     assert(doujin::stream::cache_budget(24, 16 * mib, 2 * mib, 128 * mib) == 48 * mib);
     assert(doujin::stream::cache_budget(200, 16 * mib, 2 * mib, 128 * mib) == 128 * mib);
+    // A session thinned for being idle keeps nothing but its run starts while no reader has it open (read-ahead its
+    // streams hand over afterwards does not fill it back up); a reader still on it keeps the base.
+    assert(doujin::stream::cache_budget(0, 16 * mib, 2 * mib, 128 * mib, true) == 0);
+    assert(doujin::stream::cache_budget(1, 16 * mib, 2 * mib, 128 * mib, true) == 16 * mib);
+    assert(doujin::stream::cache_budget(0, 16 * mib, 2 * mib, 128 * mib) == 16 * mib);
 
     // A stream waiting for a next reader gives up its slot when another reader needs one.
     assert(doujin::stream::room_for(settings, settings.max_streams, 1));

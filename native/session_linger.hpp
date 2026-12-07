@@ -58,6 +58,13 @@ public:
 
     std::size_t held() const { return thinned_.size() + (active_ ? 1 : 0); }
 
+    // Every held session, and whether it is the active one.
+    template <class Visit>
+    void each(Visit visit) const {
+        if (active_) visit(*active_->session, true);
+        for (const auto& held : thinned_) visit(*held.session, false);
+    }
+
 private:
     struct Held {
         std::string key;

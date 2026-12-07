@@ -155,4 +155,33 @@ int main() {
         assert(runs.covered_until(900) == 900);
         assert(runs.covered_until(3050) == 3100);
     }
+    {
+        // Bytes of a track open for playback are kept in their own class: plain bytes still leave at their budget,
+        // kept bytes (read or not) only past the kept budget, least recently used first.
+        SpanCache open(1000, 2000);
+        open.keep({{10'000, 19'999}}, 5000);
+        for (std::uint64_t at = 10'000; at < 15'000; at += 1000)
+            open.insert(at, bytes_at(at, 1000), SpanCache::Retention::normal, true);
+        for (std::uint64_t at = 0; at < 3000; at += 1000) open.insert(at, bytes_at(at, 1000));
+        assert(open.kept_bytes() == 5000 && open.bytes() == 7000);
+        assert(open.copy(0, out.data(), 1) == 0 && open.copy(2000, out.data(), 1) == 1);
+        for (std::uint64_t at = 10'000; at < 15'000; at += 1000) assert(open.copy(at, out.data(), 1000, true) == 1000);
+        assert(open.kept_reads() == 5 && open.kept_writes() == 5 && open.kept_within(10'000, 12'999) == 3000);
+        open.insert(15'000, bytes_at(15'000, 1000), SpanCache::Retention::normal, true);
+        assert(open.kept_bytes() == 5000 && open.copy(10'000, out.data(), 1) == 0 && open.copy(15'000, out.data(), 1) == 1);
+
+        // The track's grace ends: its bytes join the plain class and leave at its budget.
+        open.keep({}, 0);
+        assert(open.kept_bytes() == 0 && open.bytes() <= 2000);
+    }
+    {
+        // An idle session keeps its run starts and the bytes of a track still kept.
+        SpanCache idle(1000, 4000, 1000);
+        idle.keep({{0, 2999}}, 3000);
+        idle.insert(0, bytes_at(0, 3000));
+        idle.insert(5000, bytes_at(5000, 1000));
+        idle.thin();
+        assert(idle.copy(0, out.data(), 1000) == 1000 && idle.copy(2000, out.data(), 1000) == 1000);
+        assert(idle.copy(5000, out.data(), 1) == 0 && idle.kept_bytes() == 3000);
+    }
 }

@@ -93,6 +93,12 @@ public:
     int first() const { return first_; }
     int last() const { return first_ + static_cast<int>(counts_.size()); }
     std::size_t bins_held() const { return counts_.size(); }
+    // Heap memory of its counters.
+    std::size_t memory_bytes() const {
+        std::size_t held = counts_.capacity() * sizeof(Count);
+        if constexpr (when_full == WhenFull::exact) held += this->extra.capacity() * sizeof(std::pair<int, std::uint64_t>);
+        return held;
+    }
     std::uint64_t count(int k) const {
         std::uint64_t n = k >= first_ && k < last() ? counts_[static_cast<std::size_t>(k - first_)] : 0;
         if constexpr (when_full == WhenFull::exact) n += extra_at(k);

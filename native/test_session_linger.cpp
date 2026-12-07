@@ -36,6 +36,9 @@ int main() {
     assert(*linger.next_deadline() == t0 + 110s);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     linger.sweep(t0 + 111s);  // idle 61 s: thinned, still held
     assert(a->thinned == 1 && linger.held() == 1 && a.use_count() == 2);
+    std::size_t visited = 0;
+    linger.each([&](const FakeSession& session, bool active) { visited += &session == a.get() && !active; });  // every held session (Caches page)
+    assert(visited == 1);
     assert(*linger.next_deadline() == t0 + 111s + 10min);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     linger.sweep(t0 + 111s + 10min);  // released
     assert(linger.held() == 0 && a.use_count() == 1 && !linger.next_deadline());

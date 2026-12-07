@@ -75,4 +75,19 @@ int main() {
         assert(reach(mega, false, 1000, 3 * mib, block, maximum) == 3 * mib);       // never less than asked
         assert(reach(mediafire, true, 1000, 38575, block, maximum, 0.0) == block - 1000);  // share 0: block only
     }
+    {
+        // Which service a server belongs to, learned from the session that sent the request (no name lists): its
+        // share page or API is the front end, the servers its content ranges went to are its downloads.
+        doujin::link::Origins origins;
+        origins.note("MediaFire", "MediaFire", false);
+        origins.note("download1588.mediafire.com", "MediaFire", true);
+        origins.note("download848.mediafire.com", "MediaFire", true);
+        origins.note("files.example.org", "", true);  // a direct link: its own origin
+        const auto seen = origins.all();
+        assert(seen.at("download1588.mediafire.com").origin == "MediaFire" && seen.at("download1588.mediafire.com").content);
+        assert(seen.at("MediaFire").origin == "MediaFire" && !seen.at("MediaFire").content);
+        assert(seen.at("files.example.org").origin == "files.example.org");
+        assert(origins.origin_of("download848.mediafire.com") == "MediaFire" &&
+               origins.origin_of("unseen.example") == "unseen.example");
+    }
 }

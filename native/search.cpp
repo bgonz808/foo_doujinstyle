@@ -2,6 +2,9 @@
 #include <foobar2000/SDK/coreDarkMode.h>
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
+#include "cache_usage.hpp"
+#include "menu_label.hpp"
+#include "live_view.hpp"
 #include "http_settings.hpp"
 #include "thread_name.hpp"
 #include "job_accounting.hpp"
@@ -489,6 +492,111 @@ HICON site_icon() {
     return icon;
 }
 
+// The site icon beside our menu entries. foobar2000 opens menus without owner notifications, so a hook on its UI
+// thread sets the icon on our items as each menu window measures itself, before it shows.
+HBITMAP menu_icon() {
+    static Bitmap bitmap;
+    if (bitmap) return bitmap.get();
+    pfc::com_ptr_t<IWICImagingFactory> wic;
+    const auto size = static_cast<UINT>(std::max(16, GetSystemMetrics(SM_CXSMICON)));
+    auto decoded = decode_image(wic, profile_directory() / L"Artwork" / L"site-icon.img", size);
+    DIBSECTION section{};
+    if (!decoded || GetObjectW(decoded.get(), sizeof section, &section) != sizeof section || !section.dsBm.bmBits)
+        return nullptr;
+    auto* pixel = static_cast<std::uint8_t*>(section.dsBm.bmBits);
+    for (UINT at = 0; at < size * size; ++at, pixel += 4) {  // menus draw premultiplied alpha
+        const unsigned alpha = pixel[3];
+        for (int channel = 0; channel < 3; ++channel)
+            pixel[channel] = static_cast<std::uint8_t>(pixel[channel] * alpha / 255);
+    }
+    bitmap = std::move(decoded);
+    return bitmap.get();
+}
+
+std::string menu_text(HMENU menu, int index) {
+    wchar_t label[64]{};
+    MENUITEMINFOW item{};
+    item.cbSize = sizeof item;
+    item.fMask = MIIM_STRING;
+    item.dwTypeData = label;
+    item.cch = static_cast<UINT>(std::size(label));
+    if (!GetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &item)) return {};
+    return pfc::stringcvt::string_utf8_from_wide(label).get_ptr();
+}
+
+void mark_our_entries(HMENU menu) {
+    const int count = GetMenuItemCount(menu);
+    for (int index = 0; index < count; ++index) {
+        MENUITEMINFOW item{};
+        item.cbSize = sizeof item;
+        item.fMask = MIIM_SUBMENU | MIIM_BITMAP;
+        if (!GetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &item) || item.hbmpItem) continue;
+        const auto text = menu_text(menu, index);
+        bool ours = false;
+        if (!item.hSubMenu) {
+            ours = doujin::menu_label::our_command(text);
+        } else if (doujin::menu_label::shown(text) == doujin::menu_label::submenu) {
+            std::vector<std::string> children;
+            const int inside = GetMenuItemCount(item.hSubMenu);
+            children.reserve(static_cast<std::size_t>(std::max(inside, 0)));
+            for (int child = 0; child < inside; ++child) children.push_back(menu_text(item.hSubMenu, child));
+            ours = doujin::menu_label::our_submenu(text, children);
+        }
+        if (!ours) continue;
+        const auto bitmap = menu_icon();
+        if (!bitmap) return;
+        MENUITEMINFOW icon{};
+        icon.cbSize = sizeof icon;
+        icon.fMask = MIIM_BITMAP;
+        icon.hbmpItem = bitmap;
+        SetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &icon);
+    }
+}
+
+LRESULT CALLBACK menu_icon_hook(int code, WPARAM wp, LPARAM lp) {
+    constexpr UINT size_window = 0x01E2;  // MN_SIZEWINDOW (undocumented): a menu window measuring itself
+    if (const auto* sent = reinterpret_cast<const CWPSTRUCT*>(lp); code == HC_ACTION && sent->message == size_window) {
+        try {
+            wchar_t name[8]{};
+            if (GetClassNameW(sent->hwnd, name, static_cast<int>(std::size(name))) && std::wstring_view(name) == L"#32768")
+                mark_our_entries(reinterpret_cast<HMENU>(SendMessageW(sent->hwnd, MN_GETHMENU, 0, 0)));
+        } catch (...) {
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+class MenuIcons : public initquit {
+    void on_init() override {
+        const doujin::StartupWork counted;
+        hook_ = SetWindowsHookExW(WH_CALLWNDPROC, menu_icon_hook, core_api::get_my_instance(), GetCurrentThreadId());
+    }
+    void on_quit() override {
+        if (hook_) UnhookWindowsHookEx(hook_);
+        hook_ = nullptr;
+    }
+    HHOOK hook_ = nullptr;
+};
+initquit_factory_t<MenuIcons> menu_icons;
+
+// Puts text on the clipboard; false when the clipboard could not be opened.
+bool put_on_clipboard(HWND owner, const std::wstring& text) {
+    if (!OpenClipboard(owner)) return false;
+    EmptyClipboard();
+    const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+    if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+        if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
+            std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
+            GlobalUnlock(memory);
+            if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+        } else {
+            GlobalFree(memory);
+        }
+    }
+    CloseClipboard();
+    return true;
+}
+
 // The starts in a picked bin (owner decision 2026-12-04): one row each - time, what was known,
 // host, archive, format, kind, release > track, requests, bytes. Ctrl+C copies the selected rows
 // (all when none are selected) as tab-separated text for bug reports; Enter or a double-click
@@ -745,10 +853,12 @@ private:
             const auto& about = shown_[static_cast<std::size_t>(index)];
             const std::wstring what = wide(about.album.empty() ? about.title : about.album + " \xe2\x80\xba " + about.title);
             // The start's waterfall in words: each stage that ran, with its own time.
-            std::wstring stages;
+            // Archive cursor rows begin with the reader that asked and use the kind's own stage names.
+            std::wstring stages = wide(doujin::stats::reader_names[static_cast<std::size_t>(row.reader)]);
+            const auto& stage_names = doujin::stats::stage_names_of(row.kind);
             for (std::size_t at = 0; at < row.stages.size(); ++at)
                 if (row.stages[at])
-                    stages += (stages.empty() ? L"" : L"  \x00b7  ") + wide(doujin::stats::stage_names[at]) + L" " +
+                    stages += (stages.empty() ? L"" : L"  \x00b7  ") + wide(stage_names[at]) + L" " +
                               wide(doujin::trace_duration(static_cast<double>(row.stages[at]) / 1e6));
             // A cursor sample's value is its fetch window in bytes; everything else is a time.
             const std::array<std::wstring, 10> cells{doujin::stats::measures_bytes(row.kind)
@@ -796,7 +906,7 @@ private:
         const auto text = timeline_text(current());
         SetDlgItemTextW(window_, timeline_id, !text.empty() ? text.c_str()
             : current() < 0 ? L""
-            : L"No timeline for this row: file and CUE starts keep one (the latest 64 this session).");
+            : L"No timeline for this row: starts, seeks and distant reads keep one (the latest 64 of each this session).");
     }
 
     void show_in_playlist() {
@@ -853,19 +963,7 @@ private:
             const auto shown = timeline_text(ListView_GetNextItem(list, -1, LVNI_SELECTED));
             if (!shown.empty()) text += L"\r\nTimeline\r\n" + shown;
         }
-        if (!OpenClipboard(window_)) return;
-        EmptyClipboard();
-        const auto bytes = (text.size() + 1) * sizeof(wchar_t);
-        if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-            if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
-                std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
-                GlobalUnlock(memory);
-                if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
-            } else {
-                GlobalFree(memory);
-            }
-        }
-        CloseClipboard();
+        if (!put_on_clipboard(window_, text)) return;
         status(L"Copied " + std::to_wstring(copied) + (copied == 1 ? L" row" : L" rows"));
     }
 
@@ -1233,19 +1331,7 @@ private:
                 text += column == 3 ? L"\r\n" : L"\t";
             }
         }
-        if (!OpenClipboard(window_)) return;
-        EmptyClipboard();
-        const auto bytes = (text.size() + 1) * sizeof(wchar_t);
-        if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-            if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
-                std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
-                GlobalUnlock(memory);
-                if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
-            } else {
-                GlobalFree(memory);
-            }
-        }
-        CloseClipboard();
+        if (!put_on_clipboard(window_, text)) return;
     }
 
     HWND window_ = nullptr;
@@ -1266,8 +1352,9 @@ private:
 class StatsChart {
 public:
     enum class What {
-        first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint,
-        first_byte, throughput, window, unused, refetched, saved, outcome
+        first_audio, file_starts, cue_starts, stages, seeks, seek_cursor, next_chunk, requests, headroom, cursor, paint,
+        first_byte, throughput, window, unused, refetched, saved, outcome, start_cache, prewarm, prewarm_used,
+        archive_cursor, caches, live
     };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
@@ -1294,7 +1381,8 @@ public:
     bool reads() const {
         return what == What::next_chunk || what == What::requests || what == What::headroom || what == What::cursor ||
                what == What::first_byte || what == What::throughput || what == What::window || what == What::unused ||
-               what == What::refetched || what == What::saved || what == What::outcome;
+               what == What::refetched || what == What::saved || what == What::outcome || what == What::start_cache ||
+               what == What::prewarm || what == What::prewarm_used || what == What::archive_cursor;
     }
     // Cursors are bytes; everything else is time.
     const doujin::charts::Axis& axis() const {
@@ -1306,25 +1394,35 @@ public:
     }
     doujin::stats::Kind kind() const {
         using doujin::stats::Kind;
-        return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
+        return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek
+             : what == What::seek_cursor ? Kind::seek_cursor : what == What::next_chunk ? Kind::chunk
              : what == What::requests ? Kind::request : what == What::headroom ? Kind::headroom
              : what == What::cursor ? Kind::cursor : what == What::paint ? Kind::paint
              : what == What::first_byte ? Kind::first_byte : what == What::throughput ? Kind::throughput
              : what == What::window ? Kind::window : what == What::unused ? Kind::unused
              : what == What::refetched ? Kind::refetched : what == What::saved ? Kind::saved
              : what == What::outcome ? Kind::outcome
+             : what == What::start_cache ? Kind::start_cache : what == What::archive_cursor ? Kind::archive_cursor
+             : what == What::prewarm ? Kind::prewarm : what == What::prewarm_used ? Kind::prewarm_used
              : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
-        return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
+        return what == What::seeks || what == What::seek_cursor ? L" seeks" : what == What::next_chunk ? L" waited reads"
              : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes"
              : what == What::cursor || what == What::window ? L" fetches" : what == What::paint ? L" repaints"
              : what == What::first_byte || what == What::throughput ? L" requests"
              : what == What::unused ? L" streams" : what == What::refetched || what == What::outcome ? L" requests"
-             : what == What::saved ? L" reader samples" : L" starts";
+             : what == What::saved ? L" reader samples" : what == What::archive_cursor ? L" distant reads"
+             : what == What::prewarm ? L" files warmed" : L" starts";
     }
     // Paints count only while they are shown (the chart's own repaints are then not recorded).
     std::uint64_t generation() const {
+        if (page_shown()) {  // a snapshot, redrawn when any cache's memory changes
+            std::uint64_t generation = 0;
+            for (const auto& group : page_groups(std::chrono::steady_clock::now()))
+                for (const auto& row : group.rows) generation += row.used + row.reads + row.writes;
+            return generation;
+        }
         return doujin::start_log.generation() + doujin::read_log.generation() +
                (what == What::paint ? doujin::paint_log.generation() : 0);
     }
@@ -1361,6 +1459,14 @@ public:
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
     void describe() {
         if (!summary) return;
+        if (page_shown()) {
+            const auto groups = page_groups(std::chrono::steady_clock::now());
+            const auto text = what == What::live ? "Live: " + doujin::count_of(groups.front().rows.size(), "host") +
+                                                       " \xc2\xb7 this session's reads"
+                                                 : doujin::cache_text::total(groups);
+            SetWindowTextW(summary, wide(text).c_str());
+            return;
+        }
         refresh_data();
         const auto& all = series_[doujin::stats::priors];
         const auto cancelled = cancelled_all_.total();
@@ -1441,10 +1547,14 @@ private:
     // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
     // and its count per category. Empty over nothing.
     std::wstring hover_text() const {
+        if (page_shown())
+            return hover_cache_ >= 0 && hover_cache_ < static_cast<int>(cache_hits_.size())
+                       ? cache_hits_[static_cast<std::size_t>(hover_cache_)].tip
+                       : std::wstring{};
         if (hover_row_ >= 0 && hover_row_ < static_cast<int>(series_.size())) {
             const auto& values = series_[static_cast<std::size_t>(hover_row_)];
             if (!values.total()) return {};
-            const auto quantile = [&](double q) { return *values.quantile(q); };
+            const auto quantile = [&](double q) { return *values.quantile(q); };  // NOLINT(clang-analyzer-core.uninitialized.UndefReturn,bugprone-unchecked-optional-access): samples are never NaN
             const bool category = hover_row_ < static_cast<int>(doujin::stats::priors);
             return (category ? names()[static_cast<std::size_t>(hover_row_)] : std::wstring(L"All shown")) +
                    L" (" + std::to_wstring(values.total()) + L")\nmedian " + value(quantile(0.5)) +
@@ -1618,25 +1728,154 @@ private:
         return DefWindowProcW(window, msg, wp, lp);
     }
 
+    // The Caches page's input: the wheel and arrow keys scroll, hovering shows a cache's details, Ctrl+C and the
+    // right-click menu copy them all, and the menu clears a cache; its timer lights the read and write dots.
+    bool handle_caches(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+        const auto copy = [&] {
+            put_on_clipboard(window, wide(doujin::cache_report(
+                                         page_groups(std::chrono::steady_clock::now()), what == What::caches)));
+        };
+        switch (msg) {
+        case WM_TIMER: {
+            if (wp != caches_timer) return false;
+            const auto now = std::chrono::steady_clock::now();
+            if (note_activity(page_groups(now), now)) InvalidateRect(window, nullptr, FALSE);
+            return true;
+        }
+        case WM_MOUSEWHEEL:
+            scroll_caches(window, -GET_WHEEL_DELTA_WPARAM(wp) * cache_line_ * 3 / WHEEL_DELTA);
+            return true;
+        case WM_KEYDOWN: {
+            RECT client{};
+            GetClientRect(window, &client);
+            const int page = std::max(static_cast<int>(client.bottom) - cache_line_, cache_line_);
+            if (wp == VK_UP || wp == VK_DOWN) scroll_caches(window, wp == VK_UP ? -cache_line_ : cache_line_);
+            else if (wp == VK_PRIOR || wp == VK_NEXT) scroll_caches(window, wp == VK_PRIOR ? -page : page);
+            else if (wp == VK_HOME || wp == VK_END) scroll_caches(window, wp == VK_HOME ? -cache_height_ : cache_height_);
+            else if (wp == 'C' && GetKeyState(VK_CONTROL) < 0) copy();
+            else return false;
+            return true;
+        }
+        case WM_LBUTTONDOWN: SetFocus(window); return true;
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK: return true;
+        case WM_MOUSEMOVE: {
+            const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+            int hovered = -1;  // the last band that holds the pointer: a dot over its row
+            for (std::size_t index = 0; index < cache_hits_.size(); ++index) {
+                const auto& hit = cache_hits_[index];
+                if (y >= hit.top && y < hit.bottom && x >= hit.left && x < hit.right) hovered = static_cast<int>(index);
+            }
+            if (hovered != hover_cache_) {
+                hover_cache_ = hovered;
+                TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
+                TrackMouseEvent(&track);
+                update_tip(window);
+            }
+            move_tip(window, static_cast<short>(LOWORD(lp)), y);
+            return true;
+        }
+        case WM_CONTEXTMENU: {
+            POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            if (point.x == -1 && point.y == -1) {  // from the keyboard: at the page
+                RECT box{};
+                GetWindowRect(window, &box);
+                point = {box.left + 8, box.top + 8};
+            }
+            const auto menu = CreatePopupMenu();
+            if (!menu) return true;
+            AppendMenuW(menu, MF_STRING, 1, L"Copy\tCtrl+C");
+            if (what == What::caches) {
+                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(menu, MF_STRING, 2, L"Clear start cache");
+                AppendMenuW(menu, MF_STRING, 3, L"Clear archive cursor cache");
+            }
+            const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
+            DestroyMenu(menu);
+            if (choice == 1) copy();
+            if (choice == 2) doujin::clear_start_cache();
+            if (choice == 3) doujin::clear_archive_cursor_cache();
+            if (choice > 1) {
+                InvalidateRect(window, nullptr, FALSE);
+                describe();
+            }
+            return true;
+        }
+        default: return false;
+        }
+    }
+
+    void scroll_caches(HWND window, int by) {
+        RECT client{};
+        GetClientRect(window, &client);
+        const int next = std::clamp(cache_scroll_ + by, 0, std::max(cache_height_ - static_cast<int>(client.bottom), 0));
+        if (next == cache_scroll_) return;
+        cache_scroll_ = next;
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    static bool lit(std::chrono::steady_clock::time_point at, std::chrono::steady_clock::time_point now) {
+        return at != std::chrono::steady_clock::time_point{} && now - at < std::chrono::milliseconds(200);
+    }
+
+    // The Caches and Live pages: rows, not a histogram.
+    bool page_shown() const { return what == What::caches || what == What::live; }
+    std::vector<doujin::CacheGroup> page_groups(std::chrono::steady_clock::time_point now) const {
+        if (what == What::live) return doujin::live_groups(doujin::live_snapshot(), slice.host);
+        return doujin::cache_groups(doujin::cache_snapshot(), now);
+    }
+
+    // Lights a row's dot when its read or write count moved; true when something drawn would change.
+    bool note_activity(const std::vector<doujin::CacheGroup>& groups, std::chrono::steady_clock::time_point now) {
+        if (activity_what_ != what) {  // another page's rows
+            activity_.clear();
+            activity_what_ = what;
+        }
+        bool changed = false;
+        std::size_t index = 0;
+        for (const auto& group : groups)
+            for (const auto& row : group.rows) {
+                if (index == activity_.size()) activity_.push_back({row.reads, row.writes, row.used});
+                auto& seen = activity_[index++];
+                if (row.reads != seen.reads) seen.read_at = now;
+                if (row.writes != seen.writes) seen.write_at = now;
+                changed = changed || row.used != seen.used || lit(seen.read_at, now) != seen.read_lit ||
+                          lit(seen.write_at, now) != seen.write_lit;
+                seen.reads = row.reads;
+                seen.writes = row.writes;
+                seen.used = row.used;
+            }
+        return changed;
+    }
+
     // True when handled.
     bool handle(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         using namespace doujin::charts;
         const int width = std::max(right_ - left_, 1);
         const auto at = [&](int x) { return std::clamp(static_cast<double>(x - left_) / width, 0.0, 1.0); };
+        if (page_shown() && handle_caches(window, msg, wp, lp)) return true;
         switch (msg) {
         case WM_CREATE: make_tip(window); return false;
         case WM_DESTROY:
+            KillTimer(window, caches_timer);
             if (tip_) DestroyWindow(tip_);
             if (font_) DeleteObject(font_);
+            if (small_font_) DeleteObject(small_font_);
             tip_ = nullptr;
             font_ = nullptr;
+            small_font_ = nullptr;
             return false;
         case WM_PAINT: {
             const auto began = std::chrono::steady_clock::now();
             paint(window);
-            if (what != What::paint) doujin::record_paint(2, std::chrono::steady_clock::now() - began);
+            if (what != What::paint && !page_shown()) doujin::record_paint(2, std::chrono::steady_clock::now() - began);
             return true;
         }
+        case WM_TIMER:
+            if (wp != caches_timer) return false;
+            KillTimer(window, caches_timer);  // the Caches page is no longer shown
+            caches_timer_on_ = false;
+            return true;
         case WM_SETFOCUS:
         case WM_KILLFOCUS: InvalidateRect(window, nullptr, FALSE); return false;
         case WM_MOUSEWHEEL: {
@@ -1744,7 +1983,7 @@ private:
             return true;
         }
         case WM_MOUSELEAVE:
-            hover_ = hover_row_ = -1;
+            hover_ = hover_row_ = hover_cache_ = -1;
             hover_end_ = 0;
             InvalidateRect(window, nullptr, FALSE);
             update_tip(window);
@@ -1797,6 +2036,199 @@ private:
         };
         fill(client, palette.surface);
         SetBkMode(canvas, TRANSPARENT);
+        if (page_shown()) {
+            // Resource usage (cache_usage.hpp): every cache's memory on one shared scale, then each cache under its
+            // lifetime: its name, what it holds (left) and its limit (right) above its bar, its parts (in use solid,
+            // reserve hatched), its summary, and dots that light for 200 ms when it serves a read (blue, left) or
+            // keeps something (red, right).
+            plot_ = {};
+            if (!caches_timer_on_) caches_timer_on_ = SetTimer(window, caches_timer, 50, nullptr) != 0;
+            const auto now = std::chrono::steady_clock::now();
+            const auto groups = page_groups(now);
+            note_activity(groups, now);
+            const auto label_font = small_font(window);
+            const auto in_small = [&](auto&& draw) {
+                const auto previous = label_font ? SelectObject(canvas, label_font) : nullptr;
+                draw();
+                if (previous) SelectObject(canvas, previous);
+            };
+            int hs = 0;
+            in_small([&] { hs = extent(L"0").cy; });
+            const int h = extent(L"0").cy, radius = std::max(h / 3, 4), gap = std::max(h / 4, 2);
+            cache_line_ = h;
+            cache_scroll_ = std::clamp(cache_scroll_, 0, std::max(cache_height_ - static_cast<int>(client.bottom), 0));
+            const int dots_left = static_cast<int>(client.right) - 5 - 4 * radius - 6;  // 5: the scroll thumb's
+            int name_width = extent(L"All caches").cx;
+            for (const auto& group : groups)
+                for (const auto& row : group.rows) name_width = std::max<int>(name_width, extent(wide(row.name)).cx);
+            const int bar_left = std::min(h / 2 + name_width + h, dots_left - 60), bar_right = dots_left - 3;
+            const int bar_height = h + 2;
+            const auto row_color = [&](std::size_t index) {
+                return palette.series[std::min<std::size_t>(2 + index, palette.series.size() - 1)];
+            };
+            struct Part {
+                std::uint64_t bytes;
+                COLORREF color;
+                bool reserve;
+            };
+            // Parts left to right over `bound`, 2 px apart, inside a track; reserve parts hatched. The solid parts'
+            // spans are kept for the labels drawn over them.
+            std::vector<std::pair<std::pair<int, int>, COLORREF>> solid;
+            const auto draw_bar = [&](int top, std::uint64_t bound, const std::vector<Part>& parts) {
+                solid.clear();
+                outline(bar_left, top, bar_right, top + bar_height, palette.grid);
+                if (!bound) return;
+                const double scale = static_cast<double>(bar_right - bar_left - 2) / static_cast<double>(bound);
+                int x = bar_left + 1;
+                for (const auto& part : parts) {
+                    if (!part.bytes || x >= bar_right - 1) continue;
+                    const int end = std::min(x + std::max(2, static_cast<int>(static_cast<double>(part.bytes) * scale)),
+                                             bar_right - 1);
+                    fill({x, top + 1, end, top + bar_height - 1}, part.color, part.reserve ? HS_BDIAGONAL : -1);
+                    if (part.reserve) outline(x, top + 1, end, top + bar_height - 1, part.color);
+                    else solid.push_back({{x, end}, part.color});
+                    x = end + 2;
+                }
+            };
+            // What it holds inside the bar's left end, its limit inside the right end: dark or light ink, whichever
+            // contrasts more with what is behind the label's middle, with a one-pixel halo of that colour so it still
+            // reads where a part ends under it. High contrast keeps the system's colours.
+            const auto luminance = [](COLORREF color) {
+                const auto channel = [](BYTE value) {
+                    const double s = value / 255.0;
+                    return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+                };
+                return 0.2126 * channel(GetRValue(color)) + 0.7152 * channel(GetGValue(color)) +
+                       0.0722 * channel(GetBValue(color));
+            };
+            const auto contrast = [&](COLORREF a, COLORREF b) {
+                const auto la = luminance(a), lb = luminance(b);
+                return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+            };
+            const auto bar_labels = [&](int top, const std::wstring& used, const std::wstring& bound) {
+                in_small([&] {
+                    const int y = top + (bar_height - hs) / 2;
+                    const auto haloed = [&](int x, const std::wstring& label) {
+                        const int middle = x + extent(label).cx / 2;
+                        COLORREF behind = palette.surface;
+                        for (const auto& [span, color] : solid)
+                            if (middle >= span.first && middle < span.second) behind = color;
+                        COLORREF ink = palette.text, halo = palette.surface;
+                        if (!palette.hatch) {
+                            constexpr COLORREF dark = RGB(0x14, 0x14, 0x14), light = RGB(0xf5, 0xf5, 0xf5);
+                            ink = contrast(dark, behind) >= contrast(light, behind) ? dark : light;
+                            halo = behind;
+                        }
+                        for (int dx = -1; dx <= 1; ++dx)
+                            for (int dy = -1; dy <= 1; ++dy)
+                                if (dx || dy) write(x + dx, y + dy, label, halo);
+                        write(x, y, label, ink);
+                    };
+                    if (!used.empty()) haloed(bar_left + 4, used);
+                    if (!bound.empty()) haloed(bar_right - 4 - extent(bound).cx, bound);
+                });
+            };
+            const auto dot = [&](int x, int y, COLORREF color, bool on) {
+                const auto pen = CreatePen(PS_SOLID, 1, on ? color : palette.grid);
+                const auto brush = on ? CreateSolidBrush(color) : nullptr;
+                const auto old_pen = SelectObject(canvas, pen);
+                const auto old_brush = SelectObject(canvas, brush ? static_cast<HGDIOBJ>(brush) : GetStockObject(NULL_BRUSH));
+                Ellipse(canvas, x - radius, y - radius, x + radius + 1, y + radius + 1);
+                SelectObject(canvas, old_brush);
+                SelectObject(canvas, old_pen);
+                DeleteObject(pen);
+                if (brush) DeleteObject(brush);
+            };
+            const auto size = [](std::uint64_t bytes) { return wide(doujin::cache_text::size(bytes)); };
+            cache_hits_.clear();
+            int y = 2 - cache_scroll_;
+            if (what == What::caches) {
+                // Every cache on one scale, and what solid and hatched mean.
+                const auto sum = doujin::cache_total(groups);
+                std::vector<Part> shares;
+                std::size_t index = 0;
+                for (const auto& group : groups)
+                    for (const auto& row : group.rows) shares.push_back({row.used, row_color(index++), false});
+                const int top = y;
+                write(0, y + (bar_height - h) / 2, L"All caches", palette.text);
+                draw_bar(y, sum.bound, shares);
+                bar_labels(y, size(sum.used), size(sum.bound));
+                y += bar_height + 1;
+                in_small([&] {
+                    const int swatch = std::max(hs - 4, 6), swatch_top = y + (hs - swatch) / 2;
+                    int x = bar_left;
+                    fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.muted);
+                    x += swatch + 4;
+                    write(x, y, L"in use", palette.muted);
+                    x += extent(L"in use").cx + 12;
+                    fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.muted, HS_BDIAGONAL);
+                    outline(x, swatch_top, x + swatch, swatch_top + swatch, palette.muted);
+                    x += swatch + 4;
+                    write(x, y, L"reserve, goes first", palette.muted);
+                });
+                y += hs + gap;
+                cache_hits_.push_back({top, y, wide(doujin::cache_strip_tip(groups))});
+            }
+            std::size_t index = 0;
+            for (const auto& group : groups) {
+                write(0, y, wide(group.heading), palette.muted);
+                y += h;
+                for (const auto& row : group.rows) {
+                    const int top = y;
+                    write(h / 2, y + (bar_height - h) / 2, wide(row.name), palette.text);
+                    if (row.used || row.bound) {  // rows of text only (Live's hosts) have no bar
+                        std::vector<Part> pieces;
+                        pieces.reserve(row.segments.size());
+                        for (const auto& segment : row.segments)
+                            pieces.push_back({segment.bytes,
+                                              segment.color >= 0 ? palette.series[std::min<std::size_t>(
+                                                                       static_cast<std::size_t>(segment.color), palette.series.size() - 1)]
+                                                                 : row_color(index),
+                                              segment.reserve});
+                        draw_bar(y, row.bound ? row.bound : row.used, pieces);
+                    }
+                    bar_labels(y, wide(row.held), wide(row.limit));
+                    const int dot_y = y + bar_height / 2;
+                    y += bar_height + 1;
+                    auto& seen = activity_[index];
+                    seen.read_lit = lit(seen.read_at, now);
+                    seen.write_lit = lit(seen.write_at, now);
+                    // Each dot: what it counts, the total, how long since it last moved (seen while this page is open).
+                    const auto dot_tip = [&](const std::string& label, std::uint64_t count,
+                                             std::chrono::steady_clock::time_point at) {
+                        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now - at).count();
+                        return wide(row.name + "\n" + label + ": " + doujin::timeline::grouped(count) + "\n" +
+                                    (at == std::chrono::steady_clock::time_point{}
+                                         ? std::string("no change seen while this page is open")
+                                         : "last changed " + doujin::trace_duration(static_cast<double>(seconds)) + " ago"));
+                    };
+                    const int read_x = dots_left + radius + 1, write_x = dots_left + 3 * radius + 5;
+                    if (!row.read_label.empty()) dot(read_x, dot_y, palette.series[0], seen.read_lit);
+                    if (!row.write_label.empty()) dot(write_x, dot_y, palette.series[7], seen.write_lit);
+                    in_small([&] { write(h / 2, y, wide(row.summary), palette.muted); });
+                    y += hs + gap;
+                    cache_hits_.push_back({top, y, wide(doujin::cache_tip(row))});
+                    if (!row.read_label.empty())
+                        cache_hits_.push_back({dot_y - radius - 2, dot_y + radius + 2, dot_tip(row.read_label, row.reads, seen.read_at),
+                                               read_x - radius - 2, read_x + radius + 2});
+                    if (!row.write_label.empty())
+                        cache_hits_.push_back({dot_y - radius - 2, dot_y + radius + 2,
+                                               dot_tip(row.write_label, row.writes, seen.write_at), write_x - radius - 2,
+                                               write_x + radius + 2});
+                    ++index;
+                }
+            }
+            cache_height_ = y + cache_scroll_;
+            if (cache_height_ > client.bottom) {  // a scroll thumb at the right edge
+                const int view = static_cast<int>(client.bottom);
+                const int thumb = std::max(view * view / cache_height_, 8);
+                const int at = (view - thumb) * cache_scroll_ / std::max(cache_height_ - view, 1);
+                fill({client.right - 3, at, client.right, at + thumb}, palette.muted);
+            }
+            if (GetFocus() == window) DrawFocusRect(canvas, &client);
+            finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
+            return;
+        }
         refresh_data();
         const int text_height = extent(L"0").cy;
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1,
@@ -2000,6 +2432,17 @@ private:
     }
 
     // Legend and axis text a step smaller than the dialog's font (owner request 2026-12-04).
+    // One size smaller than the chart's font (the Caches page's labels and summaries).
+    HFONT small_font(HWND window) {
+        if (small_font_) return small_font_;
+        const auto base = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
+        LOGFONTW spec{};
+        if (!base || GetObjectW(base, sizeof spec, &spec) != sizeof spec) return nullptr;
+        spec.lfHeight = MulDiv(spec.lfHeight, 85, 100);
+        small_font_ = CreateFontIndirectW(&spec);
+        return small_font_;
+    }
+
     HFONT chart_font(HWND window) {
         if (font_) return font_;
         const auto base = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
@@ -2049,8 +2492,25 @@ private:
     int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
     std::vector<Row> rows_;
     HWND tip_ = nullptr;
-    HFONT font_ = nullptr;
+    HFONT font_ = nullptr, small_font_ = nullptr;
     std::wstring tip_text_;
+    // The Caches page: rows' hover bands and tooltips, each row's read/write activity, scrolling.
+    static constexpr UINT_PTR caches_timer = 1;
+    struct CacheHit {
+        int top, bottom;
+        std::wstring tip;
+        int left = 0, right = INT_MAX;  // a dot's band is narrow
+    };
+    std::vector<CacheHit> cache_hits_;
+    struct Activity {
+        std::uint64_t reads = 0, writes = 0, used = 0;
+        std::chrono::steady_clock::time_point read_at{}, write_at{};
+        bool read_lit = false, write_lit = false;  // as last drawn
+    };
+    std::vector<Activity> activity_;
+    What activity_what_ = What::caches;  // the page activity_ describes
+    int hover_cache_ = -1, cache_scroll_ = 0, cache_height_ = 0, cache_line_ = 16;
+    bool caches_timer_on_ = false;
 };
 
 class StoragePreferences : public preferences_page_instance {
@@ -2151,6 +2611,10 @@ private:
             if (msg == WM_DESTROY && self->folder_icon_) {
                 DestroyIcon(self->folder_icon_);
                 self->folder_icon_ = nullptr;
+            }
+            if (msg == WM_DESTROY && self->filter_font_) {
+                DeleteObject(self->filter_font_);
+                self->filter_font_ = nullptr;
             }
             if (msg == WM_NCDESTROY) self->window_ = nullptr;
         } catch (const std::exception&) {
@@ -2260,14 +2724,27 @@ private:
             SendMessageW(child, CB_SETCURSEL, 0, 0);
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
-                                         L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
+                                         L"\x2013 stages", L"Seeks", L"\x2013 by cursor", L"Next chunk", L"Requests",
                                          L"Buffer headroom", L"Cursor", L"Paint", L"First byte", L"Throughput",
                                          L"Window", L"Unused stream bytes", L"Refetched bytes",
-                                         L"Saved bytes", L"Request outcomes"});
+                                         L"Saved bytes", L"Request outcomes", L"Start cache", L"\x2013 pre-warm",
+                                         L"\x2013 pre-warm used", L"Archive cursor",
+                                         L"Caches", L"Live"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
         list(id_stats_window, stats_window, {L"Session", L"Recent"});
+        // The five filters one size smaller than the page (owner 2026-12-07, a trial).
+        if (const auto base = reinterpret_cast<HFONT>(SendMessageW(window_, WM_GETFONT, 0, 0))) {
+            LOGFONTW spec{};
+            if (GetObjectW(base, sizeof spec, &spec) == sizeof spec) {
+                spec.lfHeight = MulDiv(spec.lfHeight, 92, 100);
+                filter_font_ = CreateFontIndirectW(&spec);
+            }
+        }
+        if (filter_font_)
+            for (const int id : {id_stats_kind, id_stats_host, id_stats_storage, id_stats_format, id_stats_window})
+                SendDlgItemMessageW(window_, id, WM_SETFONT, reinterpret_cast<WPARAM>(filter_font_), FALSE);
         StatsChart::create(window_, id_stats_chart, &chart_);
         hooks_.AddDialogWithControls(window_);
         chart_.dark = static_cast<bool>(hooks_);
@@ -2282,7 +2759,14 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 16));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 23));
+        // Filters a page does not use are greyed: Caches and Live use none; Paint has no host, archive or format.
+        const bool rows = chart_.what == StatsChart::What::caches || chart_.what == StatsChart::What::live;
+        const bool paint = chart_.what == StatsChart::What::paint;
+        for (const int id : {id_stats_storage, id_stats_format}) EnableWindow(GetDlgItem(window_, id), !rows && !paint);
+        EnableWindow(GetDlgItem(window_, id_stats_host),
+                     chart_.what == StatsChart::What::live || (!rows && !paint));  // Live: narrows its hosts
+        EnableWindow(GetDlgItem(window_, id_stats_window), !rows);
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
@@ -2374,6 +2858,7 @@ private:
     HWND window_ = nullptr;
     HWND tips_ = nullptr;
     HICON folder_icon_ = nullptr;
+    HFONT filter_font_ = nullptr;  // the statistics filters' smaller font
     bool ready_ = false, failed_ = false;
     preferences_page_callback::ptr callback_;
     fb2k::CCoreDarkModeHooks hooks_;
@@ -2519,7 +3004,9 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
     const bool native = native_idle || native_foreground || native_archive;
     if (!native) throw std::runtime_error("Unsupported catalog job");
     const auto profile = profile_directory();
+    const auto writing = std::chrono::steady_clock::now();
     worker = install_worker(profile);
+    const auto written = std::chrono::steady_clock::now();
     auto command = native_idle
         ? quote_command_arg(worker.wstring()) + L" --idle-backfill --cache " +
           quote_command_arg(cache.wstring()) + arguments.substr(std::wstring_view(L" --idle-backfill").size())
@@ -2531,6 +3018,18 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
     if (const auto zlib = doujin::foobar_zlib_path(); !zlib.empty())
         command += L" --host-zlib " + quote_command_arg(zlib.wstring());
     launch_process(worker, profile, std::move(command), job, running, reader, background);
+    // What starting the worker costs the thread that asked (owner 2026-12-07): the first time a session, and any
+    // slow time (an antivirus scan of the new executable is part of the start).
+    static std::atomic<bool> told{false};
+    const auto started = std::chrono::steady_clock::now();
+    if (!told.exchange(true) || started - writing >= std::chrono::milliseconds(100)) {
+        const auto seconds = [](std::chrono::steady_clock::duration span) {
+            return doujin::trace_duration(std::chrono::duration<double>(span).count());
+        };
+        console::print(("DoujinStyle: catalog worker written in " + seconds(written - writing) + ", started in " +
+                        seconds(started - written) + (core_api::is_main_thread() ? " (main thread)" : ""))
+                           .c_str());
+    }
 }
 
 std::string read_child_output(HANDLE pipe) {
@@ -5340,6 +5839,7 @@ void open_index_status(HWND owner) {
 
 class SearchShutdown : public initquit {
     void on_init() override {
+        const doujin::StartupWork counted;
         if(doujin::live_smoke_enabled()) return; // isolated live playback, no background joins
         observer_ = std::make_unique<CatalogPlaylistObserver>();
         configure_catalog_queue();
@@ -5362,7 +5862,7 @@ class SearchMenu : public mainmenu_commands {
     GUID get_command(t_uint32) override {
         return {0x849de867, 0x91bb, 0x4d86, {0x9c,0x1a,0x32,0xf9,0x88,0x44,0xf0,0xd8}};
     }
-    void get_name(t_uint32, pfc::string_base& out) override { out = "Search DoujinStyle…"; }
+    void get_name(t_uint32, pfc::string_base& out) override { out = doujin::menu_label::search.data(); }
     bool get_description(t_uint32, pfc::string_base& out) override {
         out = "Search DoujinStyle, cache results, and index a bounded batch of archives.";
         return true;

@@ -23,10 +23,11 @@ enum Slot : int {
     slot_count
 };
 
-inline constexpr int margin = 7, top_margin = 5, title_height = 8, tight = 2, row_height = 14, section_gap = 4,
+inline constexpr int margin = 7, top_margin = 3, title_height = 8, tight = 2, row_height = 14, section_gap = 3,
                      related_gap = 4, browse_width = 40, icon_width = 16, status_width = 60,
                      check_height = 10, min_path_width = 80, stats_title_width = 72, host_width = 48,
-                     storage_width = 54, format_width = 50, window_width = 44;
+                     storage_width = 54, format_width = 50, window_width = 44, plot_gap = 2, bottom_margin = 2,
+                     filter_height = 12;  // the statistics filters, in a smaller font
 
 inline std::array<Box, slot_count> place(int width, int height) {
     std::array<Box, slot_count> b{};
@@ -53,22 +54,22 @@ inline std::array<Box, slot_count> place(int width, int height) {
     b[index_status] = {margin, y, margin + status_width, y + row_height};
     b[http_versions] = {b[index_status].right + related_gap, y, b[index_status].right + related_gap + status_width, y + row_height};
     const int check_top = y + (row_height - check_height) / 2;
-    b[bangumi] = {b[http_versions].right + section_gap, check_top, std::max(right, b[http_versions].right + section_gap),
+    b[bangumi] = {b[http_versions].right + related_gap, check_top, std::max(right, b[http_versions].right + related_gap),
                   check_top + check_height};
     y += row_height + section_gap;
     b[stats_title] = {margin, y, margin + stats_title_width, y + title_height};
     b[stats_summary] = {b[stats_title].right + related_gap, y, right, y + title_height};
     y += title_height + tight;
-    b[stats_window] = {right - window_width, y, right, y + row_height};
+    b[stats_window] = {right - window_width, y, right, y + filter_height};
     const auto before = [&](Slot slot, Slot next, int slot_width) {
-        b[slot] = {b[next].left - related_gap - slot_width, y, b[next].left - related_gap, y + row_height};
+        b[slot] = {b[next].left - related_gap - slot_width, y, b[next].left - related_gap, y + filter_height};
     };
     before(stats_format, stats_window, format_width);
     before(stats_storage, stats_format, storage_width);
     before(stats_host, stats_storage, host_width);
-    b[stats_kind] = {margin, y, std::max(margin, b[stats_host].left - related_gap), y + row_height};
-    y += row_height + related_gap;
-    b[stats_plot] = {margin, y, right, std::max(y, height - margin)};
+    b[stats_kind] = {margin, y, std::max(margin, b[stats_host].left - related_gap), y + filter_height};
+    y += filter_height + plot_gap;
+    b[stats_plot] = {margin, y, right, std::max(y, height - bottom_margin)};
     return b;
 }
 

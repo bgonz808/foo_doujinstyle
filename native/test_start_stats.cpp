@@ -306,4 +306,79 @@ int main() {
                    "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\n");
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
+
+    // The caches, seen: each playback start's time to first audio by how much of it the start cache served, and each
+    // distant read inside a deflated member by the bytes inflated from the archive cursor it started at.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::start_cache)]) == "Start cache");
+    assert(category_count(Kind::start_cache) == 3 && !measures_bytes(Kind::start_cache));
+    assert(std::string_view(category_names(Kind::start_cache)[0]) == "All served");
+    assert(std::string_view(category_names(Kind::start_cache)[1]) == "Partly served");
+    assert(std::string_view(category_names(Kind::start_cache)[2]) == "Not held");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::archive_cursor)]) == "Archive cursor");
+    // Without a cursor: a first pass (never inflated there, so none could exist) or missed (inflated before, none kept).
+    assert(category_count(Kind::archive_cursor) == 4 && measures_bytes(Kind::archive_cursor));
+    assert(std::string_view(category_names(Kind::archive_cursor)[0]) == "Sticky cursor");
+    assert(std::string_view(category_names(Kind::archive_cursor)[1]) == "Grid cursor");
+    assert(std::string_view(category_names(Kind::archive_cursor)[2]) == "First pass");
+    assert(std::string_view(category_names(Kind::archive_cursor)[3]) == "Missed");
+
+    // Seeks on compressed members by what they started from: the archive cursor categories, or no distant read.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::seek_cursor)]) == "Seek by cursor");
+    assert(category_count(Kind::seek_cursor) == 5 && !measures_bytes(Kind::seek_cursor));
+    for (std::size_t category = 0; category < 4; ++category)
+        assert(std::string_view(category_names(Kind::seek_cursor)[category]) ==
+               std::string_view(category_names(Kind::archive_cursor)[category]));
+    assert(std::string_view(category_names(Kind::seek_cursor)[4]) == "In memory");
+
+    // Pre-warm: each file warmed, by what was warmed (time). Pre-warm used: playback starts by where their start-cache
+    // bytes came from (time to first audio).
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::prewarm)]) == "Pre-warm");
+    assert(category_count(Kind::prewarm) == 3 && !measures_bytes(Kind::prewarm));
+    assert(std::string_view(category_names(Kind::prewarm)[0]) == "Head");
+    assert(std::string_view(category_names(Kind::prewarm)[1]) == "Head and tail");
+    assert(std::string_view(category_names(Kind::prewarm)[2]) == "Failed");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::prewarm_used)]) == "Pre-warm used");
+    assert(category_count(Kind::prewarm_used) == 3 && !measures_bytes(Kind::prewarm_used));
+    assert(std::string_view(category_names(Kind::prewarm_used)[0]) == "Pre-warmed");
+    assert(std::string_view(category_names(Kind::prewarm_used)[1]) == "Played before");
+    assert(std::string_view(category_names(Kind::prewarm_used)[2]) == "Not held");
+    assert(from_playback(Kind::start_cache) && from_playback(Kind::archive_cursor));
+
+    {
+        // Archive cursor samples name the reader that asked and time their own stages.
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[0]) == "Restore");
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[1]) == "Fetch");
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[2]) == "Inflate");
+        assert(std::string_view(stage_names_of(Kind::archive_cursor)[3]) == "Wait");
+        assert(std::string_view(stage_names_of(Kind::file_start)[0]) == "Link resolution");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::none)]).empty());
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::playback)]) == "Playback");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::decode)]) == "Other decode");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::metadata)]) == "Metadata");
+        assert(std::string_view(reader_names[static_cast<std::size_t>(Reader::background)]) == "Background");
+        StartLog readers;
+        Start sample{4096, static_cast<Prior>(2), Host::mediafire, Storage::compressed, Format::flac, Kind::archive_cursor,
+                     Outcome::completed};
+        sample.reader = Reader::decode;
+        readers.record(sample);
+        const auto rows = readers.details(Slice{}, Pick{});
+        assert(rows.size() == 1 && rows[0].reader == Reader::decode);
+        assert(sizeof(Start) == 72);  // the reader fits the record's padding
+    }
+    {
+        // What a log costs in memory: its records, each track's path once, and its histograms.
+        StartLog costs;
+        const auto empty = costs.memory_bytes();
+        const auto track = costs.track("C:\\Music\\DoujinStyle\\a fairly long reference name.djt");
+        for (int i = 0; i < 100; ++i)
+            costs.record({1000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start,
+                          Outcome::completed, track});
+        const auto hundred = costs.memory_bytes();
+        assert(hundred >= empty + 100 * sizeof(Start));
+        for (int i = 0; i < 100; ++i)
+            costs.record({1000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start,
+                          Outcome::completed, track});
+        assert(costs.memory_bytes() - hundred < 100 * sizeof(Start) + 4096);  // the path is not stored again
+        assert(costs.samples() == 200 && costs.cap() == 65536);
+    }
 }

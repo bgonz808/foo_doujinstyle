@@ -43,6 +43,7 @@ int main() {
     LogHistogram<> h;
     h.add(1'000);
     assert(h.bins_held() == 1 && h.count(h.index_of(1'000)) == 1);
+    assert(empty.memory_bytes() == 0 && h.memory_bytes() > 0);  // its counters (the Caches page's Statistics row)
     assert(h.lower_edge(h.index_of(1'000)) == 1'000.0);
     assert(h.index_of(999.99) == h.index_of(1'000) - 1);
     assert(close_to(h.lower_edge(h.index_of(1'000) + 1), 1'000 * step, 1e-12));

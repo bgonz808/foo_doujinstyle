@@ -2,6 +2,7 @@
 #include "start_sets.hpp"
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <span>
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@ int main() {
         sets.learn("a", 4096, bytes(4096, 8192));  // adjacent: merged
         sets.learn("a", 250'000, bytes(250'000, 50'000));
         assert(sets.bytes() == 4096 + 8192 + 50'000 && sets.ranges("a") == 2);
+        assert(sets.files() == 1 && sets.budget() == 1'000'000);
         assert(sets.serve("a", 100, out.data(), 10'000));
         assert(std::equal(out.begin(), out.begin() + 10'000, file.begin() + 100));
         assert(sets.serve("a", 260'000, out.data(), 40'000));
@@ -44,6 +46,28 @@ int main() {
         assert(sets.bytes() == 80'000);
         sets.forget("a");
         assert(sets.ranges("a") == 0 && sets.bytes() == 30'000);
+    }
+    {
+        // What the Caches page reads: files and the tracks they count for (a CUE image is one file, many tracks), bytes
+        // learned by playing vs pre-warming, reads served (and when the last one was), writes that added bytes.
+        StartSets sets;
+        sets.learn("image", 0, bytes(0, 1000), StartSets::Source::played, "image#1");
+        sets.learn("image", 50'000, bytes(50'000, 2000), StartSets::Source::played, "image#2");
+        sets.learn("image", 50'000, bytes(50'000, 2000), StartSets::Source::played, "image#2");  // nothing new
+        sets.learn("sibling", 0, bytes(0, 4000), StartSets::Source::warmed);
+        assert(sets.serve("image", 10, out.data(), 100) && !sets.serve("image", 9000, out.data(), 10));
+        const auto summary = sets.summary();
+        assert(summary.files == 2 && summary.tracks == 2 && summary.played_bytes == 3000 && summary.warmed_bytes == 4000);
+        assert(summary.served_reads == 1 && summary.served_bytes == 100 && summary.writes == 3);
+        assert(summary.last_hit != std::chrono::steady_clock::time_point{});
+        // Where one file's bytes came from, as a start opens it (Pre-warm used: pre-warmed, played before, not held).
+        assert(sets.held("sibling").played == 0 && sets.held("sibling").warmed == 4000);
+        assert(sets.held("image").played == 3000 && sets.held("image").warmed == 0);
+        assert(sets.held("absent").played == 0 && sets.held("absent").warmed == 0);
+        sets.forget("sibling");
+        assert(sets.summary().warmed_bytes == 0 && sets.summary().files == 1);
+        sets.clear();  // the Caches page's Clear
+        assert(sets.bytes() == 0 && sets.files() == 0 && !sets.serve("image", 10, out.data(), 100));
     }
     {
         // A decoder's reads through the start sets: the first start reads the file underneath and is learned; the
@@ -72,7 +96,7 @@ int main() {
         assert(first.read(out.data(), 80'000) == 50'000);  // asks past the end
         first.seek(4096);
         assert(first.read(out.data(), 1000) == 1000);
-        assert(first.underneath().reads == 3 && first.served() == 0);
+        assert(first.underneath().reads == 3 && first.served() == 0 && first.below() == 4096 + 50'000 + 1000);
         first.stop_learning();
         assert(first.read(out.data(), 1000) == 1000);  // read after the start: not learned
         assert(sets.ranges("a") == 2 && sets.bytes() == 5096 + 50'000);
@@ -85,6 +109,7 @@ int main() {
         again.seek(4000);
         assert(again.read(out.data(), 1096) == 1096);
         assert(again.underneath().reads == 0 && again.underneath().seeks == 0 && again.served() == 4096 + 50'000 + 1096);
+        assert(again.below() == 0);
         assert(again.read(out.data(), 100) == 100);  // past what was learned: the file underneath, at the right place
         assert(again.underneath().seeks == 1 && again.underneath().at == 5196);
         assert(std::equal(out.begin(), out.begin() + 100, file.begin() + 5096));
