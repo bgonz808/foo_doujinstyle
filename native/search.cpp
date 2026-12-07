@@ -2584,6 +2584,10 @@ private:
                 DestroyIcon(self->folder_icon_);
                 self->folder_icon_ = nullptr;
             }
+            if (msg == WM_DESTROY && self->filter_font_) {
+                DeleteObject(self->filter_font_);
+                self->filter_font_ = nullptr;
+            }
             if (msg == WM_NCDESTROY) self->window_ = nullptr;
         } catch (const std::exception&) {
             if (msg == WM_INITDIALOG) self->failed_ = true;
@@ -2702,6 +2706,17 @@ private:
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
         list(id_stats_window, stats_window, {L"Session", L"Recent"});
+        // The five filters one size smaller than the page (owner 2026-12-07, a trial).
+        if (const auto base = reinterpret_cast<HFONT>(SendMessageW(window_, WM_GETFONT, 0, 0))) {
+            LOGFONTW spec{};
+            if (GetObjectW(base, sizeof spec, &spec) == sizeof spec) {
+                spec.lfHeight = MulDiv(spec.lfHeight, 85, 100);
+                filter_font_ = CreateFontIndirectW(&spec);
+            }
+        }
+        if (filter_font_)
+            for (const int id : {id_stats_kind, id_stats_host, id_stats_storage, id_stats_format, id_stats_window})
+                SendDlgItemMessageW(window_, id, WM_SETFONT, reinterpret_cast<WPARAM>(filter_font_), FALSE);
         StatsChart::create(window_, id_stats_chart, &chart_);
         hooks_.AddDialogWithControls(window_);
         chart_.dark = static_cast<bool>(hooks_);
@@ -2717,6 +2732,12 @@ private:
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
         chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 23));
+        // Filters a page does not use are greyed: Caches and Live use none; Paint has no host, archive or format.
+        const bool rows = chart_.what == StatsChart::What::caches || chart_.what == StatsChart::What::live;
+        const bool paint = chart_.what == StatsChart::What::paint;
+        for (const int id : {id_stats_host, id_stats_storage, id_stats_format})
+            EnableWindow(GetDlgItem(window_, id), !rows && !paint);
+        EnableWindow(GetDlgItem(window_, id_stats_window), !rows);
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
@@ -2808,6 +2829,7 @@ private:
     HWND window_ = nullptr;
     HWND tips_ = nullptr;
     HICON folder_icon_ = nullptr;
+    HFONT filter_font_ = nullptr;  // the statistics filters' smaller font
     bool ready_ = false, failed_ = false;
     preferences_page_callback::ptr callback_;
     fb2k::CCoreDarkModeHooks hooks_;
