@@ -2,6 +2,7 @@
 #include "memory_window.hpp"
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -43,6 +44,26 @@ int main() {
         assert(window.first_kept() == 0 && window.memory_bytes() == chunk);
         window.read(0, back.data(), 5000);
         assert(std::equal(back.begin(), back.begin() + 5000, source.begin()));
+    }
+    {
+        // Inflating writes straight into the window (no staging copy): reserve space at the end, then commit what was
+        // written. Chunks start on a cache line.
+        MemoryWindow window(2 * chunk);
+        auto space = window.reserve(chunk);
+        assert(space.size() == chunk && reinterpret_cast<std::uintptr_t>(space.data()) % 64 == 0);
+        std::copy_n(source.begin(), 1000, space.begin());
+        window.commit(1000);
+        space = window.reserve(chunk);  // the rest of the same chunk
+        assert(space.size() == chunk - 1000);
+        std::copy_n(source.begin() + 1000, space.size(), space.begin());
+        window.commit(space.size());
+        space = window.reserve(10);  // a new chunk
+        assert(space.size() == 10 && reinterpret_cast<std::uintptr_t>(space.data()) % 64 == 0);
+        std::copy_n(source.begin() + chunk, 10, space.begin());
+        window.commit(10);
+        assert(window.size() == chunk + 10);
+        window.read(chunk - 5, back.data(), 15);
+        assert(std::equal(back.begin(), back.begin() + 15, source.begin() + chunk - 5));
     }
     {
         // Which lane serves a read: one that keeps it or can inflate forward to it, else a rebuilt one.
