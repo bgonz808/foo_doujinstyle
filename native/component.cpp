@@ -1323,6 +1323,7 @@ private:
         std::uint32_t served_readers = 0;
         std::uint64_t lead = 0;  // earned by its fastest reader; 0 until known
         std::deque<Span> chunks;  // [chunks.front().first, received)
+        std::string track;        // the reference it was started for (statistics)
         std::pair<std::uint64_t, std::uint64_t> zone{1, 0};
         bool downloading = true, finished = false;
         abort_callback_impl abort;
@@ -1699,7 +1700,11 @@ private:
         stream.zone = doujin::stream::wait_zone(from, end, window);
         in_flight_.push_back(stream.zone);
         try {
-            stream.thread = std::thread([this, &stream, settings] { run_stream(stream, settings); });
+            stream.track = g_reading_path ? *g_reading_path : std::string{};  // its samples name the track it reads for
+            stream.thread = std::thread([this, &stream, settings] {
+                const ReadingTrack reading(stream.track);
+                run_stream(stream, settings);
+            });
         } catch (...) {
             in_flight_.pop_back();
             streams_.pop_back();
