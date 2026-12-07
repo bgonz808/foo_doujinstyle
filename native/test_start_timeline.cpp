@@ -51,6 +51,19 @@ int main() {
         twice.waits = 2;
         twice.wait_ns = 1'500'000;
         assert(work_text(twice) == " \xc2\xb7 waited 1.50 ms on other readers in 2 waits");
+        // Read sizes, by power of two, and the reads served straight from memory (no inflating, waiting or fetching).
+        Tally sizes;
+        {
+            const WorkScope scope(&sizes);
+            note_delivered(4096, 1'000);
+            note_delivered(10'000, 2'000, true);
+            note_delivered(16'000, 3'000, true);
+        }
+        const auto read = sizes.snapshot();
+        assert(read.reads == 3 && read.memory_reads == 2 && read.memory_ns == 5'000);
+        assert(work_text(read) ==
+               " \xc2\xb7 read 29.4 KiB in 3 reads of 4 KiB-16 KiB (6.00 \xc2\xb5s; 2 from memory in 5.00 \xc2\xb5s)");
+        assert(work_text(read - read).empty());
     }
     {
         // A reader opened during a start counts for it on any thread (foobar2000's read-ahead reads on its own),
