@@ -1,9 +1,18 @@
+// The SDK's input templates hold code /W4 reports as unreachable (C4702), a code-generation warning /external:W0
+// does not reach; it stays on for our code.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4702)
+#endif
 #include <foobar2000/SDK/foobar2000.h>
 #include <foobar2000/SDK/album_art_helpers.h>
 #include <foobar2000/SDK/archive.h>
 #include <foobar2000/SDK/input_impl.h>
 #include <foobar2000/SDK/threadsLite.h>
 #include <foobar2000/helpers/file_info_delta.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 #include <shlwapi.h>
 #include <shellapi.h>
 #include <winhttp.h>

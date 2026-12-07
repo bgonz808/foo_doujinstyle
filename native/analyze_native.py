@@ -138,7 +138,7 @@ def portable_database(output, compiler, optimization=None):
     (generated / "doujinstyle_build_version.hpp").write_text(
         header(identify(NATIVE.parent)), encoding="utf-8")
     units = [NATIVE / "descriptor.cpp", NATIVE / "publish_references.cpp", NATIVE / "worker_build_identity.cpp", *sorted(p for p in NATIVE.rglob("test_*.cpp") if first_party(p))]
-    flags = [compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(generated), "-pthread"]
+    flags = [compiler, "-std=c++20", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-I", str(generated), "-pthread"]
     if optimization is not None:
         flags.append(f"-O{optimization}")
     return write_database(output, ((source, [*flags, "-c", source]) for source in units))
