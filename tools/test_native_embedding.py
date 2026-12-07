@@ -1,4 +1,5 @@
-"""Production native embedding is distinct from historical Python fixtures."""
+"""The component carries the native worker's identity; the worker ships beside it (#179)."""
+import hashlib
 import struct
 import tempfile
 import unittest
@@ -12,12 +13,13 @@ class NativeEmbeddingTests(unittest.TestCase):
         row = source_inventory(root)
         self.assertEqual(row["python_lines"], 0)
         self.assertEqual(row["python_files"], 0)
-        self.assertFalse(row["binary_embedding_verified"])
+        self.assertEqual(row["embedding"], "worker-identity")
+        self.assertFalse(row["worker_identity_verified"])
 
-    def test_exact_binary_embedding_and_negative_cases(self):
+    def test_worker_identity_and_negative_cases(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            worker, header, dll = (root / name for name in ("worker.exe", "payload.inc", "component.dll"))
+            worker, header, dll = (root / name for name in ("worker.exe", "identity.inc", "component.dll"))
             data = bytearray(512)
             data[:2] = b"MZ"
             struct.pack_into("<I", data, 0x3C, 128)
@@ -25,17 +27,31 @@ class NativeEmbeddingTests(unittest.TestCase):
             worker.write_bytes(data)
             embed(header, worker)
             self.assertEqual(header.read_text(encoding="ascii"), render(data))
-            dll.write_bytes(b"fixture-prefix" + data + b"fixture-suffix")
-            self.assertTrue(verify(header, worker, dll)["binary_embedding_verified"])
-            dll.write_bytes(dll.read_bytes() + b"native/search_worker.py")
+            self.assertIn("native_worker_sha256", header.read_text(encoding="ascii"))
+            digest = hashlib.sha256(data).digest()
+            dll.write_bytes(b"fixture-prefix" + digest + b"fixture-suffix")
+            result = verify(header, worker, dll)
+            self.assertTrue(result["worker_identity_verified"])
+            self.assertEqual(result["worker_sha256"], digest.hex())
+            self.assertEqual(result["worker_bytes"], len(data))
+            # The worker ships beside the component, never inside it.
+            dll.write_bytes(b"fixture-prefix" + digest + bytes(data) + b"fixture-suffix")
             with self.assertRaises(ValueError):
                 verify(header, worker, dll)
-            dll.write_bytes(b"missing worker")
+            dll.write_bytes(b"fixture-prefix" + digest + b"native/search_worker.py")
             with self.assertRaises(ValueError):
                 verify(header, worker, dll)
+            dll.write_bytes(b"no identity")
+            with self.assertRaises(ValueError):
+                verify(header, worker, dll)
+            dll.write_bytes(b"fixture-prefix" + digest)
             header.write_text("stale", encoding="ascii")
             with self.assertRaises(ValueError):
                 verify(header, worker, dll)
             worker.write_bytes(b"not a PE")
             with self.assertRaises(ValueError):
                 embed(header, worker)
+
+
+if __name__ == "__main__":
+    unittest.main()
