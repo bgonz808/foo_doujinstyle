@@ -161,6 +161,27 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertIn('"License: MIT\\n"', about)
         self.assertNotIn("DoujinStyle or foobar2000", about)
 
+    def test_first_party_warns_at_level_4_and_pedantic(self):
+        # USER DECISION 2026-12-07 (#182): every warning that can be on is on, as an error. MSVC /W4 and
+        # -Wpedantic report nothing on first-party code (survey on #182); third-party sources keep their levels.
+        for name in ("foo_doujinstyle.vcxproj", "publish_references.vcxproj"):
+            with self.subTest(project=name):
+                root = ET.parse(ROOT / name).getroot()
+                shared = [e for group in root.iter(NS + "ItemDefinitionGroup") for compile in group.iter(NS + "ClCompile")
+                          for e in compile.iter(NS + "WarningLevel")]
+                self.assertEqual({e.text for e in shared}, {"Level4"})
+                self.assertEqual({e.text for group in root.iter(NS + "ItemDefinitionGroup")
+                                  for e in group.iter(NS + "TreatWarningAsError")}, {"true"})
+                lowered = [item.get("Include") for item in root.iter(NS + "ClCompile") if item.get("Include")
+                           for e in item.iter(NS + "WarningLevel") if e.text != "Level4"]
+                self.assertTrue(all(path.startswith("third_party") for path in lowered), lowered)
+        script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
+        strict = [line for line in script.splitlines() if "-Wextra" in line]
+        self.assertGreater(len(strict), 50)
+        self.assertEqual([line[:80] for line in strict if "-Wpedantic" not in line], [])
+        analysis = (ROOT / "analyze_native.py").read_text(encoding="utf-8")
+        self.assertIn('"-Wall", "-Wextra", "-Wpedantic", "-Werror"', analysis)
+
     def test_portable_sqlite_is_compiled_once(self):
         script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
         self.assertEqual(script.count("native/sqlite_amalgamation.c"), 1)
