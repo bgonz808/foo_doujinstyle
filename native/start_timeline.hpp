@@ -181,45 +181,58 @@ private:
 };
 
 inline bool counting() { return current_tally && current_tally->open(); }
+
+// The whole session's work, every thread, with or without a start pending (the Live page).
+inline Tally& session() {
+    static Tally tally;
+    return tally;
+}
+
 // A decompressor (re)started, from the member's start or from a restore point.
 inline void note_restart(bool from_point = false) {
+    session().restart(from_point);
     if (counting()) current_tally->restart(from_point);
 }
 // A restart from a sticky cursor of the archive cursor cache (where a decoder jumped), not a grid one.
 inline void note_sticky_restore() {
+    session().sticky_restore();
     if (counting()) current_tally->sticky_restore();
 }
 // Bytes the start cache served.
 inline void note_start_cache(std::uint64_t bytes) {
+    session().serve(bytes);
     if (counting()) current_tally->serve(bytes);
 }
 // Memory newly asked of the system (not reused).
 inline void note_new_memory(std::uint64_t bytes) {
+    session().allocate(bytes);
     if (counting()) current_tally->allocate(bytes);
 }
 inline void note_inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
+    session().inflate(bytes, nanoseconds);
     if (counting()) current_tally->inflate(bytes, nanoseconds);
 }
 // One read call of the decoder's: the bytes it got, the nanoseconds spent inside the call, and whether the bytes
 // came straight from memory (no inflating, waiting or fetching).
 inline void note_delivered(std::uint64_t bytes, std::uint64_t nanoseconds, bool from_memory = false) {
+    session().deliver(bytes, nanoseconds, from_memory);
     if (counting()) current_tally->deliver(bytes, nanoseconds, from_memory);
 }
 // A wait for another reader of the same track to let go of its decompressor.
 inline void note_wait(std::uint64_t nanoseconds) {
+    session().wait(nanoseconds);
     if (counting()) current_tally->wait(nanoseconds);
 }
 
 // Times one read call while a start is pending on this thread; done() counts its bytes and time.
 class ReadTimer {
 public:
-    ReadTimer() : began_(counting() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
+    ReadTimer() : began_(std::chrono::steady_clock::now()) {}
     void done(std::uint64_t bytes, bool from_memory = false) const {
-        if (counting())
-            note_delivered(bytes,
-                           static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                               std::chrono::steady_clock::now() - began_).count()),
-                           from_memory);
+        note_delivered(bytes,
+                       static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now() - began_).count()),
+                       from_memory);
     }
 
 private:
