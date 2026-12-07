@@ -104,10 +104,17 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         # USER DECISION 2026-12-04 ("we could optimize around size"): the worker waits on the
         # network and the disk, not the CPU. Measured locally: /O1 saves 212 KB of the DLL (the
         # worker is embedded) and 96 KB of the package. The component keeps /O2 (playback path).
+        # USER DECISION 2026-12-07: search.cpp (search window, preferences, charts) is built for size too;
+        # the rest of the component, the playback path, keeps /O2.
         worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
         self.assertEqual({e.text for e in worker.iter(NS + "Optimization")}, {"MinSpace"})
         component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
-        self.assertEqual({e.text for e in component.iter(NS + "Optimization")}, {"MaxSpeed"})
+        project_wide = [e.text for group in component.iter(NS + "ItemDefinitionGroup")
+                        for e in group.iter(NS + "Optimization")]
+        self.assertEqual(set(project_wide), {"MaxSpeed"})
+        per_file = {item.get("Include"): opt.text for item in component.iter(NS + "ClCompile")
+                    for opt in item.iter(NS + "Optimization") if item.get("Include")}
+        self.assertEqual(per_file, {"search.cpp": "MinSpace"})
 
     def test_shipped_code_has_no_regex(self):
         # Owner direction 2026-12-04 ("we don't need regex"): MSVC's <regex> is large and the two
