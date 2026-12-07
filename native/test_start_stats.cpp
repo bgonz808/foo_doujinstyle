@@ -306,4 +306,18 @@ int main() {
                    "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\n");
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
+
+    // The caches, seen: each playback start's time to first audio by how much of it the start cache served, and each
+    // distant read inside a deflated member by the bytes inflated from the archive cursor it started at.
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::start_cache)]) == "Start cache");
+    assert(category_count(Kind::start_cache) == 3 && !measures_bytes(Kind::start_cache));
+    assert(std::string_view(category_names(Kind::start_cache)[0]) == "All served");
+    assert(std::string_view(category_names(Kind::start_cache)[1]) == "Partly served");
+    assert(std::string_view(category_names(Kind::start_cache)[2]) == "Not held");
+    assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::archive_cursor)]) == "Archive cursor");
+    assert(category_count(Kind::archive_cursor) == 3 && measures_bytes(Kind::archive_cursor));
+    assert(std::string_view(category_names(Kind::archive_cursor)[0]) == "Sticky cursor");
+    assert(std::string_view(category_names(Kind::archive_cursor)[1]) == "Grid cursor");
+    assert(std::string_view(category_names(Kind::archive_cursor)[2]) == "No cursor");
+    assert(from_playback(Kind::start_cache) && from_playback(Kind::archive_cursor));
 }

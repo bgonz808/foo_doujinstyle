@@ -426,8 +426,10 @@ int main(int argc, char** argv) {
         cursors.remember_grid("b", at(3 * mib + 5), mib);  // that slot is taken: the first stays
         assert(cursors.grid("b") == 8 && cursors.spacing("b") == mib);
         assert(cursors.at_or_before("b", 5 * mib + 100)->output == 5 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+        bool sticky = true;
+        assert(cursors.at_or_before("b", 5 * mib + 100, &sticky) && !sticky);  // a lookup tells its tier
         cursors.remember("b", at(5 * mib + 50));                               // a sticky point nearer: chosen
-        assert(cursors.at_or_before("b", 5 * mib + 100)->output == 5 * mib + 50);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+        assert(cursors.at_or_before("b", 5 * mib + 100, &sticky)->output == 5 * mib + 50 && sticky);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
         cursors.remember_grid("b", at(10 * mib), 2 * mib);  // the host proved faster: thinned to its spacing first
         assert(cursors.spacing("b") == 2 * mib && cursors.grid("b") == 5);  // 2, 4, 6, 8 and 10 MiB
         assert(cursors.at_or_before("b", 3 * mib)->output == 2 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
