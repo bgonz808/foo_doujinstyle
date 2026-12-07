@@ -2404,7 +2404,8 @@ private:
                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window, nullptr,
                                core_api::get_my_instance(), nullptr);
         if (!tip_) return;
-        TTTOOLINFOW info{sizeof info};
+        TTTOOLINFOW info{};
+        info.cbSize = sizeof info;
         info.uFlags = TTF_TRACK | TTF_ABSOLUTE;
         info.hwnd = window;
         info.uId = 1;
@@ -2416,7 +2417,8 @@ private:
     void update_tip(HWND window) {
         if (!tip_) return;
         tip_text_ = hover_text();
-        TTTOOLINFOW info{sizeof info};
+        TTTOOLINFOW info{};
+        info.cbSize = sizeof info;
         info.hwnd = window;
         info.uId = 1;
         info.lpszText = tip_text_.data();
@@ -2689,7 +2691,8 @@ private:
         const auto http = add(L"BUTTON", L"&HTTP versions…", WS_TABSTOP, id_pref_http, http_versions);
         add(L"BUTTON", L"Look up release metadata in Bangumi", WS_TABSTOP | BS_AUTOCHECKBOX, id_bangumi, bangumi);
         CheckDlgButton(window_, id_bangumi, join_bangumi.get() ? BST_CHECKED : BST_UNCHECKED);
-        SHSTOCKICONINFO folder{sizeof folder};
+        SHSTOCKICONINFO folder{};
+        folder.cbSize = sizeof folder;
         if (SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &folder))) {
             folder_icon_ = folder.hIcon;
             SendMessageW(catalog_folder, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(folder_icon_));
@@ -2700,7 +2703,8 @@ private:
                                 core_api::get_my_instance(), nullptr);
         const auto tip = [&](HWND control, const wchar_t* text) {
             if (!tips_) return;
-            TTTOOLINFOW info{sizeof info};
+            TTTOOLINFOW info{};
+            info.cbSize = sizeof info;
             info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
             info.hwnd = window_;
             info.uId = reinterpret_cast<UINT_PTR>(control);
@@ -3606,7 +3610,8 @@ private:
                 job = std::move(jobs_.front());
                 jobs_.pop_front();
             }
-            Done result{job.id};
+            Done result;
+            result.id = job.id;
             try {
                 // Best first: the release page's own, the site's thumbnail, the archive's.
                 for (int at = 0; at < static_cast<int>(sources.size()) && 3 - at > job.have; ++at) {
@@ -4733,7 +4738,7 @@ private:
         }
         const auto manager = playlist_manager::get();
         auto playlist = manager->get_active_playlist();
-        if (playlist == pfc_infinite) {
+        if (playlist == pfc::infinite_size) {
             playlist = manager->get_playlist_count() ? 0 : manager->create_playlist("Default", pfc::infinite_size, pfc::infinite_size);
             manager->set_active_playlist(playlist);
         }
