@@ -490,6 +490,24 @@ HICON site_icon() {
     return icon;
 }
 
+// Puts text on the clipboard; false when the clipboard could not be opened.
+bool put_on_clipboard(HWND owner, const std::wstring& text) {
+    if (!OpenClipboard(owner)) return false;
+    EmptyClipboard();
+    const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+    if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+        if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
+            std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
+            GlobalUnlock(memory);
+            if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
+        } else {
+            GlobalFree(memory);
+        }
+    }
+    CloseClipboard();
+    return true;
+}
+
 // The starts in a picked bin (owner decision 2026-12-04): one row each - time, what was known,
 // host, archive, format, kind, release > track, requests, bytes. Ctrl+C copies the selected rows
 // (all when none are selected) as tab-separated text for bug reports; Enter or a double-click
@@ -854,19 +872,7 @@ private:
             const auto shown = timeline_text(ListView_GetNextItem(list, -1, LVNI_SELECTED));
             if (!shown.empty()) text += L"\r\nTimeline\r\n" + shown;
         }
-        if (!OpenClipboard(window_)) return;
-        EmptyClipboard();
-        const auto bytes = (text.size() + 1) * sizeof(wchar_t);
-        if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-            if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
-                std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
-                GlobalUnlock(memory);
-                if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
-            } else {
-                GlobalFree(memory);
-            }
-        }
-        CloseClipboard();
+        if (!put_on_clipboard(window_, text)) return;
         status(L"Copied " + std::to_wstring(copied) + (copied == 1 ? L" row" : L" rows"));
     }
 
@@ -1234,19 +1240,7 @@ private:
                 text += column == 3 ? L"\r\n" : L"\t";
             }
         }
-        if (!OpenClipboard(window_)) return;
-        EmptyClipboard();
-        const auto bytes = (text.size() + 1) * sizeof(wchar_t);
-        if (const auto memory = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
-            if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
-                std::copy(text.c_str(), text.c_str() + text.size() + 1, target);
-                GlobalUnlock(memory);
-                if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);
-            } else {
-                GlobalFree(memory);
-            }
-        }
-        CloseClipboard();
+        if (!put_on_clipboard(window_, text)) return;
     }
 
     HWND window_ = nullptr;
@@ -1370,6 +1364,11 @@ public:
     // The summary line: the whole slice (the chart's text alternative). Hover details go to a tooltip.
     void describe() {
         if (!summary) return;
+        if (what == What::caches) {
+            const auto groups = doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now());
+            SetWindowTextW(summary, wide(doujin::cache_text::total(groups)).c_str());
+            return;
+        }
         refresh_data();
         const auto& all = series_[doujin::stats::priors];
         const auto cancelled = cancelled_all_.total();
@@ -1450,10 +1449,14 @@ private:
     // What the pointer is over, several lines: a box-and-whisker row's quantiles, or a bar's range
     // and its count per category. Empty over nothing.
     std::wstring hover_text() const {
+        if (what == What::caches)
+            return hover_cache_ >= 0 && hover_cache_ < static_cast<int>(cache_hits_.size())
+                       ? cache_hits_[static_cast<std::size_t>(hover_cache_)].tip
+                       : std::wstring{};
         if (hover_row_ >= 0 && hover_row_ < static_cast<int>(series_.size())) {
             const auto& values = series_[static_cast<std::size_t>(hover_row_)];
             if (!values.total()) return {};
-            const auto quantile = [&](double q) { return *values.quantile(q); };
+            const auto quantile = [&](double q) { return *values.quantile(q); };  // NOLINT(clang-analyzer-core.uninitialized.UndefReturn,bugprone-unchecked-optional-access): samples are never NaN
             const bool category = hover_row_ < static_cast<int>(doujin::stats::priors);
             return (category ? names()[static_cast<std::size_t>(hover_row_)] : std::wstring(L"All shown")) +
                    L" (" + std::to_wstring(values.total()) + L")\nmedian " + value(quantile(0.5)) +
@@ -1627,14 +1630,121 @@ private:
         return DefWindowProcW(window, msg, wp, lp);
     }
 
+    // The Caches page's input: the wheel and arrow keys scroll, hovering shows a cache's details, Ctrl+C and the
+    // right-click menu copy them all, and the menu clears a cache; its timer lights the read and write dots.
+    bool handle_caches(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+        const auto copy = [&] {
+            put_on_clipboard(window, wide(doujin::cache_report(
+                                         doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now()))));
+        };
+        switch (msg) {
+        case WM_TIMER: {
+            if (wp != caches_timer) return false;
+            const auto now = std::chrono::steady_clock::now();
+            if (note_activity(doujin::cache_groups(doujin::cache_snapshot(), now), now)) InvalidateRect(window, nullptr, FALSE);
+            return true;
+        }
+        case WM_MOUSEWHEEL:
+            scroll_caches(window, -GET_WHEEL_DELTA_WPARAM(wp) * cache_line_ * 3 / WHEEL_DELTA);
+            return true;
+        case WM_KEYDOWN: {
+            RECT client{};
+            GetClientRect(window, &client);
+            const int page = std::max(static_cast<int>(client.bottom) - cache_line_, cache_line_);
+            if (wp == VK_UP || wp == VK_DOWN) scroll_caches(window, wp == VK_UP ? -cache_line_ : cache_line_);
+            else if (wp == VK_PRIOR || wp == VK_NEXT) scroll_caches(window, wp == VK_PRIOR ? -page : page);
+            else if (wp == VK_HOME || wp == VK_END) scroll_caches(window, wp == VK_HOME ? -cache_height_ : cache_height_);
+            else if (wp == 'C' && GetKeyState(VK_CONTROL) < 0) copy();
+            else return false;
+            return true;
+        }
+        case WM_LBUTTONDOWN: SetFocus(window); return true;
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK: return true;
+        case WM_MOUSEMOVE: {
+            const int y = static_cast<short>(HIWORD(lp));
+            int hovered = -1;
+            for (std::size_t index = 0; index < cache_hits_.size(); ++index)
+                if (y >= cache_hits_[index].top && y < cache_hits_[index].bottom) hovered = static_cast<int>(index);
+            if (hovered != hover_cache_) {
+                hover_cache_ = hovered;
+                TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
+                TrackMouseEvent(&track);
+                update_tip(window);
+            }
+            move_tip(window, static_cast<short>(LOWORD(lp)), y);
+            return true;
+        }
+        case WM_CONTEXTMENU: {
+            POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            if (point.x == -1 && point.y == -1) {  // from the keyboard: at the page
+                RECT box{};
+                GetWindowRect(window, &box);
+                point = {box.left + 8, box.top + 8};
+            }
+            const auto menu = CreatePopupMenu();
+            if (!menu) return true;
+            AppendMenuW(menu, MF_STRING, 1, L"Copy\tCtrl+C");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, 2, L"Clear start cache");
+            AppendMenuW(menu, MF_STRING, 3, L"Clear archive cursor cache");
+            const auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
+            DestroyMenu(menu);
+            if (choice == 1) copy();
+            if (choice == 2) doujin::clear_start_cache();
+            if (choice == 3) doujin::clear_archive_cursor_cache();
+            if (choice > 1) {
+                InvalidateRect(window, nullptr, FALSE);
+                describe();
+            }
+            return true;
+        }
+        default: return false;
+        }
+    }
+
+    void scroll_caches(HWND window, int by) {
+        RECT client{};
+        GetClientRect(window, &client);
+        const int next = std::clamp(cache_scroll_ + by, 0, std::max(cache_height_ - static_cast<int>(client.bottom), 0));
+        if (next == cache_scroll_) return;
+        cache_scroll_ = next;
+        InvalidateRect(window, nullptr, FALSE);
+    }
+
+    static bool lit(std::chrono::steady_clock::time_point at, std::chrono::steady_clock::time_point now) {
+        return at != std::chrono::steady_clock::time_point{} && now - at < std::chrono::milliseconds(200);
+    }
+
+    // Lights a row's dot when its read or write count moved; true when something drawn would change.
+    bool note_activity(const std::vector<doujin::CacheGroup>& groups, std::chrono::steady_clock::time_point now) {
+        bool changed = false;
+        std::size_t index = 0;
+        for (const auto& group : groups)
+            for (const auto& row : group.rows) {
+                if (index == activity_.size()) activity_.push_back({row.reads, row.writes, row.used});
+                auto& seen = activity_[index++];
+                if (row.reads != seen.reads) seen.read_at = now;
+                if (row.writes != seen.writes) seen.write_at = now;
+                changed = changed || row.used != seen.used || lit(seen.read_at, now) != seen.read_lit ||
+                          lit(seen.write_at, now) != seen.write_lit;
+                seen.reads = row.reads;
+                seen.writes = row.writes;
+                seen.used = row.used;
+            }
+        return changed;
+    }
+
     // True when handled.
     bool handle(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         using namespace doujin::charts;
         const int width = std::max(right_ - left_, 1);
         const auto at = [&](int x) { return std::clamp(static_cast<double>(x - left_) / width, 0.0, 1.0); };
+        if (what == What::caches && handle_caches(window, msg, wp, lp)) return true;
         switch (msg) {
         case WM_CREATE: make_tip(window); return false;
         case WM_DESTROY:
+            KillTimer(window, caches_timer);
             if (tip_) DestroyWindow(tip_);
             if (font_) DeleteObject(font_);
             tip_ = nullptr;
@@ -1643,9 +1753,14 @@ private:
         case WM_PAINT: {
             const auto began = std::chrono::steady_clock::now();
             paint(window);
-            if (what != What::paint) doujin::record_paint(2, std::chrono::steady_clock::now() - began);
+            if (what != What::paint && what != What::caches) doujin::record_paint(2, std::chrono::steady_clock::now() - began);
             return true;
         }
+        case WM_TIMER:
+            if (wp != caches_timer) return false;
+            KillTimer(window, caches_timer);  // the Caches page is no longer shown
+            caches_timer_on_ = false;
+            return true;
         case WM_SETFOCUS:
         case WM_KILLFOCUS: InvalidateRect(window, nullptr, FALSE); return false;
         case WM_MOUSEWHEEL: {
@@ -1753,7 +1868,7 @@ private:
             return true;
         }
         case WM_MOUSELEAVE:
-            hover_ = hover_row_ = -1;
+            hover_ = hover_row_ = hover_cache_ = -1;
             hover_end_ = 0;
             InvalidateRect(window, nullptr, FALSE);
             update_tip(window);
@@ -1807,25 +1922,113 @@ private:
         fill(client, palette.surface);
         SetBkMode(canvas, TRANSPARENT);
         if (what == What::caches) {
-            // Resource usage: one row a cache, its memory against its budget (a bar), and what it holds.
+            // Resource usage (cache_usage.hpp): every cache's memory on one shared scale, then each cache under its
+            // lifetime, its memory against its bound in parts (solid, hatched, cross-hatched), and dots that light
+            // for 200 ms when it serves a read (blue, left) or keeps something (red, right).
             plot_ = {};
-            const int line_height = extent(L"0").cy;
-            int top = 2;
-            for (const auto& group : doujin::cache_groups(doujin::cache_snapshot(), std::chrono::steady_clock::now()))
-            for (const auto& row : group.rows) {
-                write(0, top, wide(row.name), palette.text);
-                write(extent(wide(row.name) + L"  ").cx, top, wide(row.size + "  " + row.summary), palette.muted);
-                top += line_height + 2;
-                const RECT track{0, top, client.right, top + std::max(line_height / 2, 4)};
-                outline(track.left, track.top, track.right, track.bottom, palette.muted);
-                if (row.bound && row.used) {
-                    const auto share = std::min(1.0, static_cast<double>(row.used) / static_cast<double>(row.bound));
-                    fill({track.left + 1, track.top + 1,
-                          track.left + 1 + static_cast<int>(share * (track.right - track.left - 2)), track.bottom - 1},
-                         palette.series[3]);
+            if (!caches_timer_on_) caches_timer_on_ = SetTimer(window, caches_timer, 50, nullptr) != 0;
+            const auto now = std::chrono::steady_clock::now();
+            const auto groups = doujin::cache_groups(doujin::cache_snapshot(), now);
+            note_activity(groups, now);
+            const int h = extent(L"0").cy, radius = std::max(h / 4, 3), gap = std::max(h / 3, 3);
+            cache_line_ = h;
+            cache_scroll_ = std::clamp(cache_scroll_, 0, std::max(cache_height_ - static_cast<int>(client.bottom), 0));
+            const int dots_left = static_cast<int>(client.right) - 4 * radius - 10;
+            int name_width = extent(L"All caches").cx, size_width = 0;
+            for (const auto& group : groups)
+                for (const auto& row : group.rows) {
+                    name_width = std::max<int>(name_width, extent(wide(row.name)).cx);
+                    size_width = std::max<int>(size_width, extent(wide(row.size)).cx);
                 }
-                top = track.bottom + line_height;
+            const auto sum = doujin::cache_total(groups);
+            const auto total_size = wide(doujin::cache_text::size(sum.used) + " of " + doujin::cache_text::size(sum.bound));
+            size_width = std::max<int>(size_width, extent(total_size).cx);
+            const int size_left = h / 2 + name_width + h;
+            const int bar_left = std::min(size_left + size_width + h, dots_left - 40), bar_right = dots_left - h / 2;
+            const int bar_height = std::max(h * 2 / 3, 8);
+            const auto row_color = [&](std::size_t index) {
+                return palette.series[std::min<std::size_t>(2 + index, palette.series.size() - 1)];
+            };
+            struct Part {
+                std::uint64_t bytes;
+                COLORREF color;
+                int hatch;
+            };
+            // Parts left to right over `bound`, 2 px apart, inside a track.
+            const auto draw_bar = [&](int y, std::uint64_t bound, const std::vector<Part>& parts) {
+                const int top = y + (h - bar_height) / 2;
+                outline(bar_left, top, bar_right, top + bar_height, palette.grid);
+                if (!bound) return;
+                const double scale = static_cast<double>(bar_right - bar_left - 2) / static_cast<double>(bound);
+                int x = bar_left + 1;
+                for (const auto& part : parts) {
+                    if (!part.bytes || x >= bar_right - 1) continue;
+                    const int end = std::min(x + std::max(2, static_cast<int>(static_cast<double>(part.bytes) * scale)),
+                                             bar_right - 1);
+                    fill({x, top + 1, end, top + bar_height - 1}, part.color, part.hatch);
+                    if (part.hatch >= 0) outline(x, top + 1, end, top + bar_height - 1, part.color);
+                    x = end + 2;
+                }
+            };
+            const auto dot = [&](int x, int y, COLORREF color, bool on) {
+                const auto pen = CreatePen(PS_SOLID, 1, on ? color : palette.grid);
+                const auto brush = on ? CreateSolidBrush(color) : nullptr;
+                const auto old_pen = SelectObject(canvas, pen);
+                const auto old_brush = SelectObject(canvas, brush ? static_cast<HGDIOBJ>(brush) : GetStockObject(NULL_BRUSH));
+                Ellipse(canvas, x - radius, y - radius, x + radius + 1, y + radius + 1);
+                SelectObject(canvas, old_brush);
+                SelectObject(canvas, old_pen);
+                DeleteObject(pen);
+                if (brush) DeleteObject(brush);
+            };
+            constexpr std::array<int, 3> patterns{-1, HS_BDIAGONAL, HS_DIAGCROSS};
+            cache_hits_.clear();
+            int y = 2 - cache_scroll_;
+            {
+                std::vector<Part> shares;
+                std::size_t index = 0;
+                for (const auto& group : groups)
+                    for (const auto& row : group.rows) shares.push_back({row.used, row_color(index++), -1});
+                write(0, y, L"All caches", palette.text);
+                write(size_left, y, total_size, palette.muted);
+                draw_bar(y, sum.bound, shares);
+                cache_hits_.push_back({y, y + h + gap, wide(doujin::cache_strip_tip(groups))});
+                y += h + gap;
             }
+            std::size_t index = 0;
+            for (const auto& group : groups) {
+                write(0, y, wide(group.heading), palette.muted);
+                y += h;
+                for (const auto& row : group.rows) {
+                    const int top = y;
+                    write(h / 2, y, wide(row.name), palette.text);
+                    write(size_left, y, wide(row.size), palette.muted);
+                    std::vector<Part> pieces;
+                    pieces.reserve(row.segments.size());
+                    for (std::size_t part = 0; part < row.segments.size(); ++part)
+                        pieces.push_back({row.segments[part].bytes, row_color(index),
+                                          patterns[std::min(part, patterns.size() - 1)]});
+                    draw_bar(y, row.bound, pieces);
+                    auto& seen = activity_[index];
+                    seen.read_lit = lit(seen.read_at, now);
+                    seen.write_lit = lit(seen.write_at, now);
+                    dot(dots_left + radius + 2, y + h / 2, palette.series[0], seen.read_lit);
+                    dot(dots_left + 3 * radius + 6, y + h / 2, palette.series[7], seen.write_lit);
+                    y += h;
+                    write(h / 2, y, wide(row.summary), palette.muted);
+                    y += h + gap;
+                    cache_hits_.push_back({top, y, wide(doujin::cache_tip(row))});
+                    ++index;
+                }
+            }
+            cache_height_ = y + cache_scroll_;
+            if (cache_height_ > client.bottom) {  // a scroll thumb at the right edge
+                const int view = static_cast<int>(client.bottom);
+                const int thumb = std::max(view * view / cache_height_, 8);
+                const int at = (view - thumb) * cache_scroll_ / std::max(cache_height_ - view, 1);
+                fill({client.right - 3, at, client.right, at + thumb}, palette.muted);
+            }
+            if (GetFocus() == window) DrawFocusRect(canvas, &client);
             finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
             return;
         }
@@ -2083,6 +2286,21 @@ private:
     HWND tip_ = nullptr;
     HFONT font_ = nullptr;
     std::wstring tip_text_;
+    // The Caches page: rows' hover bands and tooltips, each row's read/write activity, scrolling.
+    static constexpr UINT_PTR caches_timer = 1;
+    struct CacheHit {
+        int top, bottom;
+        std::wstring tip;
+    };
+    std::vector<CacheHit> cache_hits_;
+    struct Activity {
+        std::uint64_t reads = 0, writes = 0, used = 0;
+        std::chrono::steady_clock::time_point read_at{}, write_at{};
+        bool read_lit = false, write_lit = false;  // as last drawn
+    };
+    std::vector<Activity> activity_;
+    int hover_cache_ = -1, cache_scroll_ = 0, cache_height_ = 0, cache_line_ = 16;
+    bool caches_timer_on_ = false;
 };
 
 class StoragePreferences : public preferences_page_instance {

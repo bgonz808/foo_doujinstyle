@@ -158,6 +158,54 @@ inline CacheTotal cache_total(const std::vector<CacheGroup>& groups) {
     return total;
 }
 
-// The plugin's caches now (component.cpp); the Statistics page draws them (search.cpp).
+namespace cache_text {
+inline std::string total(const std::vector<CacheGroup>& groups) {
+    const auto sum = cache_total(groups);
+    return "All caches: " + size(sum.used) + " of " + size(sum.bound);
+}
+
+// "played 8.6 MiB, pre-warmed 3.7 MiB"
+inline std::string parts(const CacheRow& row) {
+    std::string text;
+    for (const auto& segment : row.segments) text += (text.empty() ? "" : ", ") + segment.label + " " + size(segment.bytes);
+    return text;
+}
+
+// "a · b" as one line each.
+inline std::string lines(std::string text) {
+    for (auto at = text.find(dot); at != std::string::npos; at = text.find(dot, at + 1)) text.replace(at, dot.size(), "\n");
+    return text;
+}
+}  // namespace cache_text
+
+inline std::string cache_tip(const CacheRow& row) {
+    using namespace cache_text;
+    return row.name + "\n" + row.size + "\n" + parts(row) + "\n" + lines(row.summary) + "\n" + lines(row.details);
+}
+
+inline std::string cache_strip_tip(const std::vector<CacheGroup>& groups) {
+    auto text = cache_text::total(groups);
+    for (const auto& group : groups)
+        for (const auto& row : group.rows) text += "\n" + row.name + " " + cache_text::size(row.used);
+    return text;
+}
+
+// The Caches page's Copy.
+inline std::string cache_report(const std::vector<CacheGroup>& groups) {
+    using namespace cache_text;
+    auto text = total(groups) + "\r\n";
+    for (const auto& group : groups) {
+        text += group.heading + "\r\n";
+        for (const auto& row : group.rows) {
+            text.append("  ").append(row.name).append(": ").append(row.size).append(" (").append(parts(row)).append(")");
+            text.append(dot).append(row.summary).append(dot).append(row.details).append("\r\n");
+        }
+    }
+    return text;
+}
+
+// The plugin's caches now, and the Caches page's Clear (component.cpp); the Statistics page draws them (search.cpp).
 CacheSnapshot cache_snapshot();
+void clear_start_cache();
+void clear_archive_cursor_cache();
 }  // namespace doujin

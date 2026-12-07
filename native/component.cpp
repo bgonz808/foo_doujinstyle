@@ -5329,3 +5329,5 @@ void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_cal
 }
 
 doujin::CacheSnapshot doujin::cache_snapshot() { return snapshot_caches(); }
+void doujin::clear_start_cache() { start_sets().clear(); }
+void doujin::clear_archive_cursor_cache() { archive_cursors().clear(); }
