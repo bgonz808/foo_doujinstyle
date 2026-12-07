@@ -79,6 +79,23 @@ int main() {
         assert(row.details.find("download1588.mediafire.com: 1 of 8 connections") != std::string::npos);
     }
 
+    {
+        // The host filter narrows the hosts (MediaFire, MEGA, or direct links: everything else); reading stays whole.
+        doujin::LiveSnapshot several;
+        for (const auto* name : {"MediaFire", "MEGA", "files.example.org"}) {
+            doujin::LiveHost one;
+            one.name = name;
+            several.hosts.push_back(one);
+        }
+        using doujin::stats::Host;
+        const auto only = [&](std::optional<Host> host) { return doujin::live_groups(several, host); };
+        assert(only(std::nullopt)[0].rows.size() == 3);
+        assert(only(Host::mediafire)[0].rows.size() == 1 && only(Host::mediafire)[0].rows[0].name == "MediaFire");
+        assert(only(Host::mega)[0].rows.size() == 1 && only(Host::mega)[0].rows[0].name == "MEGA");
+        assert(only(Host::direct)[0].rows.size() == 1 && only(Host::direct)[0].rows[0].name == "files.example.org");
+        assert(only(Host::direct)[1].rows.size() == 3);
+    }
+
     // Caches rows carry their bar labels too.
     doujin::CacheSnapshot caches;
     caches.start_bytes = units::mebi{2};
