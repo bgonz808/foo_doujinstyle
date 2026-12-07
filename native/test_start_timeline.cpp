@@ -51,6 +51,32 @@ int main() {
         twice.waits = 2;
         twice.wait_ns = 1'500'000;
         assert(work_text(twice) == " \xc2\xb7 waited 1.50 ms on other readers in 2 waits");
+        // Read sizes, by power of two, and the reads served straight from memory (no inflating, waiting or fetching).
+        Tally sizes;
+        {
+            const WorkScope scope(&sizes);
+            note_delivered(4096, 1'000);
+            note_delivered(10'000, 2'000, true);
+            note_delivered(16'000, 3'000, true);
+        }
+        const auto read = sizes.snapshot();
+        assert(read.reads == 3 && read.memory_reads == 2 && read.memory_ns == 5'000);
+        assert(work_text(read) ==
+               " \xc2\xb7 read 29.4 KiB in 3 reads of 4 KiB-16 KiB (6.00 \xc2\xb5s; 2 from memory in 5.00 \xc2\xb5s)");
+        // Restarts from a restore point rather than the member's start, and memory a stage newly asked the system for.
+        Tally kinds;
+        {
+            const WorkScope scope(&kinds);
+            note_restart(true);
+            note_new_memory(131'072);
+        }
+        assert(kinds.snapshot().restored == 1 && kinds.snapshot().new_memory == 131'072);
+        assert(work_text(kinds.snapshot()) == " \xc2\xb7 1 restart from a restore point \xc2\xb7 128 KiB new memory");
+        Work mixed;
+        mixed.restarts = 3;
+        mixed.restored = 1;
+        assert(work_text(mixed) == " \xc2\xb7 3 restarts, 1 from a restore point");
+        assert(work_text(read - read).empty());
     }
     {
         // A reader opened during a start counts for it on any thread (foobar2000's read-ahead reads on its own),

@@ -1,0 +1,172 @@
+#pragma once
+
+// What starts read before first audio, kept in memory per audio file (a key naming the file and its revision) and
+// served to the next start of that file. Ranges merge where they touch; each file keeps at most its cap; the store
+// keeps its budget, dropping the least recently used file whole.
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <list>
+#include <map>
+#include <mutex>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include "units.hpp"
+
+namespace doujin {
+
+class StartSets {
+public:
+    struct Limits {
+        std::size_t budget = units::mebi{32};
+        std::size_t per_file = units::mebi{1};
+    };
+
+    StartSets() : StartSets(Limits{}) {}
+    explicit StartSets(Limits limits) : limits_(limits) {}
+
+    // Bytes a start read at `at` of `file`; kept unless the file is at its cap.
+    void learn(const std::string& file, std::uint64_t at, std::span<const unsigned char> bytes) {
+        if (bytes.empty()) return;
+        const std::lock_guard lock(mutex_);
+        auto& entry = touch(file);
+        const auto end = at + bytes.size();
+        auto from = entry.ranges.upper_bound(at);
+        if (from != entry.ranges.begin() && std::prev(from)->first + std::prev(from)->second.size() >= at) --from;
+        auto to = from;
+        std::uint64_t first = at, last = end, held = 0;
+        for (; to != entry.ranges.end() && to->first <= end; ++to) {
+            first = std::min(first, to->first);
+            last = std::max<std::uint64_t>(last, to->first + to->second.size());
+            held += to->second.size();
+        }
+        const auto growth = static_cast<std::size_t>(last - first - held);
+        if (entry.bytes + growth > limits_.per_file) {
+            if (entry.ranges.empty()) drop(file);
+            return;
+        }
+        std::vector<unsigned char> merged(static_cast<std::size_t>(last - first));
+        for (auto range = from; range != to; ++range)
+            std::memcpy(merged.data() + (range->first - first), range->second.data(), range->second.size());
+        std::memcpy(merged.data() + (at - first), bytes.data(), bytes.size());
+        entry.ranges.erase(from, to);
+        entry.ranges.emplace(first, std::move(merged));
+        entry.bytes += growth;
+        total_ += growth;
+        while (total_ > limits_.budget && lru_.size() > 1) drop(lru_.back() == file ? *std::prev(lru_.end(), 2) : lru_.back());
+    }
+
+    // Copies [at, at + size) of `file` into `out` when it is held whole.
+    bool serve(const std::string& file, std::uint64_t at, unsigned char* out, std::size_t size) {
+        const std::lock_guard lock(mutex_);
+        const auto found = files_.find(file);
+        if (found == files_.end()) return false;
+        auto range = found->second.ranges.upper_bound(at);
+        if (range == found->second.ranges.begin()) return false;
+        --range;
+        if (range->first + range->second.size() < at + size) return false;
+        std::memcpy(out, range->second.data() + (at - range->first), size);
+        touch(file);
+        return true;
+    }
+
+    void forget(const std::string& file) {
+        const std::lock_guard lock(mutex_);
+        if (files_.contains(file)) drop(file);
+    }
+
+    std::size_t ranges(const std::string& file) const {
+        const std::lock_guard lock(mutex_);
+        const auto found = files_.find(file);
+        return found == files_.end() ? 0 : found->second.ranges.size();
+    }
+    std::size_t bytes() const {
+        const std::lock_guard lock(mutex_);
+        return total_;
+    }
+
+private:
+    struct Entry {
+        std::map<std::uint64_t, std::vector<unsigned char>> ranges;
+        std::size_t bytes = 0;
+        std::list<std::string>::iterator recent;
+    };
+
+    // Under mutex_: the file's entry, made the most recently used.
+    Entry& touch(const std::string& file) {
+        auto [found, added] = files_.try_emplace(file);
+        if (!added) lru_.erase(found->second.recent);
+        lru_.push_front(file);
+        found->second.recent = lru_.begin();
+        return found->second;
+    }
+
+    // Under mutex_.
+    void drop(const std::string& file) {
+        const auto found = files_.find(file);
+        total_ -= found->second.bytes;
+        lru_.erase(found->second.recent);
+        files_.erase(found);
+    }
+
+    Limits limits_;
+    mutable std::mutex mutex_;
+    std::unordered_map<std::string, Entry> files_;
+    std::list<std::string> lru_;  // most recently used first
+    std::size_t total_ = 0;
+};
+
+// A decoder's reads through the start sets: served from memory when held whole; otherwise read from the file
+// underneath (sought only when its position differs) and learned while the start is pending. Reads are clamped at
+// the file's `size`. Underneath: void seek(std::uint64_t); std::size_t read(unsigned char*, std::size_t).
+template <class Underneath>
+class StartSetReader {
+public:
+    StartSetReader(Underneath underneath, std::string file, std::uint64_t size, StartSets& sets) :
+        underneath_(std::move(underneath)), file_(std::move(file)), size_(size), sets_(&sets) {}
+
+    std::size_t read(unsigned char* into, std::size_t wanted) {
+        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, size_ > position_ ? size_ - position_ : 0));
+        if (!size) return 0;
+        if (sets_->serve(file_, position_, into, size)) {
+            position_ += size;
+            served_ += size;
+            return size;
+        }
+        if (below_ != position_) {
+            underneath_.seek(position_);
+            below_ = position_;
+        }
+        const auto got = underneath_.read(into, size);
+        if (learning_) sets_->learn(file_, position_, std::span<const unsigned char>(into, got));
+        position_ += got;
+        below_ += got;
+        return got;
+    }
+
+    void seek(std::uint64_t at) { position_ = at; }
+    std::uint64_t position() const { return position_; }
+    void stop_learning() { learning_ = false; }
+    bool learning() const { return learning_; }
+    std::uint64_t served() const { return served_; }  // bytes served from the start sets
+    Underneath& underneath() { return underneath_; }
+
+private:
+    Underneath underneath_;
+    std::string file_;
+    std::uint64_t size_;
+    StartSets* sets_;
+    std::uint64_t position_ = 0, below_ = 0, served_ = 0;  // below_: where the file underneath is
+    bool learning_ = true;
+};
+
+// The plugin's start sets; never destroyed, like the chunk pool.
+inline StartSets& start_sets() {
+    static auto& sets = *new StartSets;
+    return sets;
+}
+}  // namespace doujin

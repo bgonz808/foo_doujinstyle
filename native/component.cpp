@@ -17,6 +17,7 @@
 #include "mediafire_page.hpp"
 #include "checkpoint_index.hpp"
 #include "memory_window.hpp"
+#include "start_sets.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
@@ -311,14 +312,15 @@ void timeline_event(std::chrono::steady_clock::time_point at, std::chrono::stead
 
 // A lock another reader holds; a wait of 250 ms or more is a timeline event naming it.
 template <class Lock, class Abort>
-void wait_for_lock(Lock& lock, Abort& abort, const char* what) {
-    if (lock.try_lock()) return;
+bool wait_for_lock(Lock& lock, Abort& abort, const char* what) {
+    if (lock.try_lock()) return false;
     const auto began = std::chrono::steady_clock::now();
     while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
     const auto waited = std::chrono::steady_clock::now() - began;
     doujin::timeline::note_wait(
         static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
     if (waited >= std::chrono::milliseconds(250)) timeline_event(began, waited, what);
+    return true;
 }
 
 // Which stage a named operation is (none: not a start stage).
@@ -2569,11 +2571,14 @@ public:
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
+        const doujin::timeline::Following following(started_by_);
+        const doujin::timeline::ReadTimer timer;
         auto* output = static_cast<unsigned char*>(buffer);
         const auto wanted = std::min<std::uint64_t>(bytes, get_size(abort) - position_);
         const auto header = envelope_.header.size();
         const auto trailer_at = header + length_;
         t_size written = 0;
+        std::uint64_t uncached = 0;  // bytes that came from a fetch rather than memory
         while (written < wanted) {
             const auto remaining = static_cast<std::size_t>(wanted - written);
             std::size_t count;
@@ -2608,6 +2613,7 @@ public:
                 tally_.joined += g_read_tally.joined - before.joined;
                 tally_.total += g_read_tally.total - before.total;
                 tally_.reads += g_read_tally.reads - before.reads;
+                uncached += count - std::min<std::uint64_t>(count, g_read_tally.cached - before.cached);
                 if (got != count) throw exception_io_data("Short read from remote ZIP member");
                 if (role_ == doujin::ReaderRole::playback && g_read_effort >= 2)
                     resource_->record_cursor(move, window ? window : count, distance);
@@ -2625,6 +2631,7 @@ public:
             written += count;
             position_ += count;
         }
+        timer.done(written, uncached == 0);
         return written;
     }
     t_filesize get_size(abort_callback&) override { return envelope_.header.size() + length_ + envelope_.trailer.size(); }
@@ -2660,6 +2667,7 @@ private:
     doujin::PlaybackFollow::Follower follower_;
     bool reported_ = false;
     std::optional<FollowMembership> membership_;  // after resource_: leaves before it is released
+    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
 
 std::optional<doujin::ZipMember> locate_member(RangeObject& resource, std::string_view member, abort_callback& abort,
@@ -2718,7 +2726,6 @@ class DeflatedMember {
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
-        std::vector<unsigned char> output = std::vector<unsigned char>(units::kibi{64});
     };
 
 public:
@@ -2772,21 +2779,24 @@ public:
 
     t_size read_at(std::uint64_t at, void* data, t_size bytes, abort_callback& abort,
                    doujin::DecoderIoBudget* budget = nullptr, bool playback = false, bool sequential = false,
-                   doujin::ReadClass klass = doujin::ReadClass::interactive) {
+                   doujin::ReadClass klass = doujin::ReadClass::interactive, bool* from_memory = nullptr) {
         const auto wanted = static_cast<t_size>(std::min<std::uint64_t>(bytes, size() - at));
         if (!wanted) return 0;
         const auto end = at + wanted;
+        bool worked = false;  // inflated or waited before the bytes were there
         for (;;) {
             abort.check();
             std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
-            wait_for_lock(lock, abort, "waited for the member's decompressor (another reader)");
+            worked |= wait_for_lock(lock, abort, "waited for the member's decompressor (another reader)");
             if (failure_) std::rethrow_exception(failure_);
             auto* cached = prefix_.contains(at, end, size()) ? &prefix_ : nullptr;
             if (!cached && resumed_ && resumed_->contains(at, end, size())) cached = resumed_.get();
             if (cached) {
                 cached->store.read(at - cached->first, static_cast<unsigned char*>(data), wanted);
+                if (from_memory) *from_memory = !worked;
                 return wanted;
             }
+            worked = true;
             try {
                 auto& lane = lane_for(at, abort);
                 if (at > lane.ready + 4 * stream_block_size && logged_distant_read_ != at) {
@@ -2873,7 +2883,7 @@ private:
             lane.input_used = 0;
         }
         abort.check();
-        auto& output = lane.output;
+        const auto output = lane.store.reserve(doujin::MemoryWindow::chunk);  // inflate straight into the window
         const auto next = checkpoints_.next_after(lane.ready);
         if (api_.supports_checkpoints() && lane.next_checkpoint == 0) {
             if (lane.jump_target && lane.ready + output.size() >= lane.jump_target) lane.next_checkpoint = lane.jump_target;
@@ -2883,9 +2893,9 @@ private:
             return lane.decoder.step(std::span(lane.input).subspan(lane.input_used, lane.input_size - lane.input_used),
                                      output, lane.next_checkpoint != 0);
         });
-        // Publish the disk block and inflater state together. Cancellation is checked before the next step.
+        // Publish the output and inflater state together. Cancellation is checked before the next step.
         if (chunk.produced) {
-            lane.store.append(output.data(), chunk.produced);
+            lane.store.commit(chunk.produced);
             lane.ready += chunk.produced;
         }
         lane.input_used += chunk.consumed;
@@ -2955,8 +2965,10 @@ public:
             }
             klass = doujin::follower_class(decision);
         }
-        const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
-        timer.done(done);
+        bool from_memory = false;
+        const auto done =
+            member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass, &from_memory);
+        timer.done(done, from_memory);
         if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
         sequential_ = done != 0;
@@ -2995,6 +3007,54 @@ file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const
                                               std::nullopt, role);
     return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
 }
+
+// The decoder's file during playback, through the start sets (start_sets.hpp): what earlier starts of this audio file
+// read before first audio and just after is served from memory; the rest comes from the file underneath and is learned
+// while the start is pending.
+class StartSetFile : public file_readonly {
+    struct Underneath {
+        file::ptr file;
+        abort_callback* abort = nullptr;
+        void seek(std::uint64_t at) { file->seek(at, *abort); }
+        std::size_t read(unsigned char* into, std::size_t size) { return file->read(into, size, *abort); }
+    };
+
+public:
+    StartSetFile(file::ptr inner, std::string key, std::uint64_t size) :
+        reader_(Underneath{inner}, std::move(key), size, doujin::start_sets()), inner_(std::move(inner)), size_(size) {}
+
+    t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
+        abort.check();
+        reader_.underneath().abort = &abort;
+        const doujin::timeline::ReadTimer timer;
+        const auto served = reader_.served();
+        const auto got = reader_.read(static_cast<unsigned char*>(buffer), bytes);
+        if (reader_.served() != served) timer.done(got, true);  // the file underneath counts its own reads
+        return got;
+    }
+    t_filesize get_size(abort_callback& abort) override { return inner_->get_size(abort); }
+    t_filesize get_position(abort_callback&) override { return reader_.position(); }
+    void seek(t_filesize at, abort_callback& abort) override {
+        abort.check();
+        if (!inner_->can_seek()) throw exception_io_object_not_seekable();
+        if (at > size_) throw exception_io_seek_out_of_range();
+        reader_.seek(at);
+    }
+    void reopen(abort_callback& abort) override { seek(0, abort); }
+    bool can_seek() override { return inner_->can_seek(); }
+    bool is_remote() override { return inner_->is_remote(); }
+    bool get_content_type(pfc::string_base& type) override { return inner_->get_content_type(type); }
+    t_filetimestamp get_timestamp(abort_callback& abort) override { return inner_->get_timestamp(abort); }
+    void stop_learning() { reader_.stop_learning(); }
+
+private:
+    doujin::StartSetReader<Underneath> reader_;
+    file::ptr inner_;
+    std::uint64_t size_;
+};
+
+// Decoded audio past a start that is still learned into its start set: the start region.
+constexpr double start_runway_seconds = 1.5;
 
 // Saved seek map of one FLAC image under the profile (tens of bytes per point).
 std::vector<doujin::flac::SeekPoint> load_seek_map(const std::filesystem::path& file, const doujin::flac::Metadata& meta) {
@@ -3166,14 +3226,16 @@ public:
         }
         t_size done = 0;
         if (member_) {
-            done = member_->read_at(position_, buffer, requested, abort, &budget_);
+            bool from_memory = false;
+            done = member_->read_at(position_, buffer, requested, abort, &budget_, false, false,
+                                    doujin::ReadClass::interactive, &from_memory);
+            timer.done(done, from_memory);
         } else {
             if (!stored_.is_valid()) stored_ = open_member_cursor(resource_, entry_, abort);
             stored_->seek(position_, abort);
-            done = stored_->read(buffer, requested, abort);
+            done = stored_->read(buffer, requested, abort);  // the stored cursor counts this read
         }
         position_ += done;
-        timer.done(done);
         return done;
     }
 
@@ -4227,6 +4289,8 @@ public:
         track_kbps_.reset();
         session_reused_ = start_known_ = link_remembered_ = false;
         decoded_seconds_ = 0;
+        start_set_key_.clear();
+        start_set_file_.release();
         if (playback_ && !sampling_) {
             sampling_ = true;
             PlayingSampler::get().decoder_started();
@@ -4282,6 +4346,8 @@ public:
                     console::print("DoujinStyle: ZIP layout requires the standard archive reader");
                 }
                 if (streaming) {
+                    start_set_key_ = descriptor_.url + "\n" + descriptor_.member + "\n" + std::to_string(entry->size) +
+                                     "\n" + std::to_string(entry->crc);
                     path = std::string(member_prefix) + locator + "/" + descriptor_.filename;
                     if (entry->method == 8 && playback_)
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
@@ -4373,6 +4439,7 @@ public:
                 console::print("DoujinStyle: archive playback read-ahead unavailable");
             }
         }
+        read_through_start_sets(source, abort);
         playback_stage("audio decoder open", [&] {
             input_entry::g_open_for_decoding(decoder, source, path.c_str(), abort, true);
         });
@@ -4417,6 +4484,10 @@ public:
         try {
             const bool more = run_decoder(chunk, abort);
             if (more) decoded_seconds_ += chunk.get_duration();
+            if (more && start_set_file_.is_valid() && (runway_seconds_ += chunk.get_duration()) >= start_runway_seconds) {
+                start_set_file_->stop_learning();
+                start_set_file_.release();
+            }
             if (steady && g_decode_effort > 0) record_headroom(decoded_before, std::chrono::steady_clock::now() - began);
             return more;
         } catch (const exception_aborted&) {
@@ -4534,9 +4605,24 @@ public:
         }
         return result;
     }
+    // During playback, the decoder reads its file through the start sets (StartSetFile).
+    void read_through_start_sets(file::ptr& source, abort_callback& abort) {
+        if (!playback_) return;
+        const auto size = source->get_size(abort);
+        auto key = start_set_key_.empty() ? descriptor_.url + "\n" + descriptor_.member + "\n" + std::to_string(size)
+                                          : start_set_key_;
+        start_set_file_ = fb2k::service_new<StartSetFile>(source, std::move(key), size == filesize_invalid ? UINT64_MAX : size);
+        source = start_set_file_;
+        runway_seconds_ = 0;
+    }
+
     void decode_seek(double seconds, abort_callback& abort) {
         const ReadingTrack reading(descriptor_path_);
         decoded_seconds_ = seconds;
+        if (!first_audio_ && start_set_file_.is_valid()) {  // the listener's seek, not part of a start
+            start_set_file_->stop_learning();
+            start_set_file_.release();
+        }
         if (budgeted_source_.is_valid() && budgeted_source_->can_seek()) budgeted_source_->permit_playback_reads();
         finish_unfinished_seek();
         seek_trace_.reset();
@@ -4657,6 +4743,7 @@ private:
         }
         const bool seekable = mode != doujin::StartupMode::sequential;
         input_decoder::ptr decoder;
+        read_through_start_sets(source, abort);
         playback_stage("audio decoder open", [&] {
             input_entry::g_open_for_decoding(decoder, source, budgeted_path_.c_str(), abort, true);
         });
@@ -4878,6 +4965,9 @@ private:
     bool start_pending_ = false, start_failed_ = false;  // a playback open not yet at its first audio
     StageTrace stage_trace_;  // the pending start's stages
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
+    std::string start_set_key_;     // the audio file and its revision, for the start sets
+    service_ptr_t<StartSetFile> start_set_file_;  // while the start's reads are still learned
+    double runway_seconds_ = 0;     // audio decoded since the start, while learning
     bool sampling_ = false;       // holds the playing sampler while this decoder plays
     bool link_remembered_ = false;  // a remembered direct link stood in for resolution
 
