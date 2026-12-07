@@ -15,12 +15,21 @@
 
 namespace doujin {
 
+// One server under a service (the per-host gate's key): its page or API (front end) or a download server.
+struct LiveServer {
+    std::string host;
+    std::size_t open = 0, limit = 0;
+    double waiting = 0;
+    bool content = true;
+};
+
 struct LiveHost {
     std::string name;
     std::optional<double> first_byte_new, first_byte_reused, throughput_new, throughput_reused, streamed;
-    std::size_t open = 0, limit = 0;  // requests in flight and the host's current limit
+    std::size_t open = 0, limit = 0;  // requests in flight and the host's current limit (a host without servers)
     double waiting = 0;               // seconds of back-off left
     std::uint64_t rate_limited = 0, server_errors = 0;
+    std::vector<LiveServer> servers;  // a service's front end and download servers, by the sessions that used them
 };
 
 struct LiveSnapshot {
@@ -47,11 +56,24 @@ inline std::vector<CacheGroup> live_groups(const LiveSnapshot& live) {
         row.held = "grid spacing " + size(grid_spacing_for(host.throughput_reused ? host.throughput_reused : host.throughput_new,
                                                            host.first_byte_reused ? host.first_byte_reused : host.first_byte_new));
         row.limit = std::to_string(host.open) + " of " + count_of(host.limit, "connection");
+        std::string servers;
+        if (!host.servers.empty()) {
+            std::size_t open = 0, downloads = 0;
+            for (const auto& server : host.servers) {
+                open += server.open;
+                downloads += server.content;
+                servers += dot + (server.content ? server.host : std::string("front end")) + ": " +
+                           std::to_string(server.open) + " of " + count_of(server.limit, "connection") +
+                           (server.waiting > 0 ? " (backing off " + seconds(server.waiting) + ")" : "");
+            }
+            row.limit = std::to_string(open) + " open" + dot + count_of(downloads, "download server");
+        }
         row.summary = (first.empty() ? std::string("first byte not measured yet") : "first byte " + first) +
                       (flow.empty() ? std::string() : dot + flow);
         row.details = "pushback: " + std::to_string(host.rate_limited) + " rate limited, " +
                       count_of(host.server_errors, "server error");
         if (host.waiting > 0) row.details += dot + "backing off " + seconds(host.waiting);
+        row.details += servers;
         row.writes = host.rate_limited + host.server_errors;
         row.write_label = "pushback events";
         hosts.rows.push_back(std::move(row));

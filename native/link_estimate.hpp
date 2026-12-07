@@ -107,6 +107,39 @@ private:
     std::map<std::string, Estimate> hosts_;
 };
 
+// Which service each server (the per-host gate's key) belongs to, learned from the session that sent a request to it:
+// a hoster's page or API requests are its front end, its content ranges its downloads; a server no hoster's session
+// used is its own origin. No domain lists.
+class Origins {
+public:
+    struct Seen {
+        std::string origin;
+        bool content = false;
+    };
+    void note(const std::string& server, const std::string& origin, bool content) {
+        std::lock_guard lock(mutex_);
+        servers_[server] = {origin.empty() ? server : origin, content};
+    }
+    std::string origin_of(const std::string& server) const {
+        std::lock_guard lock(mutex_);
+        const auto found = servers_.find(server);
+        return found == servers_.end() ? server : found->second.origin;
+    }
+    std::map<std::string, Seen> all() const {
+        std::lock_guard lock(mutex_);
+        return servers_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::map<std::string, Seen> servers_;
+};
+
+inline Origins& origins() {
+    static Origins servers;
+    return servers;
+}
+
 inline Registry& registry() {
     static Registry hosts;
     return hosts;

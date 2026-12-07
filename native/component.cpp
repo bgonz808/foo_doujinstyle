@@ -442,6 +442,7 @@ struct HttpResponse {
     bool new_connection = false;  // the first request on its connection
     std::string reuse_key;        // the host whose connection reuse is learned
     std::optional<doujin::ContentRange> mega_range;
+    bool content = false;          // a range of the file (else a page or API request)
 };
 
 #ifdef WINHTTP_OPTION_REQUEST_TIMES
@@ -755,7 +756,10 @@ public:
     RangeTransport(const std::string& url, const std::string& referrer, abort_callback& abort,
                    const MediaFireDownload* cached = nullptr) :
         url_(cached ? cached->url : url), referrer_(cached ? cached->referrer : referrer),
-        policy_(cached ? cached->policy : std::string{}) {
+        policy_(cached ? cached->policy : std::string{}),
+        origin_(cached || mediafire_share(url) ? doujin::stats::host_names[0]
+                : mega_share(url)              ? doujin::stats::host_names[1]
+                                               : "") {
         session_.value = WinHttpOpen(doujin::http_user_agent, doujin::live_smoke_enabled()?WINHTTP_ACCESS_TYPE_NO_PROXY:WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session_.value && !doujin::live_smoke_enabled() && GetLastError() == ERROR_INVALID_PARAMETER)
@@ -808,6 +812,7 @@ public:
                HttpResponse& response) const {
         response.trace = startup || trace_archive_requests.get();
         response.trace_context = "archive " + range;
+        response.content = true;
         if (mega_cipher_) {
             const auto span = as_io([&] { return doujin::mega_range(range, mega_size_); });
             response.mega_range = span;
@@ -902,6 +907,7 @@ private:
         response.slot.key = service != doujin::stats::Host::direct
                                 ? std::string(doujin::stats::host_names[static_cast<std::size_t>(service)])
                                 : lower_ascii(hostname(response.url));
+        doujin::link::origins().note(response.slot.key, origin_, response.content);  // whose server this is
         doujin::host::Settings settings;
         settings.connections = static_cast<std::size_t>(connections_per_host.get());
         doujin::host::gate().configure(settings);
@@ -1173,6 +1179,7 @@ private:
     mutable std::mutex cipher_mutex_;
     HttpCapabilities capabilities_{"WinHTTP defaults", doujin::http3::Version::http1_1};
     std::string url_, referrer_, policy_;
+    const std::string origin_;  // the hoster this link is for (its servers are its); empty for a direct link
     std::unique_ptr<MegaCipher> mega_cipher_;
     std::uint64_t mega_size_ = 0;
 };
@@ -5763,12 +5770,20 @@ doujin::LiveSnapshot doujin::live_snapshot() {
         host.throughput_reused = estimate.throughput(false);
     }
     const auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto servers = link::origins().all();
     for (const auto& seen : host::gate().snapshot(now)) {
-        auto& host = hosts[seen.key];
-        host.name = seen.key;
-        host.open = seen.open;
-        host.limit = seen.limit;
-        host.waiting = seen.waiting;
+        const auto found = servers.find(seen.key);
+        const auto origin = found == servers.end() ? seen.key : found->second.origin;
+        auto& host = hosts[origin];
+        host.name = origin;
+        if (origin == seen.key && (found == servers.end() || found->second.content)) {  // a direct link's own server
+            host.open = seen.open;
+            host.limit = seen.limit;
+            host.waiting = seen.waiting;
+        } else {
+            host.servers.push_back({seen.key, seen.open, seen.limit, seen.waiting,
+                                    found != servers.end() && found->second.content});
+        }
     }
     // Streamed throughput (median) and pushback come from the read log, by service (direct hosts together).
     for (auto& [key, host] : hosts) {
