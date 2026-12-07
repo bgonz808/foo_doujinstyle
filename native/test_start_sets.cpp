@@ -12,6 +12,7 @@ int main() {
     for (std::size_t i = 0; i < file.size(); ++i) file[i] = static_cast<unsigned char>(i * 31 + i / 977);
     const auto bytes = [&](std::size_t at, std::size_t size) { return std::span(file).subspan(at, size); };
     std::vector<unsigned char> out(100'000);
+    static_assert(StartSets::Limits{}.budget == 64 * 1024 * 1024 && StartSets::Limits{}.per_file == 8 * 1024 * 1024);
     {
         // A head and a tail read by one start serve the next; a read not wholly held is not served.
         StartSets sets(StartSets::Limits{1'000'000, 200'000});

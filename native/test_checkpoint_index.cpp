@@ -387,16 +387,22 @@ int main(int argc, char** argv) {
             if (learning) taken = stream.checkpoint(wanted);
         }
         assert(taken && taken->output >= wanted && taken->output <= target);
+        // Kept for the process, by the member's identity (any session of the same archive finds them).
         JumpPoints jumps;
-        constexpr std::uint64_t member = 4096, other = 8192;  // members by their archive offset
+        const auto member = doujin::member_key(40 * mib, entry);
+        auto moved = entry;
+        moved.offset += 1;
+        const auto other = doujin::member_key(40 * mib, moved);
+        assert(member != other && member != doujin::member_key(41 * mib, entry));
         jumps.remember(member, *taken);
-        const auto* point = jumps.at_or_before(member, target);
+        const auto point = jumps.at_or_before(member, target);
         assert(point && point->output == taken->output);
         assert(!jumps.at_or_before(member, wanted - 1) && !jumps.at_or_before(other, target));
-        decode(point, nullptr);  // restores there and inflates to the end, checking every byte
+        decode(&*point, nullptr);  // restores there and inflates to the end, checking every byte
         jumps.remember(member, *taken);  // the same jump again: kept once
         assert(jumps.size() == 1);
-        // Bounded for the session: the oldest go first.
+        // Bounded: the oldest go first.
+        static_assert(JumpPoints::most == 256);
         for (std::uint64_t at = 1; at <= JumpPoints::most; ++at)
             jumps.remember(other, {at * mib / 2, at * mib, 0, 0, 0, Bytes(doujin::deflate_window)});
         assert(jumps.size() == JumpPoints::most && !jumps.at_or_before(member, target));
