@@ -68,10 +68,15 @@ try {
 Write-Host 'SIZE-METRIC contracts passed'
 
 # Ship guard (owner direction 2026-12-04: "Anything Python should be caught in CI/CD"): a package
-# holds only the component DLLs and license texts, and no shipped binary carries a Python runtime
-# or interpreter hooks. build.ps1 runs it on every package it makes.
+# holds only the component DLLs, the catalog worker beside each (USER DECISION 2026-12-07, #179) and
+# license texts, and no shipped binary carries a Python runtime or interpreter hooks. build.ps1 runs
+# it on every package it makes.
 . (Join-Path $PSScriptRoot 'ship_guard.ps1')
-Test-DoujinShipEntries @('foo_doujinstyle.dll', 'x64/foo_doujinstyle.dll', 'arm64ec/foo_doujinstyle.dll', 'LICENSE.unrar')
+Test-DoujinShipEntries @('foo_doujinstyle.dll', 'x64/foo_doujinstyle.dll', 'arm64ec/foo_doujinstyle.dll', 'LICENSE.unrar',
+                         'foo_doujinstyle_worker.exe', 'x64/foo_doujinstyle_worker.exe', 'arm64ec/foo_doujinstyle_worker.exe')
+Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'x64/helper.exe') }
+Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'tools/foo_doujinstyle_worker.exe') }
+Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'x64/publish_references.exe') }
 Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'x64/helper.py') }
 Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'python314.dll') }
 Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'tools/run.exe') }
@@ -103,6 +108,12 @@ try {
     $tainted = Join-Path $guardScratch 'tainted.fb2k-component'
     & $writePackage $tainted @{ 'x64/foo_doujinstyle.dll' = 'MZ loads python3.dll'; 'LICENSE.unrar' = 'license' }
     Assert-Throws { Assert-DoujinShippedPackage -Package $tainted }
+    $worker = Join-Path $guardScratch 'worker.fb2k-component'
+    & $writePackage $worker @{ 'x64/foo_doujinstyle.dll' = 'MZ native'; 'x64/foo_doujinstyle_worker.exe' = 'MZ native' }
+    Assert-DoujinShippedPackage -Package $worker
+    $taintedWorker = Join-Path $guardScratch 'tainted-worker.fb2k-component'
+    & $writePackage $taintedWorker @{ 'x64/foo_doujinstyle.dll' = 'MZ native'; 'x64/foo_doujinstyle_worker.exe' = 'MZ runs python.exe' }
+    Assert-Throws { Assert-DoujinShippedPackage -Package $taintedWorker }
 } finally {
     Remove-Item -LiteralPath $guardScratch -Recurse -Force
 }

@@ -31,7 +31,10 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertEqual([n.get("Include") for n in shared.findall(".//" + NS + "ClCompile") if n.get("Include")],
                          ["sqlite_amalgamation.c"])
         self.assertEqual(shared.find(".//" + NS + "ConfigurationType").text, "StaticLibrary")
-        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreadedDLL")
+        # USER DECISION 2026-12-07 (#179): the worker carries a static C++ runtime (it runs outside foobar2000's
+        # folder, where the runtime foobar2000 ships is not found); its libraries match. No SQLite object links
+        # into the component DLL, which keeps the dynamic runtime.
+        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreaded")
         self.assertEqual(shared.find(".//" + NS + "ControlFlowGuard").text, "Guard")
         self.assertEqual(shared.find(".//" + NS + "SDLCheck").text, "true")
         self.assertEqual(shared.find(".//" + NS + "BufferSecurityCheck").text, "true")
@@ -59,7 +62,7 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         units = [Path(n.get("Include").replace("\\", "/")).name for n in shared.findall(".//" + NS + "ClCompile") if n.get("Include")]
         self.assertEqual(units, list(unrar_source.COMPILE))
         self.assertEqual(shared.find(".//" + NS + "ConfigurationType").text, "StaticLibrary")
-        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreadedDLL")
+        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreaded")  # the worker's (#179)
         self.assertEqual(shared.find(".//" + NS + "ControlFlowGuard").text, "Guard")
         self.assertEqual(shared.find(".//" + NS + "SDLCheck").text, "true")
         self.assertEqual(shared.find(".//" + NS + "BufferSecurityCheck").text, "true")
@@ -95,6 +98,69 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertTrue(any("/LTCG" in (e.text or "") and "!= 'ClangCL'" in e.get("Condition", "")
                             for e in root.findall(".//" + NS + "Link/" + NS + "AdditionalOptions")))
 
+    def test_worker_ships_under_the_component_name(self):
+        # USER DECISION 2026-12-07 (#179): the worker is foo_doujinstyle_worker.exe beside foo_doujinstyle.dll.
+        worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
+        self.assertEqual({e.text for e in worker.iter(NS + "TargetName")}, {"foo_doujinstyle_worker"})
+        links = [e.text or "" for e in worker.iter(NS + "AdditionalOptions") if "/PDBALTPATH:" in (e.text or "")]
+        self.assertEqual(len(links), 1)
+        self.assertIn("/PDBALTPATH:foo_doujinstyle_worker.pdb ", links[0])
+        component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
+        identity = [e.get("Command") for e in component.iter(NS + "Exec") if "embed_worker.py" in e.get("Command", "")]
+        self.assertEqual(len(identity), 1)
+        self.assertIn("$(OutDir)foo_doujinstyle_worker.exe", identity[0])
+        self.assertIn('L"foo_doujinstyle_worker.exe"', (ROOT / "search.cpp").read_text(encoding="utf-8"))
+
+    def test_binaries_name_themselves_to_windows(self):
+        # USER DECISIONS 2026-12-07 (#179): both binaries carry one version-info block. An unofficial interface to
+        # DoujinStyle, never presented as its product; the author and the project link are visible to whoever
+        # inspects the file or the process.
+        shared = (ROOT / "version_info.rc2").read_text(encoding="ascii")
+        self.assertIn('#include "doujinstyle_build_version.hpp"', shared)
+        self.assertIn("FILEVERSION DOUJIN_FILE_VERSION", shared)
+        self.assertIn("PRODUCTVERSION DOUJIN_FILE_VERSION", shared)
+        self.assertIn("FILETYPE DOUJIN_VI_FILETYPE", shared)
+        for key, value in (("ProductName", '"foo_doujinstyle"'), ("CompanyName", '"github.com/bgonz808"'),
+                           ("LegalCopyright", '"Copyright (c) 2026 Robert J Gonzales. MIT License."'),
+                           ("Comments", '"Not affiliated with DoujinStyle. https://github.com/bgonz808/foo_doujinstyle"'),
+                           ("FileDescription", "DOUJIN_VI_DESCRIPTION"), ("InternalName", "DOUJIN_VI_INTERNAL"),
+                           ("OriginalFilename", "DOUJIN_VI_ORIGINAL"),
+                           ("FileVersion", "DOUJIN_FULL_VERSION"), ("ProductVersion", "DOUJIN_PRODUCT_VERSION")):
+            self.assertIn(f'VALUE "{key}", {value}', shared)
+        binaries = (("publish_references.vcxproj", "worker_version.rc", "foo_doujinstyle catalog worker",
+                     "foo_doujinstyle_worker", "VFT_APP", "GenerateBuildIdentity"),
+                    ("foo_doujinstyle.vcxproj", "component_version.rc", "foo_doujinstyle foobar2000 component",
+                     "foo_doujinstyle", "VFT_DLL", "PackSearchWorker"))
+        for project, resource, description, internal, filetype, identity in binaries:
+            with self.subTest(project=project):
+                root = ET.parse(ROOT / project).getroot()
+                self.assertEqual([e.get("Include") for e in root.iter(NS + "ResourceCompile") if e.get("Include")],
+                                 [resource])
+                target = [t for t in root.findall(NS + "Target") if t.get("Name") == identity]
+                self.assertEqual(target[0].get("BeforeTargets"), "ClCompile;ResourceCompile")
+                wrapper = (ROOT / resource).read_text(encoding="ascii")
+                self.assertIn(f'#define DOUJIN_VI_DESCRIPTION "{description}"', wrapper)
+                self.assertIn(f'#define DOUJIN_VI_INTERNAL "{internal}"', wrapper)
+                extension = ".exe" if filetype == "VFT_APP" else ".dll"
+                self.assertIn(f'#define DOUJIN_VI_ORIGINAL "{internal}{extension}"', wrapper)
+                self.assertIn(f"#define DOUJIN_VI_FILETYPE {filetype}", wrapper)
+                self.assertIn('#include "version_info.rc2"', wrapper)
+        about = (ROOT / "component.cpp").read_text(encoding="utf-8")
+        self.assertIn('"Not affiliated with DoujinStyle."', about)
+        # USER DECISION 2026-12-07: say less; no invented terms (.djt references, indexing) in the description.
+        self.assertIn('"Browse DoujinStyle releases and charts, and play tracks streamed from supported remote archives.\\n"\n'
+                      '    "Open Library > Search DoujinStyle to start.\\n\\n"', about)
+        self.assertNotIn(".djt track references", about)
+        # USER DECISION 2026-12-07: one version line (the full build string and the architecture), the project link,
+        # the license; test builds say so.
+        self.assertIn('"Version: " DOUJIN_FULL_VERSION " (" DOUJIN_ABOUT_ARCH ")\\n"', about)
+        for gone in ('"Component: ', '"Project revision: ', '"Build: ', '"Architecture: ', '"Source kind: ',
+                     '"Git commit: ', '"Source SHA-256: ', '"Issues: ', "Standard component build",
+                     "(see repository LICENSE)"):
+            self.assertNotIn(gone, about)
+        self.assertIn('"License: MIT\\n"', about)
+        self.assertNotIn("DoujinStyle or foobar2000", about)
+
     def test_portable_sqlite_is_compiled_once(self):
         script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
         self.assertEqual(script.count("native/sqlite_amalgamation.c"), 1)
@@ -108,6 +174,10 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         # the rest of the component, the playback path, keeps /O2.
         worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
         self.assertEqual({e.text for e in worker.iter(NS + "Optimization")}, {"MinSpace"})
+        # USER DECISION 2026-12-07 (#179): the worker, whole-program optimised (73 KB smaller measured), with a
+        # static C++ runtime; the component keeps the dynamic runtime foobar2000 ships.
+        self.assertEqual({e.text for e in worker.iter(NS + "WholeProgramOptimization")}, {"true"})
+        self.assertEqual({e.text for e in worker.iter(NS + "RuntimeLibrary")}, {"MultiThreaded"})
         component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
         project_wide = [e.text for group in component.iter(NS + "ItemDefinitionGroup")
                         for e in group.iter(NS + "Optimization")]
@@ -115,6 +185,7 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         per_file = {item.get("Include"): opt.text for item in component.iter(NS + "ClCompile")
                     for opt in item.iter(NS + "Optimization") if item.get("Include")}
         self.assertEqual(per_file, {"search.cpp": "MinSpace"})
+        self.assertEqual({e.text for e in component.iter(NS + "RuntimeLibrary")}, {"MultiThreadedDLL"})
 
     def test_shipped_code_has_no_regex(self):
         # Owner direction 2026-12-04 ("we don't need regex"): MSVC's <regex> is large and the two

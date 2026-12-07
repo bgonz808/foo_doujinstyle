@@ -35,8 +35,8 @@ class DiagnosticTests(unittest.TestCase):
             payload = {"runs": [{"results": [{"ruleId": "BA2024",
                 "message": {"id": "Warning", "arguments": [
                     "The following modules were not compiled with /Qspectre: MSVCRT.lib,pfc.lib,component.obj"]}}]}]}
-            (folder / "x64-publish_references.exe.sarif").write_text(json.dumps(payload))
-            row = inspect_reports(folder)["targets"]["x64/publish_references.exe"]
+            (folder / "x64-foo_doujinstyle_worker.exe.sarif").write_text(json.dumps(payload))
+            row = inspect_reports(folder)["targets"]["x64/foo_doujinstyle_worker.exe"]
             self.assertEqual(row["finding_count"], 1)
             self.assertEqual(row["categories"].get("msvc_runtime"), 1)
             self.assertEqual(row["categories"].get("foobar_sdk"), 1)

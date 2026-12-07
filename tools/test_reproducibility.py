@@ -1,4 +1,5 @@
 """Portable evidence contracts, not actual Windows build qualification."""
+import hashlib
 from copy import deepcopy
 import struct
 import unittest
@@ -27,11 +28,11 @@ class ReproducibilityTests(unittest.TestCase):
         self.assertEqual(compare(self.a, self.b, self.ctx)["status"], "identical_observed_outputs")
 
     def test_binary_and_pdb_differences_are_not_conflated(self):
-        self.b["files"]["publish_references.pdb"]["sha256"] = "d"*64
+        self.b["files"]["foo_doujinstyle_worker.pdb"]["sha256"] = "d"*64
         result = compare(self.a, self.b, self.ctx)
         self.assertEqual(result["status"], "different_observed_outputs")
-        self.assertTrue(result["artifacts"]["publish_references.exe"]["equal"])
-        self.assertFalse(result["artifacts"]["publish_references.pdb"]["equal"])
+        self.assertTrue(result["artifacts"]["foo_doujinstyle_worker.exe"]["equal"])
+        self.assertFalse(result["artifacts"]["foo_doujinstyle_worker.pdb"]["equal"])
 
     def test_different_toolchain_reported_separately(self):
         self.b["known_inputs"]["tool"] = "2"
@@ -40,7 +41,7 @@ class ReproducibilityTests(unittest.TestCase):
     def test_replayed_or_incomplete_evidence_rejected(self):
         for mutate in (lambda b: b["context"].update(GITHUB_RUN_ATTEMPT="2"),
                        lambda b: b.update(replica="a"),
-                       lambda b: b["files"].pop("publish_references.pdb"),
+                       lambda b: b["files"].pop("foo_doujinstyle_worker.pdb"),
                        lambda b: b["source"].update(dirty=True)):
             b = deepcopy(self.b)
             mutate(b)
@@ -69,13 +70,16 @@ class ReproducibilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_source_receipt(before, after)
 
-    def test_worker_cannot_satisfy_dll_identity(self):
+    def test_worker_identity_in_dll_worker_beside_it(self):
+        # The DLL carries the worker's SHA-256 and its own source markers; the worker ships beside it (#179).
         source = {"git_commit": "a"*40, "source_sha256": "b"*64, "version": "0.2.0-dev.307+g" + "a"*12}
         markers = b"|".join(value.encode("ascii") for value in source.values())
         worker = b"MZworker|" + markers
-        dll = b"MZdll|" + markers + b"|" + worker
+        dll = b"MZdll|" + markers + b"|" + hashlib.sha256(worker).digest()
         verify_embedded_identity(dll, worker, source)
-        for bad in (b"MZdll|" + worker, dll + worker):
+        for bad in (b"MZdll|" + hashlib.sha256(worker).digest(),  # no source markers of its own
+                    b"MZdll|" + markers,                          # no worker identity
+                    dll + worker):                                # the worker inside it
             with self.assertRaises(ValueError):
                 verify_embedded_identity(bad, worker, source)
 

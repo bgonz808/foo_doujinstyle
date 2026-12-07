@@ -1,0 +1,6 @@
+// Version info for the catalog worker; the block is shared (version_info.rc2).
+#define DOUJIN_VI_DESCRIPTION "foo_doujinstyle catalog worker"
+#define DOUJIN_VI_INTERNAL "foo_doujinstyle_worker"
+#define DOUJIN_VI_ORIGINAL "foo_doujinstyle_worker.exe"
+#define DOUJIN_VI_FILETYPE VFT_APP
+#include "version_info.rc2"

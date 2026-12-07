@@ -167,7 +167,7 @@ def measure_link(tool, bundle, out, sdk_bin, component=False, llvm=None):
     system = windows_system_root(env)
     require(system.is_absolute() and (system/"System32").is_dir(), "Invalid Windows system root")
     env["PATH"] = os.pathsep.join(map(str,(tool.parent,sdk_bin,system/"System32",system)))
-    stem='foo_doujinstyle' if component else 'publish_references'
+    stem='foo_doujinstyle' if component else 'foo_doujinstyle_worker'
     exe=out/(stem+('.dll' if component else '.exe'))
     pdb=out/(stem+'.pdb')
     selected={name:flags for name,flags in PDB_PROFILES.items()

@@ -88,7 +88,7 @@ foreach ($name in @('sdk','sqlite-lib')) {
         }
     }
 }
-$env:DOUJINSTYLE_TEST_PUBLISHER = (Resolve-Path 'native/build/x64/publish_references.exe').Path
+$env:DOUJINSTYLE_TEST_PUBLISHER = (Resolve-Path 'native/build/x64/foo_doujinstyle_worker.exe').Path
 & $env:DOUJINSTYLE_TEST_PUBLISHER --version
 if ($LASTEXITCODE -ne 0) { throw 'Warm native worker failed' }
 & py -3 -m unittest -v native.test_catalog_index_plan_ipc.NativeIndexPlanTests

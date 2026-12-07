@@ -25,6 +25,8 @@
   <PropertyGroup>
     <OutDir>$(MSBuildProjectDirectory)\build\$(Platform)\</OutDir>
     <IntDir>$(MSBuildProjectDirectory)\build\publisher-obj\$(Platform)\</IntDir>
+    <!-- Ships beside foo_doujinstyle.dll under the component's name (#179). -->
+    <TargetName>foo_doujinstyle_worker</TargetName>
   </PropertyGroup>
   <PropertyGroup>
     <!-- Keep MSVC TU parallelism bounded; MSBuild separately schedules project references. -->
@@ -38,7 +40,8 @@
       <TreatWarningAsError>true</TreatWarningAsError>
       <ExceptionHandling>Sync</ExceptionHandling>
       <Optimization>MinSpace</Optimization>
-      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <WholeProgramOptimization Condition="'$(PlatformToolset)' != 'ClangCL'">true</WholeProgramOptimization>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <!-- Research profile only; production keeps /Zi. -->
       <DebugInformationFormat Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(DOUJIN_WORKER_REPRO)' == '1' and '$(Platform)' == 'x64' and '$(PlatformToolset)' == 'v143' and '$(DoujinWorkerRepro)' == 'mapped-z7'">OldStyle</DebugInformationFormat>
@@ -63,7 +66,7 @@
       <!-- Private, disposable same-job linker replay; never enabled in production. -->
       <AdditionalOptions Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(DoujinStageReplayDir)' != '' and '$(Platform)' == 'x64' and '$(PlatformToolset)' == 'v143'">/LINKREPRO:&quot;$(DoujinStageReplayDir)&quot; %(AdditionalOptions)</AdditionalOptions>
       <!-- Keep real full symbols and optimization. Do not rewrite linked bytes. -->
-      <AdditionalOptions Condition="'$(PlatformToolset)' != 'ClangCL'">/Brepro /DEBUG:FULL /INCREMENTAL:NO /PDBALTPATH:publish_references.pdb %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(PlatformToolset)' != 'ClangCL'">/Brepro /DEBUG:FULL /INCREMENTAL:NO /PDBALTPATH:foo_doujinstyle_worker.pdb %(AdditionalOptions)</AdditionalOptions>
       <OptimizeReferences>true</OptimizeReferences>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <CETCompat Condition="'$(Platform)' == 'x64'">true</CETCompat>
@@ -81,6 +84,9 @@
       <AdditionalDependencies>shlwapi.lib;winhttp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalDependencies Condition="'$(DoujinVerifiedSqlitePilot)' == 'true'">$(MSBuildProjectDirectory)\build\shared-lib\$(Platform)\doujinstyle_sqlite.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\build\generated\$(Platform);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="publish_references.cpp" />
@@ -90,6 +96,7 @@
     <ClCompile Include="rar_unpack.cpp">
       <AdditionalOptions>/external:I &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot; /external:W0 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ResourceCompile Include="worker_version.rc" />
     <ClCompile Include="third_party\utf8proc\utf8proc.c">
       <WarningLevel>Level3</WarningLevel>
       <TreatWarningAsError>false</TreatWarningAsError>
@@ -120,7 +127,7 @@
   <Target Name="PrepareWorkerUnrar" BeforeTargets="ClCompile">
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\unrar_source.py&quot; &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot;" />
   </Target>
-  <Target Name="GenerateBuildIdentity" BeforeTargets="ClCompile">
+  <Target Name="GenerateBuildIdentity" BeforeTargets="ClCompile;ResourceCompile">
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\..\tools\build_identity.py&quot; --header &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\doujinstyle_build_version.hpp&quot;" />
   </Target>
   <Target Name="EmitSourceLink" BeforeTargets="Link" Condition="'$(DoujinSourceLink)' == 'true'">

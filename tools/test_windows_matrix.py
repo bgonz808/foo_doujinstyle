@@ -1,4 +1,5 @@
 """Synthetic exact-run assembly contracts, not a Windows runtime claim."""
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,7 +7,7 @@ import unittest
 import os
 from unittest.mock import patch
 from zipfile import ZipFile
-from tools.windows_matrix import (ARCHES, BINARIES, MEMBERS, LICENSES, ANALYZER_HASHES,
+from tools.windows_matrix import (ARCHES, BINARIES, MEMBERS, WORKER_MEMBERS, LICENSES, ANALYZER_HASHES,
                                   ANALYSIS_UNITS, context, seal, aggregate)
 from tools.binskim_evidence import write_json, digest
 from tools.attestation_gate import validate
@@ -55,11 +56,12 @@ class WindowsMatrixTests(unittest.TestCase):
             pe[64:68] = b"PE" + bytes(2)
             pe[68:70] = EXPECTED[arch].to_bytes(2, "little")
             worker = bytes(pe) + arch.encode()
-            dll = bytes(pe) + worker
+            dll = bytes(pe) + hashlib.sha256(worker).digest()  # the worker ships beside it (#179)
             (dest / BINARIES[0]).write_bytes(dll)
             (dest / BINARIES[1]).write_bytes(worker)
             with ZipFile(build / "lane.fb2k-component", "w") as z:
                 z.writestr(MEMBERS[arch], dll)
+                z.writestr(WORKER_MEMBERS[arch], worker)
             reports = self.root / ("reports-" + arch)
             for name in BINARIES:
                 write_json(reports / f"{arch}-{name}.sarif", {"version": "2.1.0", "runs": [{

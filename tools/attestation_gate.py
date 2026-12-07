@@ -101,15 +101,20 @@ def validate(root: Path, package_dir: Path, evidence_dir: Path,
                      and safe_file.is_file()
                      and checksum(safe_file) == scan.get("sanitized_sha256"),
                      "Unverified PE/SARIF record " + arch + "/" + name)
-        required(rows[f"{arch}/foo_doujinstyle.dll"].get("embedded_worker_match") is True,
-                 "Embedded worker does not match scanned helper " + arch)
-    # Independently bind actual packaged DLL members to the scanned hashes.
-    from tools.windows_matrix import MEMBERS
+        required(rows[f"{arch}/foo_doujinstyle.dll"].get("worker_identity_match") is True,
+                 "Component does not carry the scanned worker's identity " + arch)
+    # Independently bind actual packaged DLL and worker members (#179) to the scanned hashes.
+    from tools.windows_matrix import MEMBERS, WORKER_MEMBERS
     with ZipFile(pkg) as archive:
         names = archive.namelist()
-        required(len(names) == len(set(names)) and {n for n in names if n.lower().endswith(".dll")} == set(MEMBERS.values()), "Package member set mismatch")
+        required(len(names) == len(set(names)) and {n for n in names if n.lower().endswith(".dll")} == set(MEMBERS.values())
+                 and {n for n in names if n.lower().endswith(".exe")} == set(WORKER_MEMBERS.values()),
+                 "Package member set mismatch")
         for arch, member in MEMBERS.items():
             required(sha256(archive.read(member)).hexdigest() == rows[f"{arch}/foo_doujinstyle.dll"]["sha256"], "Packaged DLL digest mismatch")
+        for arch, member in WORKER_MEMBERS.items():
+            required(sha256(archive.read(member)).hexdigest() == rows[f"{arch}/foo_doujinstyle_worker.exe"]["sha256"],
+                     "Packaged worker digest mismatch")
     matrix = manifest.get("matrix")
     if matrix is not None:
         import os

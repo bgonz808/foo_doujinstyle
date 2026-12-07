@@ -87,9 +87,13 @@
       <AdditionalDependencies>$(FoobarSdkRoot)\foobar2000\shared\shared-$(Platform).lib;Comdlg32.lib;Comctl32.lib;Shell32.lib;Shlwapi.lib;Ole32.lib;Uuid.lib;UxTheme.lib;Windowscodecs.lib;Winhttp.lib;Bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalDependencies Condition="'$(DoujinVerifiedSqlitePilot)' == 'true'">$(MSBuildProjectDirectory)\build\shared-lib\$(Platform)\doujinstyle_sqlite.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\build\generated\$(Platform);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="component.cpp" />
+    <ResourceCompile Include="component_version.rc" />
     <ClCompile Include="host_trace_etw.cpp" Condition="'$(DoujinE2ETrace)' == 'true'" />
     <ClCompile Include="host_pcm_observer.cpp" Condition="'$(DoujinE2ETrace)' == 'true'" />
     <ClCompile Include="descriptor.cpp" />
@@ -130,11 +134,11 @@
   <Target Name="CheckFoobarSdk" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('$(FoobarSdkRoot)\foobar2000\SDK\foobar2000.h')" Text="Set FoobarSdkRoot to the extracted foobar2000 SDK root." />
   </Target>
-  <Target Name="PackSearchWorker" BeforeTargets="ClCompile">
+  <Target Name="PackSearchWorker" BeforeTargets="ClCompile;ResourceCompile">
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\..\tools\build_identity.py&quot; --header &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\doujinstyle_build_version.hpp&quot;" />
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\sqlite_source.py&quot; &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\sqlite&quot;" />
     <MSBuild Projects="$(MSBuildProjectDirectory)\publish_references.vcxproj" Targets="Build" />
-    <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\embed_worker.py&quot; &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\native_worker_payload.inc&quot; &quot;$(OutDir)publish_references.exe&quot;" />
+    <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\embed_worker.py&quot; &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\native_worker_identity.inc&quot; &quot;$(OutDir)foo_doujinstyle_worker.exe&quot;" />
   </Target>
   <Target Name="EmitSourceLink" BeforeTargets="Link" Condition="'$(DoujinSourceLink)' == 'true'">
     <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\..\tools\source_link.py&quot; --repo-root &quot;$(MSBuildProjectDirectory)\..&quot; --output &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\sourcelink-$(MSBuildProjectName).json&quot;" />

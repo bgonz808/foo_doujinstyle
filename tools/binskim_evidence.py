@@ -175,16 +175,18 @@ def collect(build: Path, reports: Path, baseline: Path, policy: Path,
         dll = build / arch / BINARIES[0]
         worker = build / arch / BINARIES[1]
         if dll.is_file() and worker.is_file():
-            try:
-                match = worker.stat().st_size > 256 and worker.read_bytes() in dll.read_bytes()
-                targets[f"{arch}/{BINARIES[0]}"]["embedded_worker_match"] = match
+            try:  # the DLL carries the worker's SHA-256; the worker ships beside it, never inside (#179)
+                worker_bytes, image = worker.read_bytes(), dll.read_bytes()
+                match = (len(worker_bytes) > 256 and hashlib.sha256(worker_bytes).digest() in image
+                         and worker_bytes not in image)
+                targets[f"{arch}/{BINARIES[0]}"]["worker_identity_match"] = match
                 if not match:
-                    reasons.add("embedded_worker_mismatch")
+                    reasons.add("worker_identity_mismatch")
             except OSError:
-                targets[f"{arch}/{BINARIES[0]}"]["embedded_worker_match"] = None
-                reasons.add("embedded_worker_unverified")
+                targets[f"{arch}/{BINARIES[0]}"]["worker_identity_match"] = None
+                reasons.add("worker_identity_unverified")
         else:
-            targets[f"{arch}/{BINARIES[0]}"]["embedded_worker_match"] = None
+            targets[f"{arch}/{BINARIES[0]}"]["worker_identity_match"] = None
 
     accepted_found = 0
     advisory = 0

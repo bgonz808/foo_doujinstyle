@@ -1,0 +1,6 @@
+// Version info for the component DLL; the block is shared (version_info.rc2).
+#define DOUJIN_VI_DESCRIPTION "foo_doujinstyle foobar2000 component"
+#define DOUJIN_VI_INTERNAL "foo_doujinstyle"
+#define DOUJIN_VI_ORIGINAL "foo_doujinstyle.dll"
+#define DOUJIN_VI_FILETYPE VFT_DLL
+#include "version_info.rc2"

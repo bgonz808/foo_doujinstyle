@@ -16,14 +16,16 @@ from e2e.host.runner import checked_digest,sha256,QualificationError
 from e2e.host.native_export import verify_exporter
 
 MEMBER="x64/foo_doujinstyle.dll"
+WORKER="x64/foo_doujinstyle_worker.exe"  # beside the DLL (#179)
 LICENSES=("LICENSE.nlohmann-json","LICENSE.utf8proc","LICENSE.unrar")
-EXPECTED=sorted((*LICENSES,MEMBER))
+EXPECTED=sorted((*LICENSES,MEMBER,WORKER))
 def package_dll(package):
     if not package.name.endswith("-e2e-trace.fb2k-component"):
         raise QualificationError("Test-only package required")
     with ZipFile(package) as z:
-        if sorted(z.namelist())!=EXPECTED or not 0<z.getinfo(MEMBER).file_size<=128*1024**2:
+        if sorted(z.namelist())!=EXPECTED or not all(0<z.getinfo(n).file_size<=128*1024**2 for n in (MEMBER,WORKER)):
             raise QualificationError("Unexpected test package members")
+        z.read(WORKER)  # CRC validation; no extraction
         for name in LICENSES:
             if not 0<z.getinfo(name).file_size<=64*1024:
                 raise QualificationError("Invalid license member size")

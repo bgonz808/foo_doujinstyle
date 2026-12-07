@@ -1,10 +1,12 @@
 # What a package may ship (owner direction 2026-12-04: "Anything Python should be caught in
-# CI/CD"): the component DLL for each architecture and license texts, and no shipped binary may
-# carry a Python runtime or interpreter hooks. native/build.ps1 asserts this on every package.
+# CI/CD"): the component DLL for each architecture, the catalog worker beside it (#179) and license
+# texts, and no shipped binary may carry a Python runtime or interpreter hooks. native/build.ps1
+# asserts this on every package.
 
 function Test-DoujinShipEntries([string[]]$Names) {
     foreach ($name in $Names) {
-        if ($name -cnotmatch '^((x64|arm64ec)/)?foo_doujinstyle\.dll$' -and $name -cnotmatch '^LICENSE\.[A-Za-z0-9.-]+$') {
+        if ($name -cnotmatch '^((x64|arm64ec)/)?(foo_doujinstyle\.dll|foo_doujinstyle_worker\.exe)$' -and
+            $name -cnotmatch '^LICENSE\.[A-Za-z0-9.-]+$') {
             throw "Package entry not allowed to ship: $name"
         }
     }
@@ -29,7 +31,7 @@ function Assert-DoujinShippedPackage([string]$Package) {
         try {
             Test-DoujinShipEntries @($zip.Entries | ForEach-Object { $_.FullName })
             foreach ($entry in $zip.Entries) {
-                if ($entry.FullName -notlike '*.dll') { continue }
+                if ($entry.FullName -notlike '*.dll' -and $entry.FullName -notlike '*.exe') { continue }
                 $reader = $entry.Open()
                 try {
                     $buffer = [IO.MemoryStream]::new()

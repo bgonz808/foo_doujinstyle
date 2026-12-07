@@ -1,4 +1,5 @@
 """Sanitized, observational reproducibility pilot; never a release approval."""
+import hashlib
 import argparse
 from hashlib import sha256
 import json
@@ -17,8 +18,8 @@ from tools.windows_matrix import validate_runtime
 from tools.symbol_identity import verify_pair
 from tools.reproducibility_detail import archive_detail, pdb_detail, coff_detail
 
-FILES = ("foo_doujinstyle.dll", "publish_references.exe",
-         "foo_doujinstyle.pdb", "publish_references.pdb", "component")
+FILES = ("foo_doujinstyle.dll", "foo_doujinstyle_worker.exe",
+         "foo_doujinstyle.pdb", "foo_doujinstyle_worker.pdb", "component")
 HEX = re.compile(r"[0-9a-f]{64}")
 SDK = "d4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26"
 
@@ -81,14 +82,13 @@ def verify_source_receipt(before, after):
 
 
 def verify_embedded_identity(dll, worker, source):
-    # Check the DLL outside the embedded worker bytes, so a correct worker
-    # cannot accidentally satisfy the DLL's attribution check.
-    require(dll.count(worker) == 1, "Embedded worker missing or ambiguous")
-    independent_dll = dll.replace(worker, b"", 1)
+    # The DLL carries the worker's SHA-256, never the worker (it ships beside the DLL, #179); each binary carries
+    # its own source markers.
+    require(worker not in dll, "Worker executable embedded in the component")
+    require(hashlib.sha256(worker).digest() in dll, "Worker identity missing from the component")
     for key in ("git_commit", "source_sha256", "version"):
         marker = source[key].encode("ascii")
-        require(marker in worker and marker in independent_dll,
-                "Missing independent binary source marker: " + key)
+        require(marker in worker and marker in dll, "Missing independent binary source marker: " + key)
 
 
 def capture(root, build, runtime, replica, before, inventory, lock_verdict):
@@ -119,7 +119,9 @@ def capture(root, build, runtime, replica, before, inventory, lock_verdict):
     require(len(packages) == 1, "Expected one architecture package")
     with ZipFile(packages[0]) as archive:
         dlls = [name for name in archive.namelist() if name.endswith(".dll")]
-        require(dlls == ["x64/foo_doujinstyle.dll"] and archive.read(dlls[0]) == dll,
+        workers = [name for name in archive.namelist() if name.endswith(".exe")]
+        require(dlls == ["x64/foo_doujinstyle.dll"] and archive.read(dlls[0]) == dll
+                and workers == ["x64/foo_doujinstyle_worker.exe"] and archive.read(workers[0]) == worker,
                 "Component package differs")
     records["component"] = digest(packages[0])
     sqlite = build / "shared-lib" / "x64" / "doujinstyle_sqlite.lib"

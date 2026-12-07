@@ -4,7 +4,7 @@
 
 Build security and release authorization are different trust decisions.
 PR #40 established mandatory Win32, x64, and ARM64EC /Qspectre + BinSkim gates
-for the component DLL and embedded native worker (six PE files).
+for the component DLL and the native worker shipped beside it (six PE files; #179).
 
 PR #31 now adds **CI build provenance only**. The existing read-only Windows
 `component` job is the required merge check. A separate Linux
@@ -23,7 +23,7 @@ workflow run. Two signed attestations are produced:
 
 The predicate is fail-closed: source Git SHA and source-content digest,
 full component version, build run ID, package checksum, 6/6 completed
-sanitized SARIF scans, scanned package contents, embedded worker bytes,
+sanitized SARIF scans, scanned package contents (DLLs and workers), the worker identity each DLL carries,
 BA2024 blocking policy and exception-free baseline hashes all match.
 It also binds the SHA256 of the **partial four-component SPDX 2.3 source
 input inventory**. These checks run before signatures are minted.

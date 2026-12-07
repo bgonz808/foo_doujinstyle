@@ -1,6 +1,8 @@
 """Offline negative and redaction tests for failure-resilient BinSkim evidence."""
 from __future__ import annotations
 
+import hashlib
+
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,16 +32,17 @@ class BinSkimEvidenceTests(unittest.TestCase):
         self.version.write_text("0.0.94\n", encoding="utf-8")
         self.secret = "SECRET_456_PASSWORD"
         self.worker = b"MZ" + bytes(range(256)) * 2
-        self.dll = b"MZ" + b"A" * 400 + self.worker + b"B" * 400
+        # The DLL carries the worker's SHA-256; the worker ships beside it (#179).
+        self.dll = b"MZ" + b"A" * 400 + hashlib.sha256(self.worker).digest() + b"B" * 400
         with ZipFile(self.build / "foo-v0.0.94.fb2k-component", "w") as package:
             for arch in ARCHES:
                 folder = self.build / arch
                 folder.mkdir()
                 (folder / BINARIES[0]).write_bytes(self.dll)
                 (folder / BINARIES[1]).write_bytes(self.worker)
-                name = ("" if arch == "Win32" else
-                        ("x64/" if arch == "x64" else "arm64ec/")) + BINARIES[0]
-                package.writestr(name, self.dll)
+                prefix = "" if arch == "Win32" else ("x64/" if arch == "x64" else "arm64ec/")
+                package.writestr(prefix + BINARIES[0], self.dll)
+                package.writestr(prefix + BINARIES[1], self.worker)
                 for binary in BINARIES:
                     target = f"{arch}/{binary}"
                     self.make_report(target)
@@ -79,7 +82,7 @@ class BinSkimEvidenceTests(unittest.TestCase):
         self.assertEqual(manifest["source_commit"], "a" * 40)
         self.assertEqual(manifest["ci_run_id"], "123456789")
         self.assertTrue(manifest["package"]["content_verified"])
-        self.assertTrue(all(manifest["targets"][f"{arch}/foo_doujinstyle.dll"]["embedded_worker_match"]
+        self.assertTrue(all(manifest["targets"][f"{arch}/foo_doujinstyle.dll"]["worker_identity_match"]
                             for arch in ARCHES))
         self.assertTrue(all(item["sarif"]["raw_sha256"] and item["sarif"]["sanitized_sha256"]
                             for item in manifest["targets"].values()))
@@ -89,8 +92,16 @@ class BinSkimEvidenceTests(unittest.TestCase):
         self.assertNotIn("C:/private", evidence_text)
         self.assertNotIn("commandLine", evidence_text)
 
+    def test_worker_embedded_whole_or_unidentified_fails(self):
+        for dll in (b"MZ" + b"A" * 400 + hashlib.sha256(self.worker).digest() + self.worker,
+                    b"MZ" + b"A" * 800):
+            (self.build / "x64" / BINARIES[0]).write_bytes(dll)
+            verdict = self.gather()
+            self.assertEqual(verdict["status"], "fail")
+            self.assertIn("worker_identity_mismatch", verdict["reasons"])
+
     def test_missing_sarif_keeps_bundle_and_fails(self):
-        (self.reports / "ARM64EC-publish_references.exe.sarif").unlink()
+        (self.reports / "ARM64EC-foo_doujinstyle_worker.exe.sarif").unlink()
         verdict = self.gather()
         self.assertEqual(verdict["status"], "fail")
         self.assertEqual(verdict["complete_scans"], 5)
@@ -114,7 +125,7 @@ class BinSkimEvidenceTests(unittest.TestCase):
         self.assertEqual(verdict["findings"]["by_rule"], {"BA2024": 1})
 
     def test_ltcg_is_advisory_not_risk_acceptance(self):
-        self.make_report("ARM64EC/publish_references.exe", failure="BA6006")
+        self.make_report("ARM64EC/foo_doujinstyle_worker.exe", failure="BA6006")
         verdict = self.gather()
         self.assertEqual(verdict["status"], "pass")
         self.assertEqual(verdict["findings"]["advisory"], 1)
@@ -134,7 +145,7 @@ class BinSkimEvidenceTests(unittest.TestCase):
         self.assertIn("package_mismatch", verdict["reasons"])
 
     def test_missing_binary_fails_without_breaking_collection(self):
-        (self.build / "Win32/publish_references.exe").unlink()
+        (self.build / "Win32/foo_doujinstyle_worker.exe").unlink()
         verdict = self.gather()
         self.assertEqual(verdict["status"], "fail")
         self.assertIn("missing_binary", verdict["reasons"])

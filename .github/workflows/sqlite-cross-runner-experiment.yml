@@ -68,10 +68,10 @@ jobs:
           if ($link.Count -ne 1) { throw 'Pinned linker unavailable' }
           py -3 tools/verify_pe_targets.py --build-dir native/build --require $env:TARGET_ARCH --link-exe $link[0]
           if ($LASTEXITCODE -ne 0) { throw 'PE architecture failed' }
-          py -3 -c "from pathlib import Path; import os,hashlib; from zipfile import ZipFile; b=Path('native/build'); a=os.environ['TARGET_ARCH']; d=b/a; dll=(d/'foo_doujinstyle.dll').read_bytes(); worker=(d/'publish_references.exe').read_bytes(); assert len(worker)>256 and worker in dll; p=list(b.glob('*.fb2k-component')); assert len(p)==1; z=ZipFile(p[0]); names=[n for n in z.namelist() if n.endswith('.dll')]; expected={'Win32':'foo_doujinstyle.dll','x64':'x64/foo_doujinstyle.dll','ARM64EC':'arm64ec/foo_doujinstyle.dll'}; assert names==[expected[a]] and z.read(names[0])==dll; print('MATRIX-METRIC arch='+a+' dll_sha256='+hashlib.sha256(dll).hexdigest()+' worker_sha256='+hashlib.sha256(worker).hexdigest())"
+          py -3 -c "from pathlib import Path; import os,hashlib; from zipfile import ZipFile; b=Path('native/build'); a=os.environ['TARGET_ARCH']; d=b/a; dll=(d/'foo_doujinstyle.dll').read_bytes(); worker=(d/'foo_doujinstyle_worker.exe').read_bytes(); assert len(worker)>256 and hashlib.sha256(worker).digest() in dll and worker not in dll; p=list(b.glob('*.fb2k-component')); assert len(p)==1; z=ZipFile(p[0]); prefix={'Win32':'','x64':'x64/','ARM64EC':'arm64ec/'}[a]; names=sorted(n for n in z.namelist() if n.endswith(('.dll','.exe'))); assert names==[prefix+'foo_doujinstyle.dll',prefix+'foo_doujinstyle_worker.exe'] and z.read(prefix+'foo_doujinstyle.dll')==dll and z.read(prefix+'foo_doujinstyle_worker.exe')==worker; print('MATRIX-METRIC arch='+a+' dll_sha256='+hashlib.sha256(dll).hexdigest()+' worker_sha256='+hashlib.sha256(worker).hexdigest())"
           if ($LASTEXITCODE -ne 0) { throw 'Package/worker binding failed' }
           if ($env:TARGET_ARCH -ne 'ARM64EC') {
-            $env:DOUJINSTYLE_TEST_PUBLISHER = (Resolve-Path "native/build/$env:TARGET_ARCH/publish_references.exe").Path
+            $env:DOUJINSTYLE_TEST_PUBLISHER = (Resolve-Path "native/build/$env:TARGET_ARCH/foo_doujinstyle_worker.exe").Path
             & $env:DOUJINSTYLE_TEST_PUBLISHER --version
             if ($LASTEXITCODE -ne 0) { throw 'Worker execution failed' }
             py -3 -m unittest -v native.test_catalog_index_plan_ipc.NativeIndexPlanTests
@@ -170,10 +170,10 @@ jobs:
           if ($link.Count -ne 1) { throw 'Pinned linker unavailable' }
           py -3 tools/verify_pe_targets.py --build-dir native/build --require $env:TARGET_ARCH --link-exe $link[0]
           if ($LASTEXITCODE -ne 0) { throw 'PE architecture failed' }
-          py -3 -c "from pathlib import Path; import os,hashlib; from zipfile import ZipFile; b=Path('native/build'); a=os.environ['TARGET_ARCH']; d=b/a; dll=(d/'foo_doujinstyle.dll').read_bytes(); worker=(d/'publish_references.exe').read_bytes(); assert len(worker)>256 and worker in dll; p=list(b.glob('*.fb2k-component')); assert len(p)==1; z=ZipFile(p[0]); names=[n for n in z.namelist() if n.endswith('.dll')]; expected={'Win32':'foo_doujinstyle.dll','x64':'x64/foo_doujinstyle.dll','ARM64EC':'arm64ec/foo_doujinstyle.dll'}; assert names==[expected[a]] and z.read(names[0])==dll; print('MATRIX-METRIC arch='+a+' dll_sha256='+hashlib.sha256(dll).hexdigest()+' worker_sha256='+hashlib.sha256(worker).hexdigest())"
+          py -3 -c "from pathlib import Path; import os,hashlib; from zipfile import ZipFile; b=Path('native/build'); a=os.environ['TARGET_ARCH']; d=b/a; dll=(d/'foo_doujinstyle.dll').read_bytes(); worker=(d/'foo_doujinstyle_worker.exe').read_bytes(); assert len(worker)>256 and hashlib.sha256(worker).digest() in dll and worker not in dll; p=list(b.glob('*.fb2k-component')); assert len(p)==1; z=ZipFile(p[0]); prefix={'Win32':'','x64':'x64/','ARM64EC':'arm64ec/'}[a]; names=sorted(n for n in z.namelist() if n.endswith(('.dll','.exe'))); assert names==[prefix+'foo_doujinstyle.dll',prefix+'foo_doujinstyle_worker.exe'] and z.read(prefix+'foo_doujinstyle.dll')==dll and z.read(prefix+'foo_doujinstyle_worker.exe')==worker; print('MATRIX-METRIC arch='+a+' dll_sha256='+hashlib.sha256(dll).hexdigest()+' worker_sha256='+hashlib.sha256(worker).hexdigest())"
           if ($LASTEXITCODE -ne 0) { throw 'Package/worker binding failed' }
           if ($env:TARGET_ARCH -ne 'ARM64EC') {
-            $env:DOUJINSTYLE_TEST_PUBLISHER = (Resolve-Path "native/build/$env:TARGET_ARCH/publish_references.exe").Path
+            $env:DOUJINSTYLE_TEST_PUBLISHER = (Resolve-Path "native/build/$env:TARGET_ARCH/foo_doujinstyle_worker.exe").Path
             & $env:DOUJINSTYLE_TEST_PUBLISHER --version
             if ($LASTEXITCODE -ne 0) { throw 'Worker execution failed' }
             py -3 -m unittest -v native.test_catalog_index_plan_ipc.NativeIndexPlanTests
