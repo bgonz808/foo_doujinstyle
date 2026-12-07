@@ -38,7 +38,8 @@
       <TreatWarningAsError>true</TreatWarningAsError>
       <ExceptionHandling>Sync</ExceptionHandling>
       <Optimization>MinSpace</Optimization>
-      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <WholeProgramOptimization Condition="'$(PlatformToolset)' != 'ClangCL'">true</WholeProgramOptimization>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <!-- Research profile only; production keeps /Zi. -->
       <DebugInformationFormat Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(DOUJIN_WORKER_REPRO)' == '1' and '$(Platform)' == 'x64' and '$(PlatformToolset)' == 'v143' and '$(DoujinWorkerRepro)' == 'mapped-z7'">OldStyle</DebugInformationFormat>

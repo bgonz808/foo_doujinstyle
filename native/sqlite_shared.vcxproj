@@ -35,7 +35,7 @@
       <TreatWarningAsError>false</TreatWarningAsError>
       <ExceptionHandling>Sync</ExceptionHandling>
       <Optimization>MaxSpeed</Optimization>
-      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <!-- Test embedded compiler debug records while preserving full linker PDBs. -->
       <DebugInformationFormat Condition="'$(PlatformToolset)' != 'ClangCL'">OldStyle</DebugInformationFormat>
