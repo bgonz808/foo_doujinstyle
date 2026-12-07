@@ -311,14 +311,15 @@ void timeline_event(std::chrono::steady_clock::time_point at, std::chrono::stead
 
 // A lock another reader holds; a wait of 250 ms or more is a timeline event naming it.
 template <class Lock, class Abort>
-void wait_for_lock(Lock& lock, Abort& abort, const char* what) {
-    if (lock.try_lock()) return;
+bool wait_for_lock(Lock& lock, Abort& abort, const char* what) {
+    if (lock.try_lock()) return false;
     const auto began = std::chrono::steady_clock::now();
     while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
     const auto waited = std::chrono::steady_clock::now() - began;
     doujin::timeline::note_wait(
         static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
     if (waited >= std::chrono::milliseconds(250)) timeline_event(began, waited, what);
+    return true;
 }
 
 // Which stage a named operation is (none: not a start stage).
@@ -2569,11 +2570,14 @@ public:
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
+        const doujin::timeline::Following following(started_by_);
+        const doujin::timeline::ReadTimer timer;
         auto* output = static_cast<unsigned char*>(buffer);
         const auto wanted = std::min<std::uint64_t>(bytes, get_size(abort) - position_);
         const auto header = envelope_.header.size();
         const auto trailer_at = header + length_;
         t_size written = 0;
+        std::uint64_t uncached = 0;  // bytes that came from a fetch rather than memory
         while (written < wanted) {
             const auto remaining = static_cast<std::size_t>(wanted - written);
             std::size_t count;
@@ -2608,6 +2612,7 @@ public:
                 tally_.joined += g_read_tally.joined - before.joined;
                 tally_.total += g_read_tally.total - before.total;
                 tally_.reads += g_read_tally.reads - before.reads;
+                uncached += count - std::min<std::uint64_t>(count, g_read_tally.cached - before.cached);
                 if (got != count) throw exception_io_data("Short read from remote ZIP member");
                 if (role_ == doujin::ReaderRole::playback && g_read_effort >= 2)
                     resource_->record_cursor(move, window ? window : count, distance);
@@ -2625,6 +2630,7 @@ public:
             written += count;
             position_ += count;
         }
+        timer.done(written, uncached == 0);
         return written;
     }
     t_filesize get_size(abort_callback&) override { return envelope_.header.size() + length_ + envelope_.trailer.size(); }
@@ -2660,6 +2666,7 @@ private:
     doujin::PlaybackFollow::Follower follower_;
     bool reported_ = false;
     std::optional<FollowMembership> membership_;  // after resource_: leaves before it is released
+    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
 
 std::optional<doujin::ZipMember> locate_member(RangeObject& resource, std::string_view member, abort_callback& abort,
@@ -2772,21 +2779,24 @@ public:
 
     t_size read_at(std::uint64_t at, void* data, t_size bytes, abort_callback& abort,
                    doujin::DecoderIoBudget* budget = nullptr, bool playback = false, bool sequential = false,
-                   doujin::ReadClass klass = doujin::ReadClass::interactive) {
+                   doujin::ReadClass klass = doujin::ReadClass::interactive, bool* from_memory = nullptr) {
         const auto wanted = static_cast<t_size>(std::min<std::uint64_t>(bytes, size() - at));
         if (!wanted) return 0;
         const auto end = at + wanted;
+        bool worked = false;  // inflated or waited before the bytes were there
         for (;;) {
             abort.check();
             std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
-            wait_for_lock(lock, abort, "waited for the member's decompressor (another reader)");
+            worked |= wait_for_lock(lock, abort, "waited for the member's decompressor (another reader)");
             if (failure_) std::rethrow_exception(failure_);
             auto* cached = prefix_.contains(at, end, size()) ? &prefix_ : nullptr;
             if (!cached && resumed_ && resumed_->contains(at, end, size())) cached = resumed_.get();
             if (cached) {
                 cached->store.read(at - cached->first, static_cast<unsigned char*>(data), wanted);
+                if (from_memory) *from_memory = !worked;
                 return wanted;
             }
+            worked = true;
             try {
                 auto& lane = lane_for(at, abort);
                 if (at > lane.ready + 4 * stream_block_size && logged_distant_read_ != at) {
@@ -2955,8 +2965,10 @@ public:
             }
             klass = doujin::follower_class(decision);
         }
-        const auto done = member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass);
-        timer.done(done);
+        bool from_memory = false;
+        const auto done =
+            member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass, &from_memory);
+        timer.done(done, from_memory);
         if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
         sequential_ = done != 0;
@@ -3166,14 +3178,16 @@ public:
         }
         t_size done = 0;
         if (member_) {
-            done = member_->read_at(position_, buffer, requested, abort, &budget_);
+            bool from_memory = false;
+            done = member_->read_at(position_, buffer, requested, abort, &budget_, false, false,
+                                    doujin::ReadClass::interactive, &from_memory);
+            timer.done(done, from_memory);
         } else {
             if (!stored_.is_valid()) stored_ = open_member_cursor(resource_, entry_, abort);
             stored_->seek(position_, abort);
-            done = stored_->read(buffer, requested, abort);
+            done = stored_->read(buffer, requested, abort);  // the stored cursor counts this read
         }
         position_ += done;
-        timer.done(done);
         return done;
     }
 

@@ -3,7 +3,10 @@
 // What happened on the way to a start's first audio.
 #include "trace_time.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
+#include <cmath>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -57,15 +60,27 @@ private:
 };
 
 // Work done for a start that stage times alone do not show: decompressor (re)starts, from a restore point or
-// the member's start; bytes inflated and the nanoseconds it took; bytes handed to the decoder, in how many reads;
-// waits on another reader of the same track.
+// the member's start; bytes inflated and the nanoseconds it took; the decoder's read calls (bytes, time, sizes by
+// power of two, and those served straight from memory); waits on another reader of the same track.
 struct Work {
+    static constexpr std::size_t size_buckets = 33;  // std::bit_width of a read's size
     std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0, waits = 0,
-                  wait_ns = 0;
+                  wait_ns = 0, memory_reads = 0, memory_ns = 0;
+    std::array<std::uint64_t, size_buckets> sizes{};
     Work operator-(const Work& earlier) const {
-        return {restarts - earlier.restarts, inflated - earlier.inflated, inflate_ns - earlier.inflate_ns,
-                delivered - earlier.delivered, reads - earlier.reads, read_ns - earlier.read_ns,
-                waits - earlier.waits, wait_ns - earlier.wait_ns};
+        auto diff = *this;
+        diff.restarts -= earlier.restarts;
+        diff.inflated -= earlier.inflated;
+        diff.inflate_ns -= earlier.inflate_ns;
+        diff.delivered -= earlier.delivered;
+        diff.reads -= earlier.reads;
+        diff.read_ns -= earlier.read_ns;
+        diff.waits -= earlier.waits;
+        diff.wait_ns -= earlier.wait_ns;
+        diff.memory_reads -= earlier.memory_reads;
+        diff.memory_ns -= earlier.memory_ns;
+        for (std::size_t bucket = 0; bucket < size_buckets; ++bucket) diff.sizes[bucket] -= earlier.sizes[bucket];
+        return diff;
     }
 };
 
@@ -77,27 +92,43 @@ public:
         inflated_.fetch_add(bytes, std::memory_order_relaxed);
         inflate_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
     }
-    void deliver(std::uint64_t bytes, std::uint64_t nanoseconds) {
+    void deliver(std::uint64_t bytes, std::uint64_t nanoseconds, bool from_memory) {
         delivered_.fetch_add(bytes, std::memory_order_relaxed);
         reads_.fetch_add(1, std::memory_order_relaxed);
         read_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
+        sizes_[std::min<std::size_t>(std::bit_width(bytes), Work::size_buckets - 1)].fetch_add(1, std::memory_order_relaxed);
+        if (from_memory) {
+            memory_reads_.fetch_add(1, std::memory_order_relaxed);
+            memory_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
+        }
     }
     void wait(std::uint64_t nanoseconds) {
         waits_.fetch_add(1, std::memory_order_relaxed);
         wait_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
     }
     Work snapshot() const {
-        return {restarts_.load(std::memory_order_relaxed), inflated_.load(std::memory_order_relaxed),
-                inflate_ns_.load(std::memory_order_relaxed), delivered_.load(std::memory_order_relaxed),
-                reads_.load(std::memory_order_relaxed), read_ns_.load(std::memory_order_relaxed),
-                waits_.load(std::memory_order_relaxed), wait_ns_.load(std::memory_order_relaxed)};
+        Work work;
+        work.restarts = restarts_.load(std::memory_order_relaxed);
+        work.inflated = inflated_.load(std::memory_order_relaxed);
+        work.inflate_ns = inflate_ns_.load(std::memory_order_relaxed);
+        work.delivered = delivered_.load(std::memory_order_relaxed);
+        work.reads = reads_.load(std::memory_order_relaxed);
+        work.read_ns = read_ns_.load(std::memory_order_relaxed);
+        work.waits = waits_.load(std::memory_order_relaxed);
+        work.wait_ns = wait_ns_.load(std::memory_order_relaxed);
+        work.memory_reads = memory_reads_.load(std::memory_order_relaxed);
+        work.memory_ns = memory_ns_.load(std::memory_order_relaxed);
+        for (std::size_t bucket = 0; bucket < Work::size_buckets; ++bucket)
+            work.sizes[bucket] = sizes_[bucket].load(std::memory_order_relaxed);
+        return work;
     }
     void close() { open_.store(false, std::memory_order_relaxed); }
     bool open() const { return open_.load(std::memory_order_relaxed); }
 
 private:
     std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0},
-        waits_{0}, wait_ns_{0};
+        waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0};
+    std::array<std::atomic<std::uint64_t>, Work::size_buckets> sizes_{};
     std::atomic<bool> open_{true};
 };
 
@@ -134,9 +165,10 @@ inline void note_restart() {
 inline void note_inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
     if (counting()) current_tally->inflate(bytes, nanoseconds);
 }
-// One read call of the decoder's: the bytes it got and the nanoseconds spent inside the call.
-inline void note_delivered(std::uint64_t bytes, std::uint64_t nanoseconds) {
-    if (counting()) current_tally->deliver(bytes, nanoseconds);
+// One read call of the decoder's: the bytes it got, the nanoseconds spent inside the call, and whether the bytes
+// came straight from memory (no inflating, waiting or fetching).
+inline void note_delivered(std::uint64_t bytes, std::uint64_t nanoseconds, bool from_memory = false) {
+    if (counting()) current_tally->deliver(bytes, nanoseconds, from_memory);
 }
 // A wait for another reader of the same track to let go of its decompressor.
 inline void note_wait(std::uint64_t nanoseconds) {
@@ -147,15 +179,31 @@ inline void note_wait(std::uint64_t nanoseconds) {
 class ReadTimer {
 public:
     ReadTimer() : began_(counting() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
-    void done(std::uint64_t bytes) const {
+    void done(std::uint64_t bytes, bool from_memory = false) const {
         if (counting())
-            note_delivered(bytes, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                      std::chrono::steady_clock::now() - began_).count()));
+            note_delivered(bytes,
+                           static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::steady_clock::now() - began_).count()),
+                           from_memory);
     }
 
 private:
     std::chrono::steady_clock::time_point began_;
 };
+
+// " of 4 KiB-16 KiB": from the power of two below the smallest read to the one above the largest; empty for one read.
+inline std::string size_range(const Work& work) {
+    if (work.reads < 2) return {};
+    std::optional<std::size_t> low, high;
+    for (std::size_t bucket = 0; bucket < Work::size_buckets; ++bucket)
+        if (work.sizes[bucket]) {
+            if (!low) low = bucket;
+            high = bucket;
+        }
+    if (!low || !high) return {};
+    const double from = *low ? std::ldexp(1.0, static_cast<int>(*low) - 1) : 0.0;
+    return " of " + iec_label(from) + "-" + iec_label(std::ldexp(1.0, static_cast<int>(*high)));
+}
 
 // 1204 -> "1,204".
 inline std::string grouped(std::uint64_t value) {
@@ -167,9 +215,15 @@ inline std::string grouped(std::uint64_t value) {
 // " · read 96 KiB in 12 reads (51.0 µs) · inflated 2.1 MiB in 9.80 ms · 2 restarts"; empty when nothing was counted.
 inline std::string work_text(const Work& work) {
     std::string text;
-    if (work.delivered || work.reads)
+    if (work.delivered || work.reads) {
         text += " \xc2\xb7 read " + iec_label(static_cast<double>(work.delivered)) + " in " + grouped(work.reads) +
-                (work.reads == 1 ? " read" : " reads") + " (" + trace_duration(static_cast<double>(work.read_ns) / 1e9) + ")";
+                (work.reads == 1 ? " read" : " reads") + size_range(work) + " (" +
+                trace_duration(static_cast<double>(work.read_ns) / 1e9);
+        if (work.memory_reads)
+            text += "; " + grouped(work.memory_reads) + " from memory in " +
+                    trace_duration(static_cast<double>(work.memory_ns) / 1e9);
+        text += ')';
+    }
     if (work.inflated)
         text += " \xc2\xb7 inflated " + iec_label(static_cast<double>(work.inflated)) + " in " +
                 trace_duration(static_cast<double>(work.inflate_ns) / 1e9);
