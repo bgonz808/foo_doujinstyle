@@ -88,4 +88,25 @@ int main() {
         assert(std::equal(out.begin(), out.begin() + 100, file.begin() + 5096));
         assert(again.read(out.data(), 0) == 0 && again.position() == 5196);
     }
+    {
+        // A played file's learned ranges predict what a sibling's start will read: the head as is, the tail scaled
+        // by size with a quarter more, clipped to the sibling; ranges in the middle need format knowledge, so none.
+        using doujin::Extent;
+        using doujin::predict_sibling;
+        StartSets sets;
+        sets.learn("played", 0, bytes(0, 40'000));
+        sets.learn("played", 100'000, bytes(100'000, 1000));
+        sets.learn("played", 200'000, bytes(200'000, 100'000));
+        const auto learned = sets.extents("played");
+        assert(learned.size() == 3 && learned[0].at == 0 && learned[2].at == 200'000 && learned[2].size == 100'000);
+        const auto twice = predict_sibling(learned, 300'000, 600'000);
+        assert(twice.size() == 2 && twice[0].at == 0 && twice[0].size == 40'000);
+        assert(twice[1].size == 250'000 && twice[1].at == 350'000);  // 100,000 x 2 x 1.25, to the end
+        const auto small = predict_sibling(learned, 300'000, 30'000);
+        assert(small.size() == 1 && small[0].at == 0 && small[0].size == 30'000);  // clipped and merged
+        sets.forget("played");
+        sets.learn("played", 0, bytes(0, 40'000));
+        assert(predict_sibling(sets.extents("played"), 300'000, 600'000).size() == 1);  // no tail learned
+        assert(predict_sibling({}, 300'000, 600'000).empty());
+    }
 }
