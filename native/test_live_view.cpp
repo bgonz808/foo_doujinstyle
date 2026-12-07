@@ -64,6 +64,21 @@ int main() {
     assert(report.starts_with("Hosts\r\n  MediaFire: grid spacing 1 MiB, 2 of 4 connections \xc2\xb7 first byte 180 ms reused"));
     assert(report.find("\r\n  Read time: 10.0 s \xc2\xb7 1,204 reads") != std::string::npos);
 
+    {
+        // A service's servers under one row (grouped by the session that used them): its front end and its downloads.
+        doujin::LiveSnapshot grouped;
+        doujin::LiveHost service;
+        service.name = "MediaFire";
+        service.servers = {{"MediaFire", 0, 8, 0, false},
+                           {"download1588.mediafire.com", 1, 8, 0, true},
+                           {"download848.mediafire.com", 0, 8, 0, true}};
+        grouped.hosts.push_back(service);
+        const auto row = doujin::live_groups(grouped)[0].rows[0];
+        assert(row.limit == "1 open \xc2\xb7 2 download servers");
+        assert(row.details.find("front end: 0 of 8 connections") != std::string::npos);
+        assert(row.details.find("download1588.mediafire.com: 1 of 8 connections") != std::string::npos);
+    }
+
     // Caches rows carry their bar labels too.
     doujin::CacheSnapshot caches;
     caches.start_bytes = units::mebi{2};
