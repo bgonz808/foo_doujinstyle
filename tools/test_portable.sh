@@ -293,6 +293,7 @@ linked_test mega_public
 linked_test mega_transfer
 linked_test mega_zip_catalog
 linked_test memory_window
+linked_test menu_label
 linked_test open_tracks
 linked_test post_attempt_ledger
 linked_test result_projection
