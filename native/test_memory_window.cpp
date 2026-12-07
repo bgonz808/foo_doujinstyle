@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <vector>
 
@@ -105,6 +106,35 @@ int main() {
             again.append(source.data(), 2 * chunk);
         }
         assert(tally.snapshot().new_memory == 2 * chunk);
+    }
+    {
+        // Against a plain copy: random appends (through reserve and commit, partly filled) and random reads keep every
+        // byte right, keep at least `keep` bytes, refuse what was dropped, and stay within keep plus two chunks.
+        std::mt19937 random(11);
+        doujin::ChunkPool pool;
+        for (const std::size_t keep : {std::size_t{1}, chunk / 3, 2 * chunk, 5 * chunk + 17}) {
+            MemoryWindow window(keep, pool);
+            std::vector<unsigned char> copy;
+            for (int step = 0; step < 2000; ++step) {
+                auto space = window.reserve(1 + random() % (2 * chunk));
+                const auto written = random() % (space.size() + 1);
+                for (std::size_t i = 0; i < written; ++i) space[i] = static_cast<unsigned char>(random());
+                copy.insert(copy.end(), space.begin(), space.begin() + static_cast<std::ptrdiff_t>(written));
+                window.commit(written);
+                assert(window.size() == copy.size());
+                assert(copy.size() - window.first_kept() >= std::min<std::uint64_t>(keep, copy.size()));
+                assert(window.memory_bytes() <= keep + 2 * chunk);
+                const auto at = random() % (copy.size() + 1);
+                const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(random() % (chunk + 9), copy.size() - at));
+                std::vector<unsigned char> got(size);
+                if (at < window.first_kept()) {
+                    assert(refused(window, at, std::max<std::size_t>(size, 1)));
+                } else {
+                    window.read(at, got.data(), size);
+                    assert(std::equal(got.begin(), got.end(), copy.begin() + static_cast<std::ptrdiff_t>(at)));
+                }
+            }
+        }
     }
     {
         // Which lane serves a read: one that keeps it or can inflate forward to it, else a rebuilt one.
