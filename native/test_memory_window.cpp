@@ -65,6 +65,31 @@ int main() {
         assert(std::equal(back.begin(), back.begin() + 15, source.begin() + chunk - 5));
     }
     {
+        // Chunks are recycled: a window sliding over 10 MiB, and the next window after it, reuse spare chunks instead
+        // of asking the allocator (and the system, for fresh pages) again. Spares are bounded.
+        doujin::ChunkPool pool;
+        {
+            MemoryWindow window(2 * chunk, pool);
+            for (int i = 0; i < 160; ++i) window.append(source.data(), chunk);
+            assert(window.size() == 160 * chunk && pool.allocated() <= 4);
+        }
+        assert(pool.spares() == pool.allocated());  // the window gave every chunk back
+        const auto before = pool.allocated();
+        {
+            MemoryWindow next(2 * chunk, pool);
+            next.append(source.data(), 3 * chunk);
+            next.read(chunk, back.data(), 10);
+            assert(std::equal(back.begin(), back.begin() + 10, source.begin()));
+        }
+        assert(pool.allocated() == before);
+        doujin::ChunkPool small(1);
+        {
+            MemoryWindow window(4 * chunk, small);
+            window.append(source.data(), 3 * chunk);
+        }
+        assert(small.allocated() == 3 && small.spares() == 1);  // past the cap, chunks are freed
+    }
+    {
         // Which lane serves a read: one that keeps it or can inflate forward to it, else a rebuilt one.
         using doujin::choose_lane;
         using doujin::LaneChoice;
