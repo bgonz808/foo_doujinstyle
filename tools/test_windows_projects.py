@@ -111,25 +111,43 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertIn("$(OutDir)foo_doujinstyle_worker.exe", identity[0])
         self.assertIn('L"foo_doujinstyle_worker.exe"', (ROOT / "search.cpp").read_text(encoding="utf-8"))
 
-    def test_worker_names_itself_to_windows(self):
-        # USER DECISION 2026-12-07 (#179): Task Manager and file properties show what the worker is and its version.
-        worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
-        self.assertEqual([e.get("Include") for e in worker.iter(NS + "ResourceCompile") if e.get("Include")],
-                         ["worker_version.rc"])
-        identity = [t for t in worker.findall(NS + "Target") if t.get("Name") == "GenerateBuildIdentity"]
-        self.assertEqual(identity[0].get("BeforeTargets"), "ClCompile;ResourceCompile")
-        resource = (ROOT / "worker_version.rc").read_text(encoding="ascii")
-        self.assertIn('#include "doujinstyle_build_version.hpp"', resource)
-        self.assertIn("FILEVERSION DOUJIN_FILE_VERSION", resource)
-        self.assertIn("PRODUCTVERSION DOUJIN_FILE_VERSION", resource)
-        # USER DECISION 2026-12-07: an unofficial interface to DoujinStyle, never presented as its product.
-        for key, value in (("FileDescription", '"foo_doujinstyle catalog worker"'),
-                           ("ProductName", '"Unofficial DoujinStyle client for foobar2000"'),
-                           ("Comments", '"Unofficial component; not affiliated with DoujinStyle or foobar2000."'),
-                           ("OriginalFilename", '"foo_doujinstyle_worker.exe"'),
-                           ("InternalName", '"foo_doujinstyle_worker"'),
+    def test_binaries_name_themselves_to_windows(self):
+        # USER DECISIONS 2026-12-07 (#179): both binaries carry one version-info block. An unofficial interface to
+        # DoujinStyle, never presented as its product; the author and the project link are visible to whoever
+        # inspects the file or the process.
+        shared = (ROOT / "version_info.rc2").read_text(encoding="ascii")
+        self.assertIn('#include "doujinstyle_build_version.hpp"', shared)
+        self.assertIn("FILEVERSION DOUJIN_FILE_VERSION", shared)
+        self.assertIn("PRODUCTVERSION DOUJIN_FILE_VERSION", shared)
+        self.assertIn("FILETYPE DOUJIN_VI_FILETYPE", shared)
+        for key, value in (("ProductName", '"foo_doujinstyle"'), ("CompanyName", '"github.com/bgonz808"'),
+                           ("LegalCopyright", '"Copyright (c) 2026 Robert J Gonzales. MIT License."'),
+                           ("Comments", '"Not affiliated with DoujinStyle. https://github.com/bgonz808/foo_doujinstyle"'),
+                           ("FileDescription", "DOUJIN_VI_DESCRIPTION"), ("InternalName", "DOUJIN_VI_INTERNAL"),
+                           ("OriginalFilename", "DOUJIN_VI_ORIGINAL"),
                            ("FileVersion", "DOUJIN_FULL_VERSION"), ("ProductVersion", "DOUJIN_PRODUCT_VERSION")):
-            self.assertIn(f'VALUE "{key}", {value}', resource)
+            self.assertIn(f'VALUE "{key}", {value}', shared)
+        binaries = (("publish_references.vcxproj", "worker_version.rc", "foo_doujinstyle catalog worker",
+                     "foo_doujinstyle_worker", "VFT_APP", "GenerateBuildIdentity"),
+                    ("foo_doujinstyle.vcxproj", "component_version.rc", "foo_doujinstyle foobar2000 component",
+                     "foo_doujinstyle", "VFT_DLL", "PackSearchWorker"))
+        for project, resource, description, internal, filetype, identity in binaries:
+            with self.subTest(project=project):
+                root = ET.parse(ROOT / project).getroot()
+                self.assertEqual([e.get("Include") for e in root.iter(NS + "ResourceCompile") if e.get("Include")],
+                                 [resource])
+                target = [t for t in root.findall(NS + "Target") if t.get("Name") == identity]
+                self.assertEqual(target[0].get("BeforeTargets"), "ClCompile;ResourceCompile")
+                wrapper = (ROOT / resource).read_text(encoding="ascii")
+                self.assertIn(f'#define DOUJIN_VI_DESCRIPTION "{description}"', wrapper)
+                self.assertIn(f'#define DOUJIN_VI_INTERNAL "{internal}"', wrapper)
+                extension = ".exe" if filetype == "VFT_APP" else ".dll"
+                self.assertIn(f'#define DOUJIN_VI_ORIGINAL "{internal}{extension}"', wrapper)
+                self.assertIn(f"#define DOUJIN_VI_FILETYPE {filetype}", wrapper)
+                self.assertIn('#include "version_info.rc2"', wrapper)
+        about = (ROOT / "component.cpp").read_text(encoding="utf-8")
+        self.assertIn('"Not affiliated with DoujinStyle."', about)
+        self.assertNotIn("DoujinStyle or foobar2000", about)
 
     def test_portable_sqlite_is_compiled_once(self):
         script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
