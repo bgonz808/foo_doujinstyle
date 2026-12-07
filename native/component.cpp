@@ -2978,8 +2978,16 @@ public:
     std::uint64_t size() const { return entry_.size; }
     // Playback runs over this member (uncompressed offsets), for background readers to follow.
     doujin::PlaybackFollow& follow() { return follow_; }
-    struct Restores { std::uint64_t queries, count, compressed_advance; };
-    Restores restores() const { return {lookup_count_.load(), restore_count_.load(), compressed_advance_.load()}; }
+    // Lookups, restores, compressed bytes skipped, and distant reads by category (Archive cursor's).
+    struct Restores {
+        std::uint64_t queries = 0, count = 0, compressed_advance = 0;
+        std::array<std::uint64_t, 4> distant{};
+    };
+    Restores restores() const {
+        Restores out{lookup_count_.load(), restore_count_.load(), compressed_advance_.load()};
+        for (std::size_t category = 0; category < out.distant.size(); ++category) out.distant[category] = distant_[category].load();
+        return out;
+    }
 
     void build_checkpoints(threaded_process_status& progress, abort_callback& abort) {
         if (!checkpoints_.can_persist()) throw exception_io_data("Archive supplied no strong revision validator");
@@ -3059,6 +3067,7 @@ private:
     };
 
     void record_distant(const DistantRead& read) {
+        if (read.category >= 0 && read.category < 4) ++distant_[static_cast<std::size_t>(read.category)];
         std::string track;
         {
             const std::lock_guard lock(about_mutex_);
@@ -3207,6 +3216,7 @@ private:
     std::unique_ptr<Lane> resumed_;
     std::uint64_t logged_distant_read_ = 0;
     std::atomic<std::uint8_t> format_{static_cast<std::uint8_t>(doujin::stats::Format::other)};
+    std::array<std::atomic<std::uint64_t>, 4> distant_{};  // distant reads by category
     std::mutex about_mutex_;
     std::string track_;  // under about_mutex_
     std::atomic<std::uint64_t> lookup_count_{0}, restore_count_{0}, compressed_advance_{0};
@@ -5048,6 +5058,16 @@ public:
                     seek_stage_.work->close();
                     record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, restored != 0, true),
                                  doujin::stats::Kind::seek, doujin::stats::Outcome::completed, ranges, bytes);
+                    if (playback_member_) {  // Seek by cursor: what its distant read started from, if it had one
+                        int category = 4;
+                        for (const int which : {0, 1, 3, 2})
+                            if (after.distant[static_cast<std::size_t>(which)] > before.distant[static_cast<std::size_t>(which)]) {
+                                category = which;
+                                break;
+                            }
+                        record_start(static_cast<std::uint64_t>(us), static_cast<doujin::stats::Prior>(category),
+                                     doujin::stats::Kind::seek_cursor, doujin::stats::Outcome::completed, ranges, bytes);
+                    }
                 }
                 console::print(("DoujinStyle: seek to first decoded audio | target " + doujin::trace_duration(seconds) +
                                 " | " + elapsed_text(started) +

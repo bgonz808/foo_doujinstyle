@@ -1348,7 +1348,7 @@ private:
 class StatsChart {
 public:
     enum class What {
-        first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint,
+        first_audio, file_starts, cue_starts, stages, seeks, seek_cursor, next_chunk, requests, headroom, cursor, paint,
         first_byte, throughput, window, unused, refetched, saved, outcome, start_cache, archive_cursor, caches
     };
     What what = What::first_audio;
@@ -1389,7 +1389,8 @@ public:
     }
     doujin::stats::Kind kind() const {
         using doujin::stats::Kind;
-        return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek : what == What::next_chunk ? Kind::chunk
+        return what == What::stages ? Kind::stage : what == What::seeks ? Kind::seek
+             : what == What::seek_cursor ? Kind::seek_cursor : what == What::next_chunk ? Kind::chunk
              : what == What::requests ? Kind::request : what == What::headroom ? Kind::headroom
              : what == What::cursor ? Kind::cursor : what == What::paint ? Kind::paint
              : what == What::first_byte ? Kind::first_byte : what == What::throughput ? Kind::throughput
@@ -1400,7 +1401,7 @@ public:
              : what == What::cue_starts ? Kind::cue_track : Kind::file_start;
     }
     std::wstring noun() const {
-        return what == What::seeks ? L" seeks" : what == What::next_chunk ? L" waited reads"
+        return what == What::seeks || what == What::seek_cursor ? L" seeks" : what == What::next_chunk ? L" waited reads"
              : what == What::requests ? L" requests" : what == What::headroom ? L" waited decodes"
              : what == What::cursor || what == What::window ? L" fetches" : what == What::paint ? L" repaints"
              : what == What::first_byte || what == What::throughput ? L" requests"
@@ -2635,7 +2636,7 @@ private:
             SendMessageW(child, CB_SETCURSEL, 0, 0);
         };
         list(id_stats_kind, stats_kind, {L"First audio", L"\x2013 whole files", L"\x2013 CUE tracks",
-                                         L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
+                                         L"\x2013 stages", L"Seeks", L"\x2013 by cursor", L"Next chunk", L"Requests",
                                          L"Buffer headroom", L"Cursor", L"Paint", L"First byte", L"Throughput",
                                          L"Window", L"Unused stream bytes", L"Refetched bytes",
                                          L"Saved bytes", L"Request outcomes", L"Start cache", L"Archive cursor",
@@ -2658,7 +2659,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 19));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 20));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;
