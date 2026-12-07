@@ -20,6 +20,7 @@ int main() {
         sets.learn("a", 4096, bytes(4096, 8192));  // adjacent: merged
         sets.learn("a", 250'000, bytes(250'000, 50'000));
         assert(sets.bytes() == 4096 + 8192 + 50'000 && sets.ranges("a") == 2);
+        assert(sets.files() == 1 && sets.budget() == 1'000'000);
         assert(sets.serve("a", 100, out.data(), 10'000));
         assert(std::equal(out.begin(), out.begin() + 10'000, file.begin() + 100));
         assert(sets.serve("a", 260'000, out.data(), 40'000));

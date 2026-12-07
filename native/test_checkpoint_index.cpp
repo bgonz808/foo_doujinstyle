@@ -432,6 +432,10 @@ int main(int argc, char** argv) {
         assert(cursors.at_or_before("b", 5 * mib + 100, &sticky)->output == 5 * mib + 50 && sticky);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
         cursors.remember_grid("b", at(10 * mib), 2 * mib);  // the host proved faster: thinned to its spacing first
         assert(cursors.spacing("b") == 2 * mib && cursors.grid("b") == 5);  // 2, 4, 6, 8 and 10 MiB
+        cursors.remember_grid("z", at(mib), mib);
+        const auto summary = cursors.summary();  // for the Caches page
+        assert(summary.members == 2 && summary.sticky == 1 && summary.grid == 6 && summary.budget == 32 * mib);
+        assert(summary.spacing.size() == 2 && summary.spacing.at(mib) == 1 && summary.spacing.at(2 * mib) == 1);
         assert(cursors.at_or_before("b", 3 * mib)->output == 2 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
 
         // Within the budget: any member's grid with two or more points thins, the least recently used first (some cursor
