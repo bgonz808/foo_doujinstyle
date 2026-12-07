@@ -407,8 +407,8 @@ int main(int argc, char** argv) {
         // Grid spacing from the host's throughput: half a second of it, a power of two, never below 512 KiB; eager
         // (512 KiB) while the throughput is unknown.
         using doujin::grid_spacing_for;
-        assert(grid_spacing_for(std::nullopt) == 512 * 1024);
-        assert(grid_spacing_for(0.45e6) == 512 * 1024);  // the floor
+        assert(grid_spacing_for(std::nullopt) == units::kibi{512});
+        assert(grid_spacing_for(0.45e6) == units::kibi{512});  // the floor
         assert(grid_spacing_for(1.3e6) == mib);
         assert(grid_spacing_for(16e6) == 8 * mib);
         assert(grid_spacing_for(50e6) == 32 * mib);
