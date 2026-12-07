@@ -28,7 +28,7 @@ implied by a version string.
 
 Independent clean runner builds for Win32, x64, ARM64EC: compare each PE, PDB,
 and final package bytes; qualify cached vs uncached. Explicitly report any differing
-artifact and cause. Keep full separate matching PDBs for DLL and embedded worker,
+artifact and cause. Keep full separate matching PDBs for the DLL and the worker shipped beside it,
 verify CodeView GUID/age and cryptographic hashes; inspect path/privacy exposure.
 Publish a small normal component plus separate symbols, checksums, source/toolchain
 manifest, SBOM with declared coverage and qualification/provenance. Promote exact
