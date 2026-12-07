@@ -2,6 +2,7 @@
 #include "start_sets.hpp"
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <span>
 #include <string>
 #include <vector>
@@ -45,6 +46,22 @@ int main() {
         assert(sets.bytes() == 80'000);
         sets.forget("a");
         assert(sets.ranges("a") == 0 && sets.bytes() == 30'000);
+    }
+    {
+        // What the Caches page reads: files and the tracks they count for (a CUE image is one file, many tracks), bytes
+        // learned by playing vs pre-warming, reads served (and when the last one was), writes that added bytes.
+        StartSets sets;
+        sets.learn("image", 0, bytes(0, 1000), StartSets::Source::played, "image#1");
+        sets.learn("image", 50'000, bytes(50'000, 2000), StartSets::Source::played, "image#2");
+        sets.learn("image", 50'000, bytes(50'000, 2000), StartSets::Source::played, "image#2");  // nothing new
+        sets.learn("sibling", 0, bytes(0, 4000), StartSets::Source::warmed);
+        assert(sets.serve("image", 10, out.data(), 100) && !sets.serve("image", 9000, out.data(), 10));
+        const auto summary = sets.summary();
+        assert(summary.files == 2 && summary.tracks == 2 && summary.played_bytes == 3000 && summary.warmed_bytes == 4000);
+        assert(summary.served_reads == 1 && summary.served_bytes == 100 && summary.writes == 3);
+        assert(summary.last_hit != std::chrono::steady_clock::time_point{});
+        sets.forget("sibling");
+        assert(sets.summary().warmed_bytes == 0 && sets.summary().files == 1);
     }
     {
         // A decoder's reads through the start sets: the first start reads the file underneath and is learned; the
