@@ -3004,7 +3004,9 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
     const bool native = native_idle || native_foreground || native_archive;
     if (!native) throw std::runtime_error("Unsupported catalog job");
     const auto profile = profile_directory();
+    const auto writing = std::chrono::steady_clock::now();
     worker = install_worker(profile);
+    const auto written = std::chrono::steady_clock::now();
     auto command = native_idle
         ? quote_command_arg(worker.wstring()) + L" --idle-backfill --cache " +
           quote_command_arg(cache.wstring()) + arguments.substr(std::wstring_view(L" --idle-backfill").size())
@@ -3016,6 +3018,18 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
     if (const auto zlib = doujin::foobar_zlib_path(); !zlib.empty())
         command += L" --host-zlib " + quote_command_arg(zlib.wstring());
     launch_process(worker, profile, std::move(command), job, running, reader, background);
+    // What starting the worker costs the thread that asked (owner 2026-12-07): the first time a session, and any
+    // slow time (an antivirus scan of the new executable is part of the start).
+    static std::atomic<bool> told{false};
+    const auto started = std::chrono::steady_clock::now();
+    if (!told.exchange(true) || started - writing >= std::chrono::milliseconds(100)) {
+        const auto seconds = [](std::chrono::steady_clock::duration span) {
+            return doujin::trace_duration(std::chrono::duration<double>(span).count());
+        };
+        console::print(("DoujinStyle: catalog worker written in " + seconds(written - writing) + ", started in " +
+                        seconds(started - written) + (core_api::is_main_thread() ? " (main thread)" : ""))
+                           .c_str());
+    }
 }
 
 std::string read_child_output(HANDLE pipe) {
