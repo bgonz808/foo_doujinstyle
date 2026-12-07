@@ -3,10 +3,12 @@
 // What happened on the way to a start's first audio.
 #include "trace_time.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -54,7 +56,7 @@ private:
     std::size_t dropped_ = 0;
 };
 
-// Work a start's thread did that stage times alone do not show: decompressor (re)starts, from a restore point or
+// Work done for a start that stage times alone do not show: decompressor (re)starts, from a restore point or
 // the member's start; bytes inflated and the nanoseconds it took; bytes handed to the decoder, in how many reads.
 struct Work {
     std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0;
@@ -64,37 +66,68 @@ struct Work {
     }
 };
 
-inline thread_local Work* current_work = nullptr;
+// A start's Work, counted from every thread that reads for it until the start ends.
+class Tally : public std::enable_shared_from_this<Tally> {
+public:
+    void restart() { restarts_.fetch_add(1, std::memory_order_relaxed); }
+    void inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
+        inflated_.fetch_add(bytes, std::memory_order_relaxed);
+        inflate_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
+    }
+    void deliver(std::uint64_t bytes, std::uint64_t nanoseconds) {
+        delivered_.fetch_add(bytes, std::memory_order_relaxed);
+        reads_.fetch_add(1, std::memory_order_relaxed);
+        read_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
+    }
+    Work snapshot() const {
+        return {restarts_.load(std::memory_order_relaxed), inflated_.load(std::memory_order_relaxed),
+                inflate_ns_.load(std::memory_order_relaxed), delivered_.load(std::memory_order_relaxed),
+                reads_.load(std::memory_order_relaxed), read_ns_.load(std::memory_order_relaxed)};
+    }
+    void close() { open_.store(false, std::memory_order_relaxed); }
+    bool open() const { return open_.load(std::memory_order_relaxed); }
 
-// Counts into `work` on this thread while it lives (the plugin opens one while a start is pending).
+private:
+    std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0};
+    std::atomic<bool> open_{true};
+};
+
+inline thread_local Tally* current_tally = nullptr;
+
+// Counts into `tally` on this thread while it lives (the plugin opens one while a start is pending).
 class WorkScope {
 public:
-    explicit WorkScope(Work* work) : previous_(std::exchange(current_work, work)) {}
-    ~WorkScope() { current_work = previous_; }
+    explicit WorkScope(Tally* tally) : previous_(std::exchange(current_tally, tally)) {}
+    ~WorkScope() { current_tally = previous_; }
     WorkScope(const WorkScope&) = delete;
     WorkScope& operator=(const WorkScope&) = delete;
 
 private:
-    Work* previous_;
+    Tally* previous_;
 };
 
-inline bool counting() { return current_work != nullptr; }
+// The start a reader opened now reads for; empty outside a start.
+inline std::shared_ptr<Tally> started_by() { return current_tally ? current_tally->weak_from_this().lock() : nullptr; }
+
+// Counts this thread's work for the start a reader was opened under, while that start is pending.
+class Following {
+public:
+    explicit Following(const std::shared_ptr<Tally>& tally) : scope_(tally && tally->open() ? tally.get() : current_tally) {}
+
+private:
+    WorkScope scope_;
+};
+
+inline bool counting() { return current_tally && current_tally->open(); }
 inline void note_restart() {
-    if (auto* work = current_work) ++work->restarts;
+    if (counting()) current_tally->restart();
 }
 inline void note_inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
-    if (auto* work = current_work) {
-        work->inflated += bytes;
-        work->inflate_ns += nanoseconds;
-    }
+    if (counting()) current_tally->inflate(bytes, nanoseconds);
 }
 // One read call of the decoder's: the bytes it got and the nanoseconds spent inside the call.
 inline void note_delivered(std::uint64_t bytes, std::uint64_t nanoseconds) {
-    if (auto* work = current_work) {
-        work->delivered += bytes;
-        ++work->reads;
-        work->read_ns += nanoseconds;
-    }
+    if (counting()) current_tally->deliver(bytes, nanoseconds);
 }
 
 // Times one read call while a start is pending on this thread; done() counts its bytes and time.

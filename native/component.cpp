@@ -289,7 +289,7 @@ struct StageTrace {
     std::vector<std::chrono::steady_clock::duration> nested;   // children's time, per open stage
     std::chrono::steady_clock::time_point began{};             // when playback asked for the start
     doujin::timeline::Trace events;                             // its timeline (start_timeline.hpp)
-    doujin::timeline::Work work;                                // inflating and reading done on its thread
+    std::shared_ptr<doujin::timeline::Tally> work = std::make_shared<doujin::timeline::Tally>();  // on any thread
 };
 thread_local StageTrace* g_stage_trace = nullptr;
 
@@ -339,7 +339,7 @@ auto playback_stage(const char* stage, Fn&& fn) {
         const char* name;
         std::optional<std::size_t> index;
         std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
-        doujin::timeline::Work before = trace ? trace->work : doujin::timeline::Work{};
+        doujin::timeline::Work before = trace ? trace->work->snapshot() : doujin::timeline::Work{};
         explicit Timing(const char* stage) : trace(g_stage_trace), name(stage), index(stage_index(stage)) {
             if (trace && index) trace->nested.push_back({});
         }
@@ -348,7 +348,7 @@ auto playback_stage(const char* stage, Fn&& fn) {
             if (trace) {
                 try {
                     timeline_event(began, std::chrono::steady_clock::now() - began,
-                                   name + doujin::timeline::work_text(trace->work - before));
+                                   name + doujin::timeline::work_text(trace->work->snapshot() - before));
                 } catch (...) {
                 }
             }
@@ -372,7 +372,7 @@ auto playback_stage(const char* stage, Fn&& fn) {
 // The trace a pending start fills on this thread, for the scope of one call into the decoder.
 class StageScope {
 public:
-    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)), work_(trace ? &trace->work : nullptr) {}
+    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)), work_(trace ? trace->work.get() : nullptr) {}
     ~StageScope() { g_stage_trace = previous_; }
     StageScope(const StageScope&) = delete;
     StageScope& operator=(const StageScope&) = delete;
@@ -2900,6 +2900,7 @@ public:
         if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
+        const doujin::timeline::Following following(started_by_);
         const doujin::timeline::ReadTimer timer;
         auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::bulk ? doujin::ReadClass::bulk
@@ -2945,6 +2946,7 @@ private:
     doujin::PlaybackFollow::Follower follower_;
     bool reported_ = false;
     std::optional<FollowMembership> membership_;  // after member_: leaves before it is released
+    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
 
 file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
@@ -3114,6 +3116,7 @@ public:
 
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
+        const doujin::timeline::Following following(started_by_);
         if (buffered_.is_valid()) return buffered_->read(buffer, bytes, abort);
         const doujin::timeline::ReadTimer timer;
         const auto requested = static_cast<t_size>(std::min<std::uint64_t>(bytes, entry_.size - position_));
@@ -3199,6 +3202,7 @@ private:
     t_filesize position_ = 0;
     file::ptr buffered_;
     doujin::DecoderIoBudget budget_;
+    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
 
 class ArchiveFilesystem : public filesystem {
@@ -4159,6 +4163,7 @@ public:
         finish_unfinished_seek();
         finish_unfinished(doujin::stats::Outcome::cancelled);
         start_failed_ = false;
+        stage_trace_.work->close();
         stage_trace_ = {};
         stage_trace_.began = std::chrono::steady_clock::now();
         const StageScope tracing(&stage_trace_);
@@ -4442,6 +4447,7 @@ public:
             if (playback_) doujin::host_trace::emit("component.decoder.first_pcm", chunk.get_sample_count());
             first_audio_ = false;
             start_pending_ = false;  // recorded below as completed
+            stage_trace_.work->close();
             if (playback_deflate_.is_valid()) playback_deflate_->start_coalescing();
             if (budgeted_source_.is_valid()) budgeted_source_->permit_playback_reads();
             if (archive_resource_ && metadata_pending_) archive_resource_->report("first decoded audio");
@@ -4806,6 +4812,7 @@ private:
     void finish_unfinished(doujin::stats::Outcome outcome) {
         if (!start_pending_) return;
         start_pending_ = false;
+        stage_trace_.work->close();
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - decode_started_).count();
         const bool cached = archive_resource_ && archive_resource_->range_count() == ranges_at_open_;
         std::error_code error;
