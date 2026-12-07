@@ -18,6 +18,7 @@
 #include "checkpoint_index.hpp"
 #include "memory_window.hpp"
 #include "start_sets.hpp"
+#include "thread_name.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
@@ -65,7 +66,11 @@
 #include <deque>
 #include <list>
 #include <memory>
+#include <condition_variable>
+#include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <tuple>
@@ -1231,17 +1236,6 @@ public:
         });
     }
 
-    // Restore points where decoders jumped in this session's members (checkpoint_index.hpp JumpPoints).
-    void remember_jump(std::uint64_t member, doujin::DeflateCheckpoint point) {
-        const std::lock_guard lock(jump_mutex_);
-        jump_points_.remember(member, std::move(point));
-    }
-    std::optional<doujin::DeflateCheckpoint> jump_before(std::uint64_t member, std::uint64_t target) const {
-        const std::lock_guard lock(jump_mutex_);
-        if (const auto* point = jump_points_.at_or_before(member, target)) return *point;
-        return std::nullopt;
-    }
-
     std::filesystem::path checkpoint_directory(const doujin::ZipMember& entry) const {
         if (etag_.size() < 2 || etag_.front() != L'"' || etag_.back() != L'"') return {};
         // ETag is an opaque HTTP revision identifier. Encode UTF-16 into
@@ -2207,8 +2201,6 @@ private:
     std::atomic<const char*> last_protocol_{""};
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
-    mutable std::mutex jump_mutex_;
-    doujin::JumpPoints jump_points_;
     std::atomic<std::size_t> last_sized_{0};
     std::atomic<int> window_reason_{4};  // Window statistics category: link-limited, demand, minimum, maximum, own
     doujin::FetchGate gate_{doujin::archive_lanes};
@@ -2731,7 +2723,7 @@ class DeflatedMember {
 public:
     DeflatedMember(std::shared_ptr<RangeObject> resource, doujin::ZipMember entry, const doujin::DeflateApi& api,
                    abort_callback& abort) :
-        resource_(std::move(resource)), entry_(entry), api_(api),
+        resource_(std::move(resource)), entry_(entry), member_key_(doujin::member_key(resource_->size(), entry_)), api_(api),
         checkpoints_(entry, api, api.supports_checkpoints() ? resource_->checkpoint_directory(entry) : std::filesystem::path{},
                      "-" + std::to_string(GetCurrentProcessId()), &seek_cache_budget,
                      doujin::normalize_checkpoint_mib(checkpoint_spacing.get()) * doujin::checkpoint_mib),
@@ -2825,7 +2817,7 @@ private:
                 ++lookup_count_;
                 checkpoints_.apply_retention();
                 point = checkpoints_.at_or_before(at);
-                jump = resource_->jump_before(entry_.offset, at);
+                jump = doujin::jump_points().at_or_before(member_key_, at);
                 if (jump && (!point || jump->output > point->output)) point = &*jump;
             }
             if (behind || (point && point->output > lane->ready + block_size)) {
@@ -2902,7 +2894,7 @@ private:
         if (lane.next_checkpoint != 0) {
             if (auto point = lane.decoder.checkpoint(lane.next_checkpoint)) {
                 if (lane.jump_target && point->output >= lane.jump_target) {
-                    resource_->remember_jump(entry_.offset, std::move(*point));
+                    doujin::jump_points().remember(member_key_, std::move(*point));
                     lane.jump_target = 0;
                 } else {
                     checkpoints_.apply_retention();
@@ -2916,6 +2908,7 @@ private:
     std::shared_ptr<RangeObject> resource_;
     ReadTally tally_{};  // under the member's decompressor lock
     doujin::ZipMember entry_;
+    std::string member_key_;  // for the process's jump points
     doujin::DeflateApi api_;
     doujin::CheckpointIndex checkpoints_;
     Lane prefix_;
@@ -3052,6 +3045,173 @@ private:
     file::ptr inner_;
     std::uint64_t size_;
 };
+
+// The start-set key of an audio file inside an archive: the reference's URL and member, and the member's size and
+// CRC32 from the archive directory read this session, so a changed archive gets a new key.
+std::string start_set_key(std::string_view url, std::string_view member, std::uint64_t size, std::uint32_t crc) {
+    return std::string(url) + "\n" + std::string(member) + "\n" + std::to_string(size) + "\n" + std::to_string(crc);
+}
+
+// Pre-warm: once a playback start of a release's track has learned its start set, the start sets of the release's
+// other tracks in the same archive are predicted from it (predict_sibling) and filled in the background, in
+// prewarm_order: heads always; tails only where a short read reaches them (stored members, or a deflated member with
+// a restore point near its tail this session). Never a whole track; at most 4 MiB per release, once per release and
+// archive in a session. A new release's job replaces the running one.
+struct PrewarmJob {
+    std::shared_ptr<RangeObject> archive;
+    std::filesystem::path folder;  // where the release's references are
+    std::string release, url, member;
+    std::vector<doujin::Extent> learned;  // the played member's start set
+    std::uint64_t size = 0;               // the played member's
+};
+
+class Prewarm {
+public:
+    static Prewarm& get() {
+        static auto& prewarm = *new Prewarm;  // never destroyed; stop() ends its thread at quit
+        return prewarm;
+    }
+
+    void request(PrewarmJob job) {
+        {
+            const std::lock_guard lock(mutex_);
+            if (stopping_ || !done_.insert(job.url + "\n" + job.release).second) return;
+            next_ = std::move(job);
+            abort_.abort();
+            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+        }
+        wake_.notify_one();
+    }
+
+    void stop() {
+        {
+            const std::lock_guard lock(mutex_);
+            stopping_ = true;
+            abort_.abort();
+        }
+        wake_.notify_one();
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    static constexpr std::uint64_t budget = units::mebi{4};
+
+    void run() {
+        doujin::thread_name::set("prewarm");
+        for (;;) {
+            PrewarmJob job;
+            {
+                std::unique_lock lock(mutex_);
+                wake_.wait(lock, [&] { return stopping_ || next_.has_value(); });
+                if (stopping_) return;
+                job = std::move(*next_);  // NOLINT(bugprone-unchecked-optional-access): waited for above
+                next_.reset();
+                abort_.reset();
+            }
+            try {
+                fill(job, abort_);
+            } catch (const exception_aborted&) {
+            } catch (const std::exception& error) {
+                console::print((std::string("DoujinStyle: pre-warm stopped: ") + error.what()).c_str());
+            }
+        }
+    }
+
+    // The release's other references in the same archive, by member.
+    static std::map<std::string, doujin::Descriptor> siblings(const PrewarmJob& job) {
+        std::map<std::string, doujin::Descriptor> found;
+        std::error_code error;
+        for (std::filesystem::directory_iterator it(job.folder, error), end; !error && it != end; it.increment(error)) {
+            const auto name = it->path().filename().u8string();
+            const std::string_view text_name(reinterpret_cast<const char*>(name.data()), name.size());
+            if (!text_name.ends_with(".djt") || doujin::release_id_from_filename(text_name) != job.release) continue;
+            std::ifstream file(it->path(), std::ios::binary);
+            std::string text(units::kibi{256}, '\0');
+            file.read(text.data(), static_cast<std::streamsize>(text.size()));
+            text.resize(static_cast<std::size_t>(file.gcount()));
+            try {
+                auto descriptor = doujin::parse_descriptor(text);
+                if (descriptor.url == job.url && !descriptor.member.empty() && descriptor.member != job.member)
+                    found.emplace(descriptor.member, std::move(descriptor));
+            } catch (...) {
+            }
+        }
+        return found;
+    }
+
+    static void fill(const PrewarmJob& job, abort_callback& abort) {
+        const auto references = siblings(job);
+        std::vector<std::string> members;
+        members.reserve(references.size());
+        for (const auto& [member, descriptor] : references) members.push_back(member);
+        std::uint64_t fetched = 0;
+        unsigned warmed = 0, heads = 0, tails = 0, skipped = 0;
+        for (const auto& member : doujin::prewarm_order(job.member, members)) {
+            abort.check();
+            const auto& descriptor = references.at(member);
+            const auto entry = descriptor.member_data
+                ? doujin::member_from_data(*descriptor.member_data, job.archive->size())
+                : locate_member(*job.archive, member, abort, descriptor.zip_locator);
+            if (!entry || (entry->method != 0 && (entry->method != 8 || !host_deflate_api()))) {
+                ++skipped;
+                continue;
+            }
+            const auto key = start_set_key(job.url, member, entry->size, entry->crc);
+            if (doujin::start_sets().ranges(key)) continue;
+            const auto deflated = entry->method == 8 ? shared_deflated_member(job.archive, *entry, abort) : nullptr;
+            bool any = false;
+            for (const auto& extent : doujin::predict_sibling(job.learned, job.size, entry->size)) {
+                if (fetched + extent.size > budget) break;
+                const bool tail = extent.at > 0;
+                if (deflated && tail) {  // only from a restore point near the tail, never by inflating the whole track
+                    const auto point =
+                        doujin::jump_points().at_or_before(doujin::member_key(job.archive->size(), *entry), extent.at);
+                    if (!point || extent.at - point->output > 2 * doujin::JumpPoints::margin) {
+                        ++skipped;
+                        continue;
+                    }
+                }
+                std::vector<unsigned char> bytes(static_cast<std::size_t>(extent.size));
+                if (deflated) {
+                    deflated->read_at(extent.at, bytes.data(), static_cast<t_size>(bytes.size()), abort, nullptr, false,
+                                      false, doujin::ReadClass::background);
+                } else {
+                    for (std::size_t done = 0; done < bytes.size();) {
+                        const auto got = job.archive->read_at(entry->offset + extent.at + done, bytes.data() + done,
+                                                              bytes.size() - done, abort, 0, entry->offset + entry->size,
+                                                              stream_block_size, doujin::ReadClass::background);
+                        if (!got) throw exception_io_data("Short read while pre-warming");
+                        done += got;
+                    }
+                }
+                doujin::start_sets().learn(key, extent.at, bytes);
+                fetched += extent.size;
+                ++(tail ? tails : heads);
+                any = true;
+            }
+            warmed += any;
+        }
+        if (warmed || skipped)
+            console::print(("DoujinStyle: pre-warmed " + std::to_string(warmed) + " tracks of release " + job.release +
+                            " (" + std::to_string(heads) + " heads, " + std::to_string(tails) + " tails, " +
+                            std::to_string(skipped) + " skipped, " + doujin::iec_label(static_cast<double>(fetched)) +
+                            ")").c_str());
+    }
+
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::optional<PrewarmJob> next_;
+    std::set<std::string> done_;  // url and release pre-warmed this session
+    abort_callback_impl abort_;
+    bool stopping_ = false;
+    std::thread thread_;
+};
+
+class PrewarmQuit : public initquit {
+public:
+    void on_quit() override { Prewarm::get().stop(); }
+};
+initquit_factory_t<PrewarmQuit> prewarm_quit;
 
 // Decoded audio past a start that is still learned into its start set: the start region.
 constexpr double start_runway_seconds = 1.5;
@@ -4290,6 +4450,7 @@ public:
         session_reused_ = start_known_ = link_remembered_ = false;
         decoded_seconds_ = 0;
         start_set_key_.clear();
+        start_set_size_ = 0;
         start_set_file_.release();
         if (playback_ && !sampling_) {
             sampling_ = true;
@@ -4346,8 +4507,8 @@ public:
                     console::print("DoujinStyle: ZIP layout requires the standard archive reader");
                 }
                 if (streaming) {
-                    start_set_key_ = descriptor_.url + "\n" + descriptor_.member + "\n" + std::to_string(entry->size) +
-                                     "\n" + std::to_string(entry->crc);
+                    start_set_key_ = start_set_key(descriptor_.url, descriptor_.member, entry->size, entry->crc);
+                    start_set_size_ = entry->size;
                     path = std::string(member_prefix) + locator + "/" + descriptor_.filename;
                     if (entry->method == 8 && playback_)
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
@@ -4487,6 +4648,7 @@ public:
             if (more && start_set_file_.is_valid() && (runway_seconds_ += chunk.get_duration()) >= start_runway_seconds) {
                 start_set_file_->stop_learning();
                 start_set_file_.release();
+                request_prewarm();
             }
             if (steady && g_decode_effort > 0) record_headroom(decoded_before, std::chrono::steady_clock::now() - began);
             return more;
@@ -4605,6 +4767,17 @@ public:
         }
         return result;
     }
+    // The release's other tracks in this archive, predicted from this start's learned start set (Prewarm).
+    void request_prewarm() {
+        if (!archive_resource_ || start_set_key_.empty() || !start_set_size_ || descriptor_.release_id.empty()) return;
+        pfc::string8 native;
+        if (!filesystem::g_get_native_path(descriptor_path_.c_str(), native)) return;
+        Prewarm::get().request({archive_resource_,
+                                std::filesystem::path(reinterpret_cast<const char8_t*>(native.c_str())).parent_path(),
+                                descriptor_.release_id, descriptor_.url, descriptor_.member,
+                                doujin::start_sets().extents(start_set_key_), start_set_size_});
+    }
+
     // During playback, the decoder reads its file through the start sets (StartSetFile).
     void read_through_start_sets(file::ptr& source, abort_callback& abort) {
         if (!playback_) return;
@@ -4966,6 +5139,7 @@ private:
     StageTrace stage_trace_;  // the pending start's stages
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
     std::string start_set_key_;     // the audio file and its revision, for the start sets
+    std::uint64_t start_set_size_ = 0;  // that member's size
     service_ptr_t<StartSetFile> start_set_file_;  // while the start's reads are still learned
     double runway_seconds_ = 0;     // audio decoded since the start, while learning
     bool sampling_ = false;       // holds the playing sampler while this decoder plays

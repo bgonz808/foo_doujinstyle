@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <string>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -182,11 +184,18 @@ private:
     std::map<std::uint64_t, std::optional<DeflateCheckpoint>> points_;
 };
 
-// Restore points where decoders jumped, kept by an archive session for its members (by archive offset): the next open
-// of a member inflates from just before the jump, not from the member's start. Bounded; the oldest go first.
+// A member's identity for its restore points: the archive's size and the member's offset, sizes and CRC32 from the
+// archive directory, so any session of the same archive (whatever its download link) names it alike.
+inline std::string member_key(std::uint64_t archive_size, const ZipMember& entry) {
+    return std::to_string(archive_size) + ":" + std::to_string(entry.offset) + ":" + std::to_string(entry.packed_size) +
+           ":" + std::to_string(entry.size) + ":" + std::to_string(entry.crc);
+}
+
+// Restore points where decoders jumped, kept for the process by member identity: the next open of a member inflates
+// from just before the jump, not from the member's start. Bounded; the oldest go first. Thread-safe.
 class JumpPoints {
 public:
-    static constexpr std::size_t most = 64;                 // 2 MiB of dictionaries at most
+    static constexpr std::size_t most = 256;                // 8 MiB of dictionaries at most
     static constexpr std::uint64_t margin = units::kibi{128};  // a point's distance before its jump
 
     // The output offset to take a point at, for a lane that inflates from `from` to a read at `at`.
@@ -195,24 +204,42 @@ public:
         return at - margin;
     }
 
-    void remember(std::uint64_t member, DeflateCheckpoint point) {
-        const auto* closest = at_or_before(member, point.output);
+    void remember(const std::string& member, DeflateCheckpoint point) {
+        const std::lock_guard lock(mutex_);
+        const auto* closest = nearest(member, point.output);
         if (closest && point.output - closest->output < margin) return;
         points_.emplace_back(member, std::move(point));
         if (points_.size() > most) points_.erase(points_.begin());
     }
 
-    // The nearest point at or before `target`; valid until the next remember.
-    const DeflateCheckpoint* at_or_before(std::uint64_t member, std::uint64_t target) const {
+    // A copy of the nearest point at or before `target`.
+    std::optional<DeflateCheckpoint> at_or_before(const std::string& member, std::uint64_t target) const {
+        const std::lock_guard lock(mutex_);
+        if (const auto* point = nearest(member, target)) return *point;
+        return std::nullopt;
+    }
+
+    std::size_t size() const {
+        const std::lock_guard lock(mutex_);
+        return points_.size();
+    }
+
+private:
+    // Under mutex_.
+    const DeflateCheckpoint* nearest(const std::string& member, std::uint64_t target) const {
         const DeflateCheckpoint* best = nullptr;
         for (const auto& [owner, point] : points_)
             if (owner == member && point.output <= target && (!best || point.output > best->output)) best = &point;
         return best;
     }
 
-    std::size_t size() const { return points_.size(); }
-
-private:
-    std::vector<std::pair<std::uint64_t, DeflateCheckpoint>> points_;  // oldest first
+    mutable std::mutex mutex_;
+    std::vector<std::pair<std::string, DeflateCheckpoint>> points_;  // oldest first
 };
+
+// The plugin's jump points; never destroyed, like the start sets.
+inline JumpPoints& jump_points() {
+    static auto& points = *new JumpPoints;
+    return points;
+}
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <span>
+#include <string>
 #include <vector>
 
 int main() {
@@ -11,6 +12,7 @@ int main() {
     for (std::size_t i = 0; i < file.size(); ++i) file[i] = static_cast<unsigned char>(i * 31 + i / 977);
     const auto bytes = [&](std::size_t at, std::size_t size) { return std::span(file).subspan(at, size); };
     std::vector<unsigned char> out(100'000);
+    static_assert(StartSets::Limits{}.budget == units::mebi{64} && StartSets::Limits{}.per_file == units::mebi{8});
     {
         // A head and a tail read by one start serve the next; a read not wholly held is not served.
         StartSets sets(StartSets::Limits{1'000'000, 200'000});
@@ -87,5 +89,45 @@ int main() {
         assert(again.underneath().seeks == 1 && again.underneath().at == 5196);
         assert(std::equal(out.begin(), out.begin() + 100, file.begin() + 5096));
         assert(again.read(out.data(), 0) == 0 && again.position() == 5196);
+    }
+    {
+        // A played file's learned ranges predict what a sibling's start will read: the head as is, the tail scaled
+        // by size with a quarter more, clipped to the sibling; ranges in the middle need format knowledge, so none.
+        using doujin::Extent;
+        using doujin::predict_sibling;
+        StartSets sets;
+        sets.learn("played", 0, bytes(0, 40'000));
+        sets.learn("played", 100'000, bytes(100'000, 1000));
+        sets.learn("played", 200'000, bytes(200'000, 100'000));
+        const auto learned = sets.extents("played");
+        assert(learned.size() == 3 && learned[0].at == 0 && learned[2].at == 200'000 && learned[2].size == 100'000);
+        const auto twice = predict_sibling(learned, 300'000, 600'000);
+        assert(twice.size() == 2 && twice[0].at == 0 && twice[0].size == 40'000);
+        assert(twice[1].size == 250'000 && twice[1].at == 350'000);  // 100,000 x 2 x 1.25, to the end
+        const auto small = predict_sibling(learned, 300'000, 30'000);
+        assert(small.size() == 1 && small[0].at == 0 && small[0].size == 30'000);  // clipped and merged
+        sets.forget("played");
+        sets.learn("played", 0, bytes(0, 40'000));
+        assert(predict_sibling(sets.extents("played"), 300'000, 600'000).size() == 1);  // no tail learned
+        assert(predict_sibling({}, 300'000, 600'000).empty());
+    }
+    {
+        // Which siblings a played track pre-warms: the same archive (the same folder of it past 24 others), the
+        // tracks after it first, then the ones before, at most 12; not itself, and each once.
+        using doujin::prewarm_order;
+        const std::vector<std::string> album{"CD1/01.m4a", "CD1/02.m4a", "CD1/03.m4a", "CD1/04.m4a",
+                                             "CD1/05.m4a", "CD1/06.m4a", "CD1/03.m4a"};
+        const std::vector<std::string> after{"CD1/04.m4a", "CD1/05.m4a", "CD1/06.m4a", "CD1/01.m4a", "CD1/02.m4a"};
+        assert(prewarm_order("CD1/03.m4a", album) == after);
+        std::vector<std::string> box;
+        for (const char* disc : {"CD1/", "CD2/"})
+            for (int track = 1; track <= 15; ++track)
+                box.push_back(std::string(disc) + (track < 10 ? "0" : "") + std::to_string(track) + ".flac");
+        const auto order = prewarm_order("CD2/03.flac", box);
+        assert(order.size() == 12 && order.front() == "CD2/04.flac" && order[11] == "CD2/15.flac");
+        assert(std::ranges::all_of(order, [](const std::string& name) { return name.starts_with("CD2/"); }));
+        const auto wraps = prewarm_order("CD2/13.flac", box);
+        assert(wraps[0] == "CD2/14.flac" && wraps[1] == "CD2/15.flac" && wraps[2] == "CD2/01.flac");
+        assert(prewarm_order("01.m4a", {"01.m4a"}).empty());
     }
 }

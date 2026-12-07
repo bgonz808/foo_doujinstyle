@@ -6,12 +6,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <list>
 #include <map>
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -19,11 +21,16 @@
 
 namespace doujin {
 
+// A byte range of an audio file.
+struct Extent {
+    std::uint64_t at, size;
+};
+
 class StartSets {
 public:
     struct Limits {
-        std::size_t budget = units::mebi{32};
-        std::size_t per_file = units::mebi{1};
+        std::size_t budget = units::mebi{64};
+        std::size_t per_file = units::mebi{8};  // a CUE image's tracks share one file's start set
     };
 
     StartSets() : StartSets(Limits{}) {}
@@ -79,6 +86,15 @@ public:
         if (files_.contains(file)) drop(file);
     }
 
+    // The file's held ranges, in order.
+    std::vector<Extent> extents(const std::string& file) const {
+        const std::lock_guard lock(mutex_);
+        std::vector<Extent> held;
+        if (const auto found = files_.find(file); found != files_.end())
+            for (const auto& [at, bytes] : found->second.ranges) held.push_back({at, bytes.size()});
+        return held;
+    }
+
     std::size_t ranges(const std::string& file) const {
         const std::lock_guard lock(mutex_);
         const auto found = files_.find(file);
@@ -119,6 +135,49 @@ private:
     std::list<std::string> lru_;  // most recently used first
     std::size_t total_ = 0;
 };
+
+// What a sibling of a played file (same release: usually the same format, encoder and layout) is predicted to read
+// before first audio, from the played file's learned ranges: its head as is, its tail scaled by size with a quarter
+// more, both clipped to the sibling and merged. Ranges in the middle need format knowledge and are left out.
+inline std::vector<Extent> predict_sibling(std::span<const Extent> learned, std::uint64_t learned_size,
+                                           std::uint64_t sibling_size) {
+    std::vector<Extent> predicted;
+    if (learned.empty() || !learned_size || !sibling_size) return predicted;
+    if (learned.front().at == 0) predicted.push_back({0, std::min(learned.front().size, sibling_size)});
+    const auto& last = learned.back();
+    if (last.at + last.size == learned_size && last.at > 0) {
+        const auto scaled = static_cast<std::uint64_t>(
+            static_cast<double>(last.size) * static_cast<double>(sibling_size) / static_cast<double>(learned_size) * 1.25 + 0.5);
+        const auto size = std::min(scaled, sibling_size);
+        const Extent tail{sibling_size - size, size};
+        if (!predicted.empty() && tail.at <= predicted.back().at + predicted.back().size)
+            predicted.back() = {0, sibling_size};
+        else
+            predicted.push_back(tail);
+    }
+    return predicted;
+}
+
+// The siblings a played track pre-warms, in order: the archive's other members (only those in the played member's
+// folder when more than `whole_archive` others), the ones after it by name first, then the ones before; at most
+// `most`, each once.
+inline std::vector<std::string> prewarm_order(std::string_view played, std::vector<std::string> members,
+                                              std::size_t whole_archive = 24, std::size_t most = 12) {
+    std::ranges::sort(members);
+    const auto [first, last] = std::ranges::unique(members);
+    members.erase(first, last);
+    std::erase(members, played);
+    if (members.size() > whole_archive) {
+        const auto folder = played.substr(0, played.rfind('/') + 1);
+        std::erase_if(members, [&](const std::string& member) {
+            return member.substr(0, member.rfind('/') + 1) != folder;
+        });
+    }
+    const auto later = std::ranges::upper_bound(members, played, std::less<>{});
+    std::ranges::rotate(members, later);
+    if (members.size() > most) members.resize(most);
+    return members;
+}
 
 // A decoder's reads through the start sets: served from memory when held whole; otherwise read from the file
 // underneath (sought only when its position differs) and learned while the start is pending. Reads are clamped at
