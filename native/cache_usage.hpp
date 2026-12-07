@@ -224,14 +224,17 @@ inline std::string cache_strip_tip(const std::vector<CacheGroup>& groups) {
     return text;
 }
 
-// The Caches page's Copy.
-inline std::string cache_report(const std::vector<CacheGroup>& groups) {
+// The Caches and Live pages' Copy: the caches' total first when `with_total`; a row with a size gives it and its
+// parts, one without gives its labels.
+inline std::string cache_report(const std::vector<CacheGroup>& groups, bool with_total = true) {
     using namespace cache_text;
-    auto text = total(groups) + "\r\n";
+    auto text = with_total ? total(groups) + "\r\n" : std::string();
     for (const auto& group : groups) {
         text += group.heading + "\r\n";
         for (const auto& row : group.rows) {
-            text.append("  ").append(row.name).append(": ").append(row.size).append(" (").append(parts(row)).append(")");
+            text.append("  ").append(row.name).append(": ");
+            if (!row.size.empty()) text.append(row.size).append(" (").append(parts(row)).append(")");
+            else text.append(row.held).append(row.limit.empty() ? "" : ", ").append(row.limit);
             text.append(dot).append(row.summary).append(dot).append(row.details).append("\r\n");
         }
     }

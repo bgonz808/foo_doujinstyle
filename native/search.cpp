@@ -1730,7 +1730,7 @@ private:
     bool handle_caches(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         const auto copy = [&] {
             put_on_clipboard(window, wide(doujin::cache_report(
-                                         page_groups(std::chrono::steady_clock::now()))));
+                                         page_groups(std::chrono::steady_clock::now()), what == What::caches)));
         };
         switch (msg) {
         case WM_TIMER: {
