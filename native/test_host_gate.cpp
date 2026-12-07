@@ -60,4 +60,11 @@ int main() {
     soft.rate_limited("direct.example", 10.0, now);
     assert(!soft.try_acquire("direct.example", now + 5, true));
     assert(soft.try_acquire("direct.example", now + 11, true));
+
+    // What the Live page shows per host: requests open, the current limit, seconds of back-off left.
+    const auto hosts = soft.snapshot(now + 11);
+    assert(hosts.size() == 1 && hosts[0].key == "direct.example" && hosts[0].open == 6 && hosts[0].limit == 2);
+    assert(hosts[0].waiting == 0);
+    soft.rate_limited("direct.example", 4.0, now + 12);
+    assert(soft.snapshot(now + 13)[0].waiting == 3);
 }
