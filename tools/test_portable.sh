@@ -294,6 +294,7 @@ linked_test mega_zip_catalog
 linked_test memory_window
 linked_test post_attempt_ledger
 linked_test result_projection
+linked_test start_sets
 linked_test units
 linked_test zip_inventory
 linked_test zip_name_resolution
