@@ -11,9 +11,9 @@ cd "$(dirname "$0")/.."
 : "${CXX:=clang++-23}"
 : "${PYTHON:=python3}"
 seconds="${FUZZ_SECONDS:-15}"
-url='https://apt.llvm.org/noble/pool/main/l/llvm-toolchain-23/libclang-rt-23-dev_23.1.6~++20261116013850+5b10d2d74929-1~exp1~20261116133903.98_amd64.deb'
-sha256='b4296df51fe29bf218c4d6408a61d59b753e903ee052de3126987321c3def1be'
-size=4355526
+url='https://apt.llvm.org/noble/pool/main/l/llvm-toolchain-23/libclang-rt-23-dev_23.1.8~++20261201074025+07d1eed783f3-1~exp1~20261201194036.104_amd64.deb'
+sha256='a62ae8ee73eebb9b40a616cec85a1a29fed77c45b68439a8e938a48e792444e4'
+size=4355706
 deb="$RUNNER_TEMP/libclang-rt-23-dev.deb"
 curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$url" -o "$deb"
 [[ "$(stat -c %s "$deb")" == "$size" ]] || { echo 'Fuzz runtime archive size mismatch' >&2; exit 1; }

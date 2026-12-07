@@ -12,7 +12,7 @@ esac
 [[ "$(dpkg --print-architecture)" == amd64 ]]
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_CODENAME" == noble ]]
-version='1:23.1.6~++20261116013850+5b10d2d74929-1~exp1~20261116133903.98'
+version='1:23.1.8~++20261201074025+07d1eed783f3-1~exp1~20261201194036.104'
 packages=(clang-23 libclang-common-23-dev libclang-cpp23 libclang1-23 libllvm23 llvm-23-linker-tools)
 if [[ "$mode" == analysis || "$mode" == all ]]; then
   packages+=(clang-tools-23 clang-tidy-23)
@@ -70,8 +70,8 @@ for package in "${packages[@]}"; do
   [[ "$(dpkg-query -W -f='${Status} ${Version}' "$package")" == "install ok installed $version" ]]
   echo "LLVM-INPUT $package=$version"
 done
-clang++-23 --version | grep -E 'clang version 23[.]1[.]6([[:space:]]|$)'
+clang++-23 --version | grep -E 'clang version 23[.]1[.]8([[:space:]]|$)'
 if [[ "$mode" == analysis || "$mode" == all ]]; then
-  clang-tidy-23 --version | grep -E 'version 23[.]1[.]6([[:space:]]|$)'
+  clang-tidy-23 --version | grep -E 'version 23[.]1[.]8([[:space:]]|$)'
 fi
 echo "PROVISION-METRIC stage=total seconds=$((SECONDS-start)) mode=$mode"
