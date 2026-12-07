@@ -28,6 +28,10 @@ mkdir -p build-linux/sqlite
 coverage_flags=()
 if [[ "${PORTABLE_COVERAGE:-0}" == 1 ]]; then
   coverage_flags=(-fprofile-instr-generate -fcoverage-mapping)
+  # CI runners take the profiling runtime from the pinned, verified archive the sanitizers use.
+  if [[ -n "${RUNNER_TEMP:-}" ]]; then
+    coverage_flags+=(-resource-dir "$(tools/fuzz_portable.sh --runtime-only | tail -n 1)")
+  fi
   mkdir -p build-linux/quality/profiles
   if compgen -G 'build-linux/quality/profiles/*.profraw' >/dev/null; then
     echo 'Refusing stale coverage profiles; use fresh build directory' >&2; exit 1
@@ -352,6 +356,6 @@ fi
 echo "PYTHON-GUARD existing_python_files=$(wc -l < tools/python_files.txt) added=0 launch_sites=1"
 # Time-boxed libFuzzer smoke of the archive/CUE/FLAC/descriptor/UnRAR parsers (CI runners only;
 # the pinned fuzz runtime is privately unpacked, see tools/fuzz_portable.sh).
-if [[ -n "${RUNNER_TEMP:-}" ]]; then
+if [[ -n "${RUNNER_TEMP:-}" && "${PORTABLE_COVERAGE:-0}" != 1 ]]; then
   timed fuzz_smoke env CXX="$CXX" PYTHON="$PYTHON" tools/fuzz_portable.sh
 fi

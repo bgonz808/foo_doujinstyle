@@ -87,6 +87,41 @@ jobs:
             build-linux/quality/report/
           if-no-files-found: error
           retention-days: 14
+  coverage:
+    # What the portable tests exercise (#42): the same suite built for coverage, as its own run because
+    # sanitizers and coverage cannot share a build. Reported, not yet a required threshold.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Provision exact compiler closure
+        run: |
+          set -euo pipefail
+          bash tools/provision_llvm.sh compile
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: --no-deps -r tools/requirements-portable.lock
+      - name: Run the portable suite built for coverage
+        run: |
+          set -euo pipefail
+          PORTABLE_COVERAGE=1 CC=clang-23 CXX=clang++-23 PYTHON="$PWD/.venv/bin/python" bash tools/test_portable.sh
+      - name: Measure coverage over the worker and every test binary
+        run: |
+          set -euo pipefail
+          PYTHON="$PWD/.venv/bin/python" bash tools/coverage_portable.sh | tee "$RUNNER_TEMP/coverage.log"
+          grep -E '^Measured C\+\+ coverage' "$RUNNER_TEMP/coverage.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the coverage report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: portable-coverage
+          path: |
+            build-linux/quality/coverage-summary.json
+            build-linux/quality/coverage.lcov
+          if-no-files-found: error
+          retention-days: 14
   native-static-analysis:
     # Keep the existing required check name; this is a verdict gate, not
     # a second LLVM installation or a skipped analyzer.
