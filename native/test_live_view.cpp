@@ -49,6 +49,8 @@ int main() {
            time.segments[2].label == "from memory" && time.segments[3].label == "waiting");
     assert(time.segments[0].color != time.segments[1].color && time.segments[1].color != time.segments[2].color);
     assert(time.summary == "1,204 reads \xc2\xb7 900 from memory (75%)");
+    assert(time.read_label == "reads" && time.write_label.empty() && host.read_label.empty() &&
+           host.write_label == "pushback events");
 
     const auto& flow = groups[1].rows[1];
     assert(flow.name == "Fetched and delivered" && flow.used == 0);

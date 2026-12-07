@@ -75,6 +75,10 @@ int main() {
     assert(start.summary == "2 audio files (24 tracks) \xc2\xb7 hits 72% (13 of 18 starts)");
     assert(start.details == "served 41 reads (2.3 MiB) \xc2\xb7 12 writes \xc2\xb7 last hit 8 s ago \xc2\xb7 in memory");
     assert(start.reads == 41 && start.writes == 12);
+    // What each dot counts (its tooltip); a row without such activity has no dot.
+    assert(start.read_label == "reads it served" && start.write_label == "learns that added bytes");
+    for (const auto& row : groups[0].rows)
+        if (row.name == "Statistics") assert(row.read_label.empty() && row.write_label == "samples recorded");
 
     const auto& cursors = groups[0].rows[1];
     assert(cursors.name == "Archive cursor cache" && cursors.size == "448 KiB of 32 MiB" && cursors.bound == units::mebi{32});
