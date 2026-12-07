@@ -312,9 +312,12 @@ void timeline_event(std::chrono::steady_clock::time_point at, std::chrono::stead
 // A lock another reader holds; a wait of 250 ms or more is a timeline event naming it.
 template <class Lock, class Abort>
 void wait_for_lock(Lock& lock, Abort& abort, const char* what) {
+    if (lock.try_lock()) return;
     const auto began = std::chrono::steady_clock::now();
     while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
     const auto waited = std::chrono::steady_clock::now() - began;
+    doujin::timeline::note_wait(
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
     if (waited >= std::chrono::milliseconds(250)) timeline_event(began, waited, what);
 }
 

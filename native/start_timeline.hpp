@@ -57,12 +57,15 @@ private:
 };
 
 // Work done for a start that stage times alone do not show: decompressor (re)starts, from a restore point or
-// the member's start; bytes inflated and the nanoseconds it took; bytes handed to the decoder, in how many reads.
+// the member's start; bytes inflated and the nanoseconds it took; bytes handed to the decoder, in how many reads;
+// waits on another reader of the same track.
 struct Work {
-    std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0;
+    std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0, waits = 0,
+                  wait_ns = 0;
     Work operator-(const Work& earlier) const {
         return {restarts - earlier.restarts, inflated - earlier.inflated, inflate_ns - earlier.inflate_ns,
-                delivered - earlier.delivered, reads - earlier.reads, read_ns - earlier.read_ns};
+                delivered - earlier.delivered, reads - earlier.reads, read_ns - earlier.read_ns,
+                waits - earlier.waits, wait_ns - earlier.wait_ns};
     }
 };
 
@@ -79,16 +82,22 @@ public:
         reads_.fetch_add(1, std::memory_order_relaxed);
         read_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
     }
+    void wait(std::uint64_t nanoseconds) {
+        waits_.fetch_add(1, std::memory_order_relaxed);
+        wait_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
+    }
     Work snapshot() const {
         return {restarts_.load(std::memory_order_relaxed), inflated_.load(std::memory_order_relaxed),
                 inflate_ns_.load(std::memory_order_relaxed), delivered_.load(std::memory_order_relaxed),
-                reads_.load(std::memory_order_relaxed), read_ns_.load(std::memory_order_relaxed)};
+                reads_.load(std::memory_order_relaxed), read_ns_.load(std::memory_order_relaxed),
+                waits_.load(std::memory_order_relaxed), wait_ns_.load(std::memory_order_relaxed)};
     }
     void close() { open_.store(false, std::memory_order_relaxed); }
     bool open() const { return open_.load(std::memory_order_relaxed); }
 
 private:
-    std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0};
+    std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0},
+        waits_{0}, wait_ns_{0};
     std::atomic<bool> open_{true};
 };
 
@@ -129,6 +138,10 @@ inline void note_inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
 inline void note_delivered(std::uint64_t bytes, std::uint64_t nanoseconds) {
     if (counting()) current_tally->deliver(bytes, nanoseconds);
 }
+// A wait for another reader of the same track to let go of its decompressor.
+inline void note_wait(std::uint64_t nanoseconds) {
+    if (counting()) current_tally->wait(nanoseconds);
+}
 
 // Times one read call while a start is pending on this thread; done() counts its bytes and time.
 class ReadTimer {
@@ -161,6 +174,9 @@ inline std::string work_text(const Work& work) {
         text += " \xc2\xb7 inflated " + iec_label(static_cast<double>(work.inflated)) + " in " +
                 trace_duration(static_cast<double>(work.inflate_ns) / 1e9);
     if (work.restarts) text += " \xc2\xb7 " + std::to_string(work.restarts) + (work.restarts == 1 ? " restart" : " restarts");
+    if (work.waits)
+        text += " \xc2\xb7 waited " + trace_duration(static_cast<double>(work.wait_ns) / 1e9) +
+                (work.waits == 1 ? std::string(" on another reader") : " on other readers in " + grouped(work.waits) + " waits");
     return text;
 }
 
