@@ -281,6 +281,7 @@ linked_test catalog_robots_advisory
 linked_test catalog_search_frontend
 linked_test catalog_tags build-linux/catalog-tags-layout.sqlite layout-fixture
 linked_test catalog_zip_range
+linked_test cache_usage
 linked_test checkpoint_index build-linux/checkpoint-index
 linked_test deflate_stream
 linked_test failure_report
