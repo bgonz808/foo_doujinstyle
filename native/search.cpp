@@ -2070,8 +2070,11 @@ private:
                 COLORREF color;
                 bool reserve;
             };
-            // Parts left to right over `bound`, 2 px apart, inside a track; reserve parts hatched.
+            // Parts left to right over `bound`, 2 px apart, inside a track; reserve parts hatched. The solid parts'
+            // spans are kept for the labels drawn over them.
+            std::vector<std::pair<std::pair<int, int>, COLORREF>> solid;
             const auto draw_bar = [&](int top, std::uint64_t bound, const std::vector<Part>& parts) {
+                solid.clear();
                 outline(bar_left, top, bar_right, top + bar_height, palette.grid);
                 if (!bound) return;
                 const double scale = static_cast<double>(bar_right - bar_left - 2) / static_cast<double>(bound);
@@ -2082,19 +2085,43 @@ private:
                                              bar_right - 1);
                     fill({x, top + 1, end, top + bar_height - 1}, part.color, part.reserve ? HS_BDIAGONAL : -1);
                     if (part.reserve) outline(x, top + 1, end, top + bar_height - 1, part.color);
+                    else solid.push_back({{x, end}, part.color});
                     x = end + 2;
                 }
             };
-            // What it holds inside the bar's left end, its limit inside the right end, each with a one-pixel halo of
-            // the background so it reads over any part.
+            // What it holds inside the bar's left end, its limit inside the right end: dark or light ink, whichever
+            // contrasts more with what is behind the label's middle, with a one-pixel halo of that colour so it still
+            // reads where a part ends under it. High contrast keeps the system's colours.
+            const auto luminance = [](COLORREF color) {
+                const auto channel = [](BYTE value) {
+                    const double s = value / 255.0;
+                    return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+                };
+                return 0.2126 * channel(GetRValue(color)) + 0.7152 * channel(GetGValue(color)) +
+                       0.0722 * channel(GetBValue(color));
+            };
+            const auto contrast = [&](COLORREF a, COLORREF b) {
+                const auto la = luminance(a), lb = luminance(b);
+                return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+            };
             const auto bar_labels = [&](int top, const std::wstring& used, const std::wstring& bound) {
                 in_small([&] {
                     const int y = top + (bar_height - hs) / 2;
                     const auto haloed = [&](int x, const std::wstring& label) {
+                        const int middle = x + extent(label).cx / 2;
+                        COLORREF behind = palette.surface;
+                        for (const auto& [span, color] : solid)
+                            if (middle >= span.first && middle < span.second) behind = color;
+                        COLORREF ink = palette.text, halo = palette.surface;
+                        if (!palette.hatch) {
+                            constexpr COLORREF dark = RGB(0x14, 0x14, 0x14), light = RGB(0xf5, 0xf5, 0xf5);
+                            ink = contrast(dark, behind) >= contrast(light, behind) ? dark : light;
+                            halo = behind;
+                        }
                         for (int dx = -1; dx <= 1; ++dx)
                             for (int dy = -1; dy <= 1; ++dy)
-                                if (dx || dy) write(x + dx, y + dy, label, palette.surface);
-                        write(x, y, label, palette.text);
+                                if (dx || dy) write(x + dx, y + dy, label, halo);
+                        write(x, y, label, ink);
                     };
                     if (!used.empty()) haloed(bar_left + 4, used);
                     if (!bound.empty()) haloed(bar_right - 4 - extent(bound).cx, bound);
@@ -2410,7 +2437,7 @@ private:
         const auto base = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
         LOGFONTW spec{};
         if (!base || GetObjectW(base, sizeof spec, &spec) != sizeof spec) return nullptr;
-        spec.lfHeight = MulDiv(spec.lfHeight, 8, 10);
+        spec.lfHeight = MulDiv(spec.lfHeight, 85, 100);
         small_font_ = CreateFontIndirectW(&spec);
         return small_font_;
     }
@@ -2710,7 +2737,7 @@ private:
         if (const auto base = reinterpret_cast<HFONT>(SendMessageW(window_, WM_GETFONT, 0, 0))) {
             LOGFONTW spec{};
             if (GetObjectW(base, sizeof spec, &spec) == sizeof spec) {
-                spec.lfHeight = MulDiv(spec.lfHeight, 85, 100);
+                spec.lfHeight = MulDiv(spec.lfHeight, 92, 100);
                 filter_font_ = CreateFontIndirectW(&spec);
             }
         }
