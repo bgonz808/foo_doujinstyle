@@ -63,7 +63,8 @@ int main() {
         assert(read.reads == 3 && read.memory_reads == 2 && read.memory_ns == 5'000);
         assert(work_text(read) ==
                " \xc2\xb7 read 29.4 KiB in 3 reads of 4 KiB-16 KiB (6.00 \xc2\xb5s; 2 from memory in 5.00 \xc2\xb5s)");
-        // Restarts from a restore point rather than the member's start, and memory a stage newly asked the system for.
+        // Restarts from a cursor of the archive cursor cache (sticky or grid) rather than the member's start, bytes the
+        // start cache served, and memory a stage newly asked the system for.
         Tally kinds;
         {
             const WorkScope scope(&kinds);
@@ -71,11 +72,22 @@ int main() {
             note_new_memory(131'072);
         }
         assert(kinds.snapshot().restored == 1 && kinds.snapshot().new_memory == 131'072);
-        assert(work_text(kinds.snapshot()) == " \xc2\xb7 1 restart from a restore point \xc2\xb7 128 KiB new memory");
+        assert(work_text(kinds.snapshot()) == " \xc2\xb7 1 restart from a grid cursor \xc2\xb7 128 KiB new memory");
+        Tally sticky;
+        {
+            const WorkScope scope(&sticky);
+            note_restart(true);
+            note_sticky_restore();
+            note_start_cache(286'720);
+        }
+        assert(work_text(sticky.snapshot()) == " \xc2\xb7 280 KiB from the start cache \xc2\xb7 1 restart from a sticky cursor");
         Work mixed;
         mixed.restarts = 3;
         mixed.restored = 1;
-        assert(work_text(mixed) == " \xc2\xb7 3 restarts, 1 from a restore point");
+        assert(work_text(mixed) == " \xc2\xb7 3 restarts, 1 from a grid cursor");
+        mixed.restored = 2;
+        mixed.restored_sticky = 1;
+        assert(work_text(mixed) == " \xc2\xb7 3 restarts, 2 from cursors (1 sticky, 1 grid)");
         assert(work_text(read - read).empty());
     }
     {
