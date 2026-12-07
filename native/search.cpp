@@ -2,6 +2,7 @@
 #include <foobar2000/SDK/coreDarkMode.h>
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
+#include "cache_usage.hpp"
 #include "http_settings.hpp"
 #include "thread_name.hpp"
 #include "job_accounting.hpp"
@@ -1267,7 +1268,7 @@ class StatsChart {
 public:
     enum class What {
         first_audio, file_starts, cue_starts, stages, seeks, next_chunk, requests, headroom, cursor, paint,
-        first_byte, throughput, window, unused, refetched, saved, outcome, start_cache, archive_cursor
+        first_byte, throughput, window, unused, refetched, saved, outcome, start_cache, archive_cursor, caches
     };
     What what = What::first_audio;
     doujin::stats::Slice slice{};
@@ -1327,6 +1328,11 @@ public:
     }
     // Paints count only while they are shown (the chart's own repaints are then not recorded).
     std::uint64_t generation() const {
+        if (what == What::caches) {  // a snapshot, redrawn when any cache's memory changes
+            const auto snapshot = doujin::cache_snapshot();
+            return snapshot.start_bytes + snapshot.cursor_bytes + snapshot.chunks_in_use + snapshot.chunk_spares +
+                   snapshot.session_bytes + snapshot.sessions;
+        }
         return doujin::start_log.generation() + doujin::read_log.generation() +
                (what == What::paint ? doujin::paint_log.generation() : 0);
     }
@@ -1799,6 +1805,28 @@ private:
         };
         fill(client, palette.surface);
         SetBkMode(canvas, TRANSPARENT);
+        if (what == What::caches) {
+            // Resource usage: one row a cache, its memory against its budget (a bar), and what it holds.
+            plot_ = {};
+            const int line_height = extent(L"0").cy;
+            int top = 2;
+            for (const auto& row : doujin::cache_rows(doujin::cache_snapshot())) {
+                write(0, top, wide(row.name), palette.text);
+                write(extent(wide(row.name) + L"  ").cx, top, wide(row.detail), palette.muted);
+                top += line_height + 2;
+                const RECT track{0, top, client.right, top + std::max(line_height / 2, 4)};
+                outline(track.left, track.top, track.right, track.bottom, palette.muted);
+                if (row.budget && row.used) {
+                    const auto share = std::min(1.0, static_cast<double>(row.used) / static_cast<double>(row.budget));
+                    fill({track.left + 1, track.top + 1,
+                          track.left + 1 + static_cast<int>(share * (track.right - track.left - 2)), track.bottom - 1},
+                         palette.series[3]);
+                }
+                top = track.bottom + line_height;
+            }
+            finish(window, target, ps, canvas, bitmap, old_bitmap, old_font, client);
+            return;
+        }
         refresh_data();
         const int text_height = extent(L"0").cy;
         constexpr std::array<int, doujin::stats::priors> hatches{HS_BDIAGONAL, HS_FDIAGONAL, HS_CROSS, -1,
@@ -2265,7 +2293,8 @@ private:
                                          L"\x2013 stages", L"Seeks", L"Next chunk", L"Requests",
                                          L"Buffer headroom", L"Cursor", L"Paint", L"First byte", L"Throughput",
                                          L"Window", L"Unused stream bytes", L"Refetched bytes",
-                                         L"Saved bytes", L"Request outcomes", L"Start cache", L"Archive cursor"});
+                                         L"Saved bytes", L"Request outcomes", L"Start cache", L"Archive cursor",
+                                         L"Caches"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
         list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
@@ -2284,7 +2313,7 @@ private:
     void refilter() {
         const auto pick = [&](int id) { return static_cast<int>(SendDlgItemMessageW(window_, id, CB_GETCURSEL, 0, 0)); };
         using namespace doujin::stats;
-        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 18));
+        chart_.what = static_cast<StatsChart::What>(std::clamp(pick(id_stats_kind), 0, 19));
         const auto host = pick(id_stats_host), storage = pick(id_stats_storage), format = pick(id_stats_format);
         chart_.slice.host = host > 0 ? std::optional<Host>(static_cast<Host>(host - 1)) : std::nullopt;
         chart_.slice.storage = storage > 0 ? std::optional<Storage>(static_cast<Storage>(storage - 1)) : std::nullopt;

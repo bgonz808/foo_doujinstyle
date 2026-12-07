@@ -104,6 +104,14 @@ public:
         const std::lock_guard lock(mutex_);
         return total_;
     }
+    std::size_t files() const {
+        const std::lock_guard lock(mutex_);
+        return files_.size();
+    }
+    std::size_t budget() const {
+        const std::lock_guard lock(mutex_);
+        return limits_.budget;
+    }
 
 private:
     struct Entry {

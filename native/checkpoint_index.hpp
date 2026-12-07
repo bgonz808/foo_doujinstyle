@@ -278,6 +278,22 @@ public:
         return bytes_;
     }
 
+    // What the cache holds, for the Caches page.
+    struct Summary {
+        std::size_t members = 0, sticky = 0, grid = 0, budget = 0;
+        std::map<std::uint64_t, std::size_t> spacing;  // grid spacing -> members at it
+    };
+    Summary summary() const {
+        const std::lock_guard lock(mutex_);
+        Summary held{members_.size(), 0, 0, budget_, {}};
+        for (const auto& [member, entry] : members_) {
+            held.sticky += entry.sticky.size();
+            held.grid += entry.grid.size();
+            if (!entry.grid.empty()) ++held.spacing[entry.spacing];
+        }
+        return held;
+    }
+
 private:
     using Points = std::map<std::uint64_t, DeflateCheckpoint>;
     struct Entry {

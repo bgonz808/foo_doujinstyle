@@ -17,6 +17,7 @@
 #include "mediafire_page.hpp"
 #include "checkpoint_index.hpp"
 #include "memory_window.hpp"
+#include "cache_usage.hpp"
 #include "start_sets.hpp"
 #include "thread_name.hpp"
 #include "archive_range_policy.hpp"
@@ -1236,6 +1237,15 @@ public:
         });
     }
 
+    // Bytes this session holds in memory: cached spans, the archive's tail and its streams' chunks.
+    std::uint64_t held_bytes() {
+        const std::lock_guard lock(cache_mutex_);
+        std::uint64_t held = spans_.bytes() + tail_.data.size();
+        for (const auto& stream : streams_)
+            for (const auto& chunk : stream.chunks) held += chunk.data.size();
+        return held;
+    }
+
     // Archive cursor statistics: one distant read's inflated bytes, by the cursor it started from.
     void record_archive_cursor(int category, std::uint64_t bytes) noexcept {
         record_value(doujin::stats::Kind::archive_cursor, category, bytes, 0);
@@ -2294,6 +2304,35 @@ void keep_session(const std::string& key, const std::shared_ptr<RangeObject>& se
     std::lock_guard lock(kept.mutex);
     kept.linger.retain(key, session, std::chrono::steady_clock::now());
     schedule_session_sweep(kept);
+}
+
+// The Caches page's snapshot (cache_usage.hpp).
+doujin::CacheSnapshot snapshot_caches() {
+    doujin::CacheSnapshot snapshot;
+    const auto& sets = doujin::start_sets();
+    snapshot.start_bytes = sets.bytes();
+    snapshot.start_budget = sets.budget();
+    snapshot.start_files = sets.files();
+    auto& cursors = doujin::archive_cursors();
+    const auto held = cursors.summary();
+    snapshot.cursor_bytes = cursors.bytes();
+    snapshot.cursor_budget = held.budget;
+    snapshot.cursor_members = held.members;
+    snapshot.cursor_sticky = held.sticky;
+    snapshot.cursor_grid = held.grid;
+    for (const auto& [spacing, members] : held.spacing) snapshot.cursor_spacing[spacing] = members;
+    const auto& pool = doujin::chunk_pool();
+    snapshot.chunks_in_use = pool.in_use();
+    snapshot.chunk_spares = pool.spares();
+    snapshot.chunk_spare_cap = pool.cap();
+    snapshot.chunks_allocated = pool.allocated();
+    auto& kept = kept_sessions();
+    const std::lock_guard lock(kept.mutex);
+    kept.linger.each([&](RangeObject& session) {
+        snapshot.session_bytes += session.held_bytes();
+        ++snapshot.sessions;
+    });
+    return snapshot;
 }
 
 class KeptSessionsQuit : public initquit {
@@ -5239,3 +5278,5 @@ void doujin_heal_track_metadata(const std::vector<std::string>& paths, abort_cal
         }
     }
 }
+
+doujin::CacheSnapshot doujin::cache_snapshot() { return snapshot_caches(); }

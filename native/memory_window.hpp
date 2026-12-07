@@ -31,6 +31,7 @@ public:
     Chunk take() {
         {
             const std::lock_guard lock(mutex_);
+            ++in_use_;
             if (!spares_.empty()) {
                 auto spare = std::move(spares_.back());
                 spares_.pop_back();
@@ -43,8 +44,14 @@ public:
     }
     void give(Chunk spare) {
         const std::lock_guard lock(mutex_);
+        --in_use_;
         if (spares_.size() < most_) spares_.push_back(std::move(spare));
     }
+    std::size_t in_use() const {
+        const std::lock_guard lock(mutex_);
+        return in_use_;
+    }
+    std::size_t cap() const { return most_; }
     std::size_t spares() const {
         const std::lock_guard lock(mutex_);
         return spares_.size();
@@ -59,6 +66,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<Chunk> spares_;
     std::uint64_t allocated_ = 0;
+    std::size_t in_use_ = 0;  // chunks held by windows
 };
 
 // The plugin's pool; never destroyed, since windows can outlive static destruction at unload.
