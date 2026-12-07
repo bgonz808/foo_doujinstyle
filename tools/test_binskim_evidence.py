@@ -101,7 +101,7 @@ class BinSkimEvidenceTests(unittest.TestCase):
             self.assertIn("worker_identity_mismatch", verdict["reasons"])
 
     def test_missing_sarif_keeps_bundle_and_fails(self):
-        (self.reports / "ARM64EC-publish_references.exe.sarif").unlink()
+        (self.reports / "ARM64EC-foo_doujinstyle_worker.exe.sarif").unlink()
         verdict = self.gather()
         self.assertEqual(verdict["status"], "fail")
         self.assertEqual(verdict["complete_scans"], 5)
@@ -125,7 +125,7 @@ class BinSkimEvidenceTests(unittest.TestCase):
         self.assertEqual(verdict["findings"]["by_rule"], {"BA2024": 1})
 
     def test_ltcg_is_advisory_not_risk_acceptance(self):
-        self.make_report("ARM64EC/publish_references.exe", failure="BA6006")
+        self.make_report("ARM64EC/foo_doujinstyle_worker.exe", failure="BA6006")
         verdict = self.gather()
         self.assertEqual(verdict["status"], "pass")
         self.assertEqual(verdict["findings"]["advisory"], 1)
@@ -145,7 +145,7 @@ class BinSkimEvidenceTests(unittest.TestCase):
         self.assertIn("package_mismatch", verdict["reasons"])
 
     def test_missing_binary_fails_without_breaking_collection(self):
-        (self.build / "Win32/publish_references.exe").unlink()
+        (self.build / "Win32/foo_doujinstyle_worker.exe").unlink()
         verdict = self.gather()
         self.assertEqual(verdict["status"], "fail")
         self.assertIn("missing_binary", verdict["reasons"])

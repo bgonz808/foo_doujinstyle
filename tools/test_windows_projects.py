@@ -98,6 +98,19 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertTrue(any("/LTCG" in (e.text or "") and "!= 'ClangCL'" in e.get("Condition", "")
                             for e in root.findall(".//" + NS + "Link/" + NS + "AdditionalOptions")))
 
+    def test_worker_ships_under_the_component_name(self):
+        # USER DECISION 2026-12-07 (#179): the worker is foo_doujinstyle_worker.exe beside foo_doujinstyle.dll.
+        worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
+        self.assertEqual({e.text for e in worker.iter(NS + "TargetName")}, {"foo_doujinstyle_worker"})
+        links = [e.text or "" for e in worker.iter(NS + "AdditionalOptions") if "/PDBALTPATH:" in (e.text or "")]
+        self.assertEqual(len(links), 1)
+        self.assertIn("/PDBALTPATH:foo_doujinstyle_worker.pdb ", links[0])
+        component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
+        identity = [e.get("Command") for e in component.iter(NS + "Exec") if "embed_worker.py" in e.get("Command", "")]
+        self.assertEqual(len(identity), 1)
+        self.assertIn("\\foo_doujinstyle_worker.exe", identity[0])
+        self.assertIn('L"foo_doujinstyle_worker.exe"', (ROOT / "search.cpp").read_text(encoding="utf-8"))
+
     def test_portable_sqlite_is_compiled_once(self):
         script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
         self.assertEqual(script.count("native/sqlite_amalgamation.c"), 1)

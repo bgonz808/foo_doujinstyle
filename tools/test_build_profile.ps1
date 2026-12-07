@@ -73,9 +73,10 @@ Write-Host 'SIZE-METRIC contracts passed'
 # it on every package it makes.
 . (Join-Path $PSScriptRoot 'ship_guard.ps1')
 Test-DoujinShipEntries @('foo_doujinstyle.dll', 'x64/foo_doujinstyle.dll', 'arm64ec/foo_doujinstyle.dll', 'LICENSE.unrar',
-                         'publish_references.exe', 'x64/publish_references.exe', 'arm64ec/publish_references.exe')
+                         'foo_doujinstyle_worker.exe', 'x64/foo_doujinstyle_worker.exe', 'arm64ec/foo_doujinstyle_worker.exe')
 Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'x64/helper.exe') }
-Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'tools/publish_references.exe') }
+Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'tools/foo_doujinstyle_worker.exe') }
+Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'x64/publish_references.exe') }
 Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'x64/helper.py') }
 Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'python314.dll') }
 Assert-Throws { Test-DoujinShipEntries @('x64/foo_doujinstyle.dll', 'tools/run.exe') }
@@ -108,10 +109,10 @@ try {
     & $writePackage $tainted @{ 'x64/foo_doujinstyle.dll' = 'MZ loads python3.dll'; 'LICENSE.unrar' = 'license' }
     Assert-Throws { Assert-DoujinShippedPackage -Package $tainted }
     $worker = Join-Path $guardScratch 'worker.fb2k-component'
-    & $writePackage $worker @{ 'x64/foo_doujinstyle.dll' = 'MZ native'; 'x64/publish_references.exe' = 'MZ native' }
+    & $writePackage $worker @{ 'x64/foo_doujinstyle.dll' = 'MZ native'; 'x64/foo_doujinstyle_worker.exe' = 'MZ native' }
     Assert-DoujinShippedPackage -Package $worker
     $taintedWorker = Join-Path $guardScratch 'tainted-worker.fb2k-component'
-    & $writePackage $taintedWorker @{ 'x64/foo_doujinstyle.dll' = 'MZ native'; 'x64/publish_references.exe' = 'MZ runs python.exe' }
+    & $writePackage $taintedWorker @{ 'x64/foo_doujinstyle.dll' = 'MZ native'; 'x64/foo_doujinstyle_worker.exe' = 'MZ runs python.exe' }
     Assert-Throws { Assert-DoujinShippedPackage -Package $taintedWorker }
 } finally {
     Remove-Item -LiteralPath $guardScratch -Recurse -Force

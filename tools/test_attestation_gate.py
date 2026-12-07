@@ -120,7 +120,7 @@ class TestAttestationReadiness(unittest.TestCase):
     def test_missing_scan_rejected(self):
         file = self.evidence / "binary-manifest.json"
         doc = json.loads(file.read_text())
-        del doc["targets"]["ARM64EC/publish_references.exe"]
+        del doc["targets"]["ARM64EC/foo_doujinstyle_worker.exe"]
         file.write_text(json.dumps(doc))
         verdict_file = self.evidence / "binskim-verdict.json"
         verdict = json.loads(verdict_file.read_text())

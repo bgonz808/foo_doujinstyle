@@ -47,7 +47,7 @@ class BinSkimPolicyTests(unittest.TestCase):
         self.assertEqual(check(self.build, self.reports, self.baseline), [])
 
     def test_missing_executable(self):
-        (self.build / "x64/publish_references.exe").unlink()
+        (self.build / "x64/foo_doujinstyle_worker.exe").unlink()
         with self.assertRaisesRegex(ValueError, "Missing/invalid"):
             check(self.build, self.reports, self.baseline)
 
@@ -57,7 +57,7 @@ class BinSkimPolicyTests(unittest.TestCase):
             check(self.build, self.reports, self.baseline)
 
     def test_missing_sarif(self):
-        (self.reports / "x64-publish_references.exe.sarif").unlink()
+        (self.reports / "x64-foo_doujinstyle_worker.exe.sarif").unlink()
         with self.assertRaisesRegex(ValueError, "Missing BinSkim SARIF"):
             check(self.build, self.reports, self.baseline)
 
@@ -94,7 +94,7 @@ class BinSkimPolicyTests(unittest.TestCase):
         self.assertEqual(len(check(self.build, self.reports, self.baseline)), 1)
 
     def test_advisory_is_not_a_security_exception(self):
-        target = "ARM64EC/publish_references.exe"
+        target = "ARM64EC/foo_doujinstyle_worker.exe"
         report = self.clean(target)
         report["runs"][0]["results"].append(
             {"ruleId": "BA6006", "kind": "fail", "level": "warning"})

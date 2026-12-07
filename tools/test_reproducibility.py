@@ -28,11 +28,11 @@ class ReproducibilityTests(unittest.TestCase):
         self.assertEqual(compare(self.a, self.b, self.ctx)["status"], "identical_observed_outputs")
 
     def test_binary_and_pdb_differences_are_not_conflated(self):
-        self.b["files"]["publish_references.pdb"]["sha256"] = "d"*64
+        self.b["files"]["foo_doujinstyle_worker.pdb"]["sha256"] = "d"*64
         result = compare(self.a, self.b, self.ctx)
         self.assertEqual(result["status"], "different_observed_outputs")
-        self.assertTrue(result["artifacts"]["publish_references.exe"]["equal"])
-        self.assertFalse(result["artifacts"]["publish_references.pdb"]["equal"])
+        self.assertTrue(result["artifacts"]["foo_doujinstyle_worker.exe"]["equal"])
+        self.assertFalse(result["artifacts"]["foo_doujinstyle_worker.pdb"]["equal"])
 
     def test_different_toolchain_reported_separately(self):
         self.b["known_inputs"]["tool"] = "2"
@@ -41,7 +41,7 @@ class ReproducibilityTests(unittest.TestCase):
     def test_replayed_or_incomplete_evidence_rejected(self):
         for mutate in (lambda b: b["context"].update(GITHUB_RUN_ATTEMPT="2"),
                        lambda b: b.update(replica="a"),
-                       lambda b: b["files"].pop("publish_references.pdb"),
+                       lambda b: b["files"].pop("foo_doujinstyle_worker.pdb"),
                        lambda b: b["source"].update(dirty=True)):
             b = deepcopy(self.b)
             mutate(b)
