@@ -38,14 +38,19 @@ struct CacheSnapshot {
     std::uint64_t chunks_in_use = 0, chunk_spares = 0, chunk_spare_cap = 0, chunks_allocated = 0, chunks_taken = 0,
                   chunks_given = 0;
 
-    std::uint64_t session_active_bytes = 0, session_idle_bytes = 0, sessions = 0, session_opens = 0, session_reuses = 0,
-                  session_reads = 0, session_writes = 0;
+    std::uint64_t session_active_bytes = 0, session_stream_bytes = 0, session_idle_bytes = 0, session_bound = 0,
+                  sessions = 0, session_opens = 0, session_reuses = 0, session_reads = 0, session_writes = 0;
+
+    std::uint64_t open_track_bytes = 0, closed_track_bytes = 0, open_track_budget = 0, open_tracks = 0,
+                  closed_tracks = 0, open_track_reads = 0, open_track_writes = 0;
 };
 
-// Part of a cache's memory, by what it is.
+// Part of a cache's memory, by what it is. Reserve parts (hatched) are speculative or go first; others (solid) are
+// in use or earned.
 struct CacheSegment {
     std::string label;
     std::uint64_t bytes = 0;
+    bool reserve = false;
 };
 
 struct CacheRow {
@@ -88,7 +93,7 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
     const std::string memory = dot + "in memory";
 
     CacheRow start{"Start cache", s.start_bytes, s.start_budget,
-                   {{"played", s.start_played}, {"pre-warmed", s.start_warmed}},
+                   {{"played", s.start_played}, {"pre-warmed", s.start_warmed, true}},
                    size(s.start_bytes) + " of " + size(s.start_budget),
                    count_of(s.start_files, "audio file") + " (" + count_of(s.start_tracks, "track") + ")" + dot +
                        (s.start_counts[0] + s.start_counts[1] + s.start_counts[2]
@@ -106,7 +111,8 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
     if (!spacing.empty()) spacing += dot;
     const auto hits = s.cursor_hits[0] + s.cursor_hits[1] + s.cursor_hits[2];
     CacheRow cursors{"Archive cursor cache", s.cursor_bytes, s.cursor_budget,
-                     {{"starts", share(s.cursor_starts)}, {"tails", share(s.cursor_tails)}, {"grid", share(s.cursor_grid)}},
+                     {{"starts", share(s.cursor_starts)}, {"tails", share(s.cursor_tails)},
+                      {"grid", share(s.cursor_grid), true}},
                      size(s.cursor_bytes) + " of " + size(s.cursor_budget),
                      std::to_string(s.cursor_starts) + " starts, " + std::to_string(s.cursor_tails) + " tails, " +
                          std::to_string(s.cursor_grid) + " grid in " + count_of(s.cursor_members, "member") + dot +
@@ -118,11 +124,11 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                          dot + last_hit(s.cursor_last_hit, now) + memory,
                      hits, s.cursor_writes};
 
-    const auto session_bytes = s.session_active_bytes + s.session_idle_bytes;
-    const auto session_bound = units::mebi{16} + 2 * units::mebi{2};  // the active session's spans, two idle ones' starts
-    CacheRow sessions{"Archive sessions", session_bytes, session_bound,
-                      {{"active", s.session_active_bytes}, {"idle", s.session_idle_bytes}},
-                      size(session_bytes) + " of " + size(session_bound),
+    const auto session_bytes = s.session_active_bytes + s.session_stream_bytes + s.session_idle_bytes;
+    CacheRow sessions{"Archive sessions", session_bytes, s.session_bound,
+                      {{"active", s.session_active_bytes}, {"streams", s.session_stream_bytes},
+                       {"idle", s.session_idle_bytes, true}},
+                      size(session_bytes) + " of " + size(s.session_bound),
                       count_of(s.sessions, "session") + dot + "reused " + rate(s.session_reuses, s.session_opens, "open"),
                       count_of(s.session_reads, "read") + " from memory" + dot + count_of(s.session_writes, "fetch", "fetches") +
                           " kept" + memory,
@@ -131,7 +137,7 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
     constexpr std::uint64_t chunk = units::kibi{64};
     CacheRow windows{"Inflate windows", (s.chunks_in_use + s.chunk_spares) * chunk,
                      (s.chunks_in_use + s.chunk_spare_cap) * chunk,
-                     {{"in use", s.chunks_in_use * chunk}, {"spare", s.chunk_spares * chunk}},
+                     {{"in use", s.chunks_in_use * chunk}, {"spare", s.chunk_spares * chunk, true}},
                      size((s.chunks_in_use + s.chunk_spares) * chunk),
                      count_of(s.chunks_in_use, "chunk") + " in use" + dot + "reused " +
                          rate(s.chunks_taken - std::min(s.chunks_taken, s.chunks_allocated), s.chunks_taken, "take"),
@@ -139,9 +145,17 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                          count_of(s.chunks_allocated, "chunk") + " allocated" + memory,
                      s.chunks_taken, s.chunks_given};
 
+    const auto kept = s.open_track_bytes + s.closed_track_bytes;
+    CacheRow open{"Open tracks", kept, s.open_track_budget,
+                  {{"open", s.open_track_bytes}, {"closed", s.closed_track_bytes, true}},
+                  size(kept) + " of " + size(s.open_track_budget),
+                  count_of(s.open_tracks, "track") + " open" + dot + std::to_string(s.closed_tracks) + " closed, kept 60 s",
+                  "fetched bytes only, never a prefetch" + dot + "playback opens only" + memory,
+                  s.open_track_reads, s.open_track_writes};
+
     return {{"Kept until foobar2000 exits", {start, cursors}},
             {"Kept per archive session (idle 60 s, then 10 min)", {sessions}},
-            {"Kept while a track is open", {windows}}};
+            {"Kept while a track is open", {open, windows}}};
 }
 
 // Every row's used bytes over every row's bound: the memory strip.

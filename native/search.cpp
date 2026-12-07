@@ -1834,8 +1834,10 @@ private:
             KillTimer(window, caches_timer);
             if (tip_) DestroyWindow(tip_);
             if (font_) DeleteObject(font_);
+            if (small_font_) DeleteObject(small_font_);
             tip_ = nullptr;
             font_ = nullptr;
+            small_font_ = nullptr;
             return false;
         case WM_PAINT: {
             const auto began = std::chrono::steady_clock::now();
@@ -2010,40 +2012,41 @@ private:
         SetBkMode(canvas, TRANSPARENT);
         if (what == What::caches) {
             // Resource usage (cache_usage.hpp): every cache's memory on one shared scale, then each cache under its
-            // lifetime, its memory against its bound in parts (solid, hatched, cross-hatched), and dots that light
-            // for 200 ms when it serves a read (blue, left) or keeps something (red, right).
+            // lifetime: its name, what it holds (left) and its limit (right) above its bar, its parts (in use solid,
+            // reserve hatched), its summary, and dots that light for 200 ms when it serves a read (blue, left) or
+            // keeps something (red, right).
             plot_ = {};
             if (!caches_timer_on_) caches_timer_on_ = SetTimer(window, caches_timer, 50, nullptr) != 0;
             const auto now = std::chrono::steady_clock::now();
             const auto groups = doujin::cache_groups(doujin::cache_snapshot(), now);
             note_activity(groups, now);
+            const auto label_font = small_font(window);
+            const auto in_small = [&](auto&& draw) {
+                const auto previous = label_font ? SelectObject(canvas, label_font) : nullptr;
+                draw();
+                if (previous) SelectObject(canvas, previous);
+            };
+            int hs = 0;
+            in_small([&] { hs = extent(L"0").cy; });
             const int h = extent(L"0").cy, radius = std::max(h / 4, 3), gap = std::max(h / 3, 3);
             cache_line_ = h;
             cache_scroll_ = std::clamp(cache_scroll_, 0, std::max(cache_height_ - static_cast<int>(client.bottom), 0));
             const int dots_left = static_cast<int>(client.right) - 4 * radius - 10;
-            int name_width = extent(L"All caches").cx, size_width = 0;
+            int name_width = extent(L"All caches").cx;
             for (const auto& group : groups)
-                for (const auto& row : group.rows) {
-                    name_width = std::max<int>(name_width, extent(wide(row.name)).cx);
-                    size_width = std::max<int>(size_width, extent(wide(row.size)).cx);
-                }
-            const auto sum = doujin::cache_total(groups);
-            const auto total_size = wide(doujin::cache_text::size(sum.used) + " of " + doujin::cache_text::size(sum.bound));
-            size_width = std::max<int>(size_width, extent(total_size).cx);
-            const int size_left = h / 2 + name_width + h;
-            const int bar_left = std::min(size_left + size_width + h, dots_left - 40), bar_right = dots_left - h / 2;
-            const int bar_height = std::max(h * 2 / 3, 8);
+                for (const auto& row : group.rows) name_width = std::max<int>(name_width, extent(wide(row.name)).cx);
+            const int bar_left = std::min(h / 2 + name_width + h, dots_left - 60), bar_right = dots_left - h / 2;
+            const int bar_height = std::max(h / 2, 6);
             const auto row_color = [&](std::size_t index) {
                 return palette.series[std::min<std::size_t>(2 + index, palette.series.size() - 1)];
             };
             struct Part {
                 std::uint64_t bytes;
                 COLORREF color;
-                int hatch;
+                bool reserve;
             };
-            // Parts left to right over `bound`, 2 px apart, inside a track.
-            const auto draw_bar = [&](int y, std::uint64_t bound, const std::vector<Part>& parts) {
-                const int top = y + (h - bar_height) / 2;
+            // Parts left to right over `bound`, 2 px apart, inside a track; reserve parts hatched.
+            const auto draw_bar = [&](int top, std::uint64_t bound, const std::vector<Part>& parts) {
                 outline(bar_left, top, bar_right, top + bar_height, palette.grid);
                 if (!bound) return;
                 const double scale = static_cast<double>(bar_right - bar_left - 2) / static_cast<double>(bound);
@@ -2052,10 +2055,18 @@ private:
                     if (!part.bytes || x >= bar_right - 1) continue;
                     const int end = std::min(x + std::max(2, static_cast<int>(static_cast<double>(part.bytes) * scale)),
                                              bar_right - 1);
-                    fill({x, top + 1, end, top + bar_height - 1}, part.color, part.hatch);
-                    if (part.hatch >= 0) outline(x, top + 1, end, top + bar_height - 1, part.color);
+                    fill({x, top + 1, end, top + bar_height - 1}, part.color, part.reserve ? HS_BDIAGONAL : -1);
+                    if (part.reserve) outline(x, top + 1, end, top + bar_height - 1, part.color);
                     x = end + 2;
                 }
+            };
+            // What it holds above the bar's left end, its limit above the right end.
+            const auto bar_labels = [&](int y, const std::wstring& used, const std::wstring& bound) {
+                in_small([&] {
+                    const int baseline = y + h - hs;
+                    write(bar_left, baseline, used, palette.text);
+                    if (!bound.empty()) write(bar_right - extent(bound).cx, baseline, bound, palette.muted);
+                });
             };
             const auto dot = [&](int x, int y, COLORREF color, bool on) {
                 const auto pen = CreatePen(PS_SOLID, 1, on ? color : palette.grid);
@@ -2068,19 +2079,36 @@ private:
                 DeleteObject(pen);
                 if (brush) DeleteObject(brush);
             };
-            constexpr std::array<int, 3> patterns{-1, HS_BDIAGONAL, HS_DIAGCROSS};
+            const auto size = [](std::uint64_t bytes) { return wide(doujin::cache_text::size(bytes)); };
             cache_hits_.clear();
             int y = 2 - cache_scroll_;
             {
+                // Every cache on one scale, and what solid and hatched mean.
+                const auto sum = doujin::cache_total(groups);
                 std::vector<Part> shares;
                 std::size_t index = 0;
                 for (const auto& group : groups)
-                    for (const auto& row : group.rows) shares.push_back({row.used, row_color(index++), -1});
+                    for (const auto& row : group.rows) shares.push_back({row.used, row_color(index++), false});
+                const int top = y;
                 write(0, y, L"All caches", palette.text);
-                write(size_left, y, total_size, palette.muted);
+                bar_labels(y, size(sum.used), size(sum.bound));
+                y += h;
                 draw_bar(y, sum.bound, shares);
-                cache_hits_.push_back({y, y + h + gap, wide(doujin::cache_strip_tip(groups))});
-                y += h + gap;
+                y += bar_height + 2;
+                in_small([&] {
+                    const int swatch = std::max(hs - 4, 6), swatch_top = y + (hs - swatch) / 2;
+                    int x = bar_left;
+                    fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.muted);
+                    x += swatch + 4;
+                    write(x, y, L"in use", palette.muted);
+                    x += extent(L"in use").cx + 12;
+                    fill({x, swatch_top, x + swatch, swatch_top + swatch}, palette.muted, HS_BDIAGONAL);
+                    outline(x, swatch_top, x + swatch, swatch_top + swatch, palette.muted);
+                    x += swatch + 4;
+                    write(x, y, L"reserve, goes first", palette.muted);
+                });
+                y += hs + gap;
+                cache_hits_.push_back({top, y, wide(doujin::cache_strip_tip(groups))});
             }
             std::size_t index = 0;
             for (const auto& group : groups) {
@@ -2089,21 +2117,20 @@ private:
                 for (const auto& row : group.rows) {
                     const int top = y;
                     write(h / 2, y, wide(row.name), palette.text);
-                    write(size_left, y, wide(row.size), palette.muted);
+                    bar_labels(y, size(row.used), row.bound ? size(row.bound) : std::wstring{});
+                    y += h;
                     std::vector<Part> pieces;
                     pieces.reserve(row.segments.size());
-                    for (std::size_t part = 0; part < row.segments.size(); ++part)
-                        pieces.push_back({row.segments[part].bytes, row_color(index),
-                                          patterns[std::min(part, patterns.size() - 1)]});
-                    draw_bar(y, row.bound, pieces);
+                    for (const auto& segment : row.segments) pieces.push_back({segment.bytes, row_color(index), segment.reserve});
+                    draw_bar(y, row.bound ? row.bound : row.used, pieces);
                     auto& seen = activity_[index];
                     seen.read_lit = lit(seen.read_at, now);
                     seen.write_lit = lit(seen.write_at, now);
-                    dot(dots_left + radius + 2, y + h / 2, palette.series[0], seen.read_lit);
-                    dot(dots_left + 3 * radius + 6, y + h / 2, palette.series[7], seen.write_lit);
-                    y += h;
-                    write(h / 2, y, wide(row.summary), palette.muted);
-                    y += h + gap;
+                    dot(dots_left + radius + 2, y + bar_height / 2, palette.series[0], seen.read_lit);
+                    dot(dots_left + 3 * radius + 6, y + bar_height / 2, palette.series[7], seen.write_lit);
+                    y += bar_height + 2;
+                    in_small([&] { write(h / 2, y, wide(row.summary), palette.muted); });
+                    y += hs + gap;
                     cache_hits_.push_back({top, y, wide(doujin::cache_tip(row))});
                     ++index;
                 }
@@ -2322,6 +2349,17 @@ private:
     }
 
     // Legend and axis text a step smaller than the dialog's font (owner request 2026-12-04).
+    // One size smaller than the chart's font (the Caches page's labels and summaries).
+    HFONT small_font(HWND window) {
+        if (small_font_) return small_font_;
+        const auto base = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
+        LOGFONTW spec{};
+        if (!base || GetObjectW(base, sizeof spec, &spec) != sizeof spec) return nullptr;
+        spec.lfHeight = MulDiv(spec.lfHeight, 8, 10);
+        small_font_ = CreateFontIndirectW(&spec);
+        return small_font_;
+    }
+
     HFONT chart_font(HWND window) {
         if (font_) return font_;
         const auto base = reinterpret_cast<HFONT>(SendMessageW(GetParent(window), WM_GETFONT, 0, 0));
@@ -2371,7 +2409,7 @@ private:
     int hover_ = -1, hover_row_ = -1, left_ = 0, right_ = 0;
     std::vector<Row> rows_;
     HWND tip_ = nullptr;
-    HFONT font_ = nullptr;
+    HFONT font_ = nullptr, small_font_ = nullptr;
     std::wstring tip_text_;
     // The Caches page: rows' hover bands and tooltips, each row's read/write activity, scrolling.
     static constexpr UINT_PTR caches_timer = 1;

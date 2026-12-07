@@ -10,6 +10,7 @@
 #include <bcrypt.h>
 #include "descriptor.hpp"
 #include "menu_label.hpp"
+#include "open_tracks.hpp"
 #include "track_range.hpp"
 #include "range_retry.hpp"
 #include "http_user_agent.hpp"
@@ -631,6 +632,7 @@ thread_local const std::string* g_reading_path = nullptr;
 // opened and reused, session reads answered from memory and fetched bytes kept.
 std::array<std::atomic<std::uint64_t>, 3> g_start_cache_counts{};
 std::atomic<std::uint64_t> g_session_opens{0}, g_session_reuses{0}, g_session_reads{0}, g_session_writes{0};
+std::atomic<std::uint64_t> g_open_track_reads{0}, g_open_track_writes{0};  // the open-track tier's
 thread_local bool g_heal_metadata = false;  // a heal decode saves the decoder's info like playback
 
 struct ReadingTrack {
@@ -1196,7 +1198,7 @@ public:
                 throw exception_io_data("Archive host returned a mismatched member range");
             if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
                 throw exception_io_data("MediaFire archive no longer matches the recent download link");
-            spans_.insert(head.first, std::move(bytes), doujin::SpanCache::Retention::start);
+            store_span(head.first, std::move(bytes), doujin::SpanCache::Retention::start);
             return;
         }
         auto [head, bytes] = playback_stage("archive directory", [&] {
@@ -1243,13 +1245,40 @@ public:
         });
     }
 
-    // Bytes this session holds in memory: cached spans, the archive's tail and its streams' chunks.
-    std::uint64_t held_bytes() {
+    // What this session holds in memory: cached spans and the archive's tail, its streams' chunks, and the bytes the
+    // open-track tier keeps (counted there); the most it holds in use and once idle.
+    struct Held {
+        std::uint64_t spans = 0, streams = 0, kept = 0, active_bound = 0, idle_bound = 0;
+    };
+    Held held() {
         const std::lock_guard lock(cache_mutex_);
-        std::uint64_t held = spans_.bytes() + tail_.data.size();
+        Held out;
+        out.kept = spans_.kept_bytes();
+        out.spans = spans_.bytes() - out.kept + tail_.data.size();
         for (const auto& stream : streams_)
-            for (const auto& chunk : stream.chunks) held += chunk.data.size();
-        return held;
+            for (const auto& chunk : stream.chunks) out.streams += chunk.data.size();
+        const auto settings = stream_settings();
+        out.active_bound = span_budget_ + settings.max_streams * settings.max_lead + tail_.data.size();
+        out.idle_bound = span_starts + tail_.data.size();
+        return out;
+    }
+
+    // The open-track tier's ranges in this archive and the bytes kept for them (open_tracks.hpp).
+    void keep(std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges, std::size_t budget) {
+        const std::lock_guard lock(cache_mutex_);
+        spans_.keep(std::move(ranges), budget);
+    }
+    std::uint64_t kept_within(std::uint64_t first, std::uint64_t last) {
+        const std::lock_guard lock(cache_mutex_);
+        return spans_.kept_within(first, last);
+    }
+
+    // Under cache_mutex_: keeps fetched bytes, counting those the open-track tier keeps.
+    void store_span(std::uint64_t first, doujin::SpanCache::Bytes bytes,
+                    doujin::SpanCache::Retention retention = doujin::SpanCache::Retention::normal, bool consumed = false) {
+        const auto kept_writes = spans_.kept_writes();
+        spans_.insert(first, std::move(bytes), retention, consumed);
+        if (spans_.kept_writes() != kept_writes) g_open_track_writes.fetch_add(1, std::memory_order_relaxed);
     }
 
     // Archive cursor statistics: one distant read's inflated bytes, by the cursor it started from.
@@ -1398,7 +1427,7 @@ private:
             auto& chunk = stream.chunks.front();
             const bool read = slowest && doujin::stream::releasable(settings, chunk.first + chunk.data.size(), *slowest);
             if (!read && !doujin::stream::over_budget(settings, chunk.first, stream.received)) break;
-            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, true);
+            store_span(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, true);
             stream.chunks.pop_front();
         }
     }
@@ -1406,7 +1435,7 @@ private:
     // Under cache_mutex_: what a stream still holds when it ends goes to the block cache.
     void hand_over(Stream& stream) {
         for (auto& chunk : stream.chunks)
-            spans_.insert(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, true);
+            store_span(chunk.first, std::move(chunk.data), doujin::SpanCache::Retention::normal, true);
         stream.chunks.clear();
     }
 
@@ -1525,6 +1554,7 @@ public:
             static_cast<std::uint64_t>(cache_ceiling_mib.get()) * mib);
         std::lock_guard lock(cache_mutex_);
         spans_.set_budget(static_cast<std::size_t>(budget));
+        span_budget_ = budget;
     }
 
     void record_saved(const ReadTally& tally) noexcept {
@@ -1938,8 +1968,10 @@ private:
         // The archive tail is immutable after opening and survives audio cache eviction.
         if (const auto count = copy(tail_)) return count;
         std::lock_guard lock(cache_mutex_);
+        const auto kept_reads = spans_.kept_reads();
         if (const auto count = spans_.copy(at, out, wanted, consumed)) {
             g_session_reads.fetch_add(1, std::memory_order_relaxed);
+            if (spans_.kept_reads() != kept_reads) g_open_track_reads.fetch_add(1, std::memory_order_relaxed);
             return count;
         }
         for (auto& stream : streams_)
@@ -2010,7 +2042,7 @@ private:
                 std::memcpy(out, bytes.data() + offset, count);
                 std::lock_guard lock(cache_mutex_);
                 g_session_writes.fetch_add(1, std::memory_order_relaxed);
-                spans_.insert(start, std::move(bytes), klass == doujin::ReadClass::interactive
+                store_span(start, std::move(bytes), klass == doujin::ReadClass::interactive
                                                            ? doujin::SpanCache::Retention::start
                                                            : doujin::SpanCache::Retention::normal);
                 return count;
@@ -2136,7 +2168,7 @@ private:
             const auto received = bytes.begin() + static_cast<std::ptrdiff_t>(offset);
             {
                 std::lock_guard lock(cache_mutex_);
-                spans_.insert(range.first, Bytes(bytes.begin(), received));
+                store_span(range.first, Bytes(bytes.begin(), received));
             }
             account_fetched(range.first, offset);
         };
@@ -2270,8 +2302,10 @@ private:
         }
     }
     Span tail_{};
-    // Shared by every reader of this archive: 16 MiB in blocks, 2 MiB of it for run starts.
-    doujin::SpanCache spans_{block_size, units::mebi{16}, units::mebi{2}};
+    // Shared by every reader of this archive: 16 MiB in blocks (more with many readers), 2 MiB of it for run starts.
+    static constexpr std::size_t span_floor = units::mebi{16}, span_starts = units::mebi{2};
+    doujin::SpanCache spans_{block_size, span_floor, span_starts};
+    std::uint64_t span_budget_ = span_floor;  // under cache_mutex_
 };
 
 // Archive sessions kept between tracks (session_linger.hpp): the next track of the same archive
@@ -2286,6 +2320,94 @@ struct KeptSessions {
 KeptSessions& kept_sessions() {
     static KeptSessions kept;
     return kept;
+}
+
+// The open-track tier (open_tracks.hpp): the archive ranges of members open for playback, the sessions holding
+// them, and each session's share of the tier's budget. Closed tracks keep theirs for the grace period.
+class KeptTracks {
+public:
+    void open(const std::string& key, const std::shared_ptr<RangeObject>& session, std::uint64_t first, std::uint64_t size) {
+        if (!session || !size) return;
+        {
+            const std::lock_guard lock(mutex_);
+            members_[key] = {session, first, first + size - 1};
+        }
+        tracks_.open(key, size);
+        rebalance();
+    }
+
+    void close(const std::string& key) {
+        const auto now = std::chrono::steady_clock::now();
+        tracks_.close(key, now);
+        rebalance();
+        if (const auto expiry = tracks_.next_expiry()) {
+            const auto wait = std::chrono::duration<double>(*expiry - now).count() + 0.5;
+            fb2k::inMainThread([this, wait] { fb2k::callLater(wait, [this] { rebalance(); }); });
+        }
+    }
+
+    // Each session gets the ranges of its tracks that hold a share and the sum of their shares; tracks past their
+    // grace period are forgotten.
+    void rebalance() {
+        const auto grants = tracks_.grants(std::chrono::steady_clock::now());
+        struct Share {
+            std::shared_ptr<RangeObject> session;
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+            std::size_t budget = 0;
+        };
+        std::map<RangeObject*, Share> shares;
+        {
+            const std::lock_guard lock(mutex_);
+            for (auto it = members_.begin(); it != members_.end();) {
+                auto session = it->second.session.lock();
+                const auto grant = std::find_if(grants.begin(), grants.end(),
+                                                [&](const auto& candidate) { return candidate.key == it->first; });
+                if (session) {
+                    auto& share = shares[session.get()];
+                    share.session = session;
+                    if (grant != grants.end() && grant->bytes) {
+                        share.ranges.emplace_back(it->second.first, it->second.last);
+                        share.budget += static_cast<std::size_t>(grant->bytes);
+                    }
+                }
+                it = !session || grant == grants.end() ? members_.erase(it) : std::next(it);
+            }
+        }
+        for (auto& [raw, share] : shares) share.session->keep(std::move(share.ranges), share.budget);
+    }
+
+    // What the tier holds now, for the Caches page.
+    struct Usage {
+        std::uint64_t open = 0, closed = 0, open_tracks = 0, closed_tracks = 0, budget = 0;
+    };
+    Usage usage() {
+        Usage out;
+        out.budget = tracks_.budget();
+        const auto grants = tracks_.grants(std::chrono::steady_clock::now());
+        const std::lock_guard lock(mutex_);
+        for (const auto& grant : grants) {
+            ++(grant.open ? out.open_tracks : out.closed_tracks);
+            const auto found = members_.find(grant.key);
+            if (found == members_.end()) continue;
+            if (const auto session = found->second.session.lock())
+                (grant.open ? out.open : out.closed) += session->kept_within(found->second.first, found->second.last);
+        }
+        return out;
+    }
+
+private:
+    struct Member {
+        std::weak_ptr<RangeObject> session;
+        std::uint64_t first = 0, last = 0;  // inclusive archive range
+    };
+    doujin::OpenTracks tracks_;
+    std::mutex mutex_;
+    std::unordered_map<std::string, Member> members_;
+};
+
+KeptTracks& kept_tracks() {
+    static auto* kept = new KeptTracks;  // outlives late callbacks at shutdown
+    return *kept;
 }
 
 void sweep_kept_sessions();
@@ -2367,9 +2489,25 @@ doujin::CacheSnapshot snapshot_caches() {
     auto& kept = kept_sessions();
     const std::lock_guard lock(kept.mutex);
     kept.linger.each([&](RangeObject& session, bool active) {
-        (active ? s.session_active_bytes : s.session_idle_bytes) += session.held_bytes();
+        const auto held = session.held();
+        if (active) {
+            s.session_active_bytes += held.spans;
+            s.session_stream_bytes += held.streams;
+            s.session_bound += held.active_bound;
+        } else {
+            s.session_idle_bytes += held.spans + held.streams;
+            s.session_bound += held.idle_bound;
+        }
         ++s.sessions;
     });
+    const auto tier = kept_tracks().usage();
+    s.open_track_bytes = tier.open;
+    s.closed_track_bytes = tier.closed;
+    s.open_track_budget = tier.budget;
+    s.open_tracks = tier.open_tracks;
+    s.closed_tracks = tier.closed_tracks;
+    s.open_track_reads = g_open_track_reads.load(std::memory_order_relaxed);
+    s.open_track_writes = g_open_track_writes.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -4533,10 +4671,17 @@ public:
     ~TrackInput() {
         if (sampling_) PlayingSampler::get().decoder_stopped();
         try {
+            release_kept_track();
             finish_unfinished_seek();
             finish_unfinished(start_failed_ ? doujin::stats::Outcome::failed : doujin::stats::Outcome::cancelled);
         } catch (...) {
         }
+    }
+
+    void release_kept_track() {
+        if (kept_track_.empty()) return;
+        kept_tracks().close(kept_track_);
+        kept_track_.clear();
     }
 
     void decode_initialize(unsigned flags, abort_callback& abort) {
@@ -4580,6 +4725,7 @@ public:
         bytes_at_open_ = 0;
         storage_ = doujin::stats::Storage::plain;
         budgeted_member_.reset();
+        release_kept_track();
         archive_resource_.reset();
         first_audio_ = true;
         trace_bitrate_ = trace_decoder_bitrate.get() && (flags & input_flag_playback) != 0;
@@ -4623,6 +4769,10 @@ public:
                     console::print((std::string("DoujinStyle: ZIP ") + detail +
                                     " (" + std::to_string(entry->packed_size) + " of " +
                                     std::to_string(resource->size()) + " archive bytes)").c_str());
+                    if (playback_) {  // its fetched bytes stay while it is open (open_tracks.hpp)
+                        kept_track_ = descriptor_.url + "\n" + std::to_string(entry->offset);
+                        kept_tracks().open(kept_track_, archive_resource_, entry->offset, entry->packed_size);
+                    }
                 } else {
                     console::print("DoujinStyle: ZIP layout requires the standard archive reader");
                 }
@@ -5274,6 +5424,7 @@ private:
     StageTrace stage_trace_;  // the pending start's stages
     double decoded_seconds_ = 0;  // track position of the audio decoded so far
     std::string start_set_key_;     // the audio file and its revision, for the start sets
+    std::string kept_track_;        // its key in the open-track tier while open for playback
     std::uint64_t start_set_size_ = 0;  // that member's size
     service_ptr_t<StartSetFile> start_set_file_;  // while the start's reads are still learned
     double runway_seconds_ = 0;     // audio decoded since the start, while learning

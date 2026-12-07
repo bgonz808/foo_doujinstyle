@@ -41,6 +41,7 @@ public:
         const auto count = std::min(block.data.size() - offset, wanted);
         std::memcpy(out, block.data.data() + offset, count);
         block.tick = ++tick_;
+        if (block.kept) ++kept_reads_;
         if (consumed && block.retention == Retention::normal && offset + count == block.data.size()) block.consumed = true;
         return count;
     }
@@ -111,6 +112,19 @@ public:
     std::size_t size() const { return blocks_.size(); }
     std::size_t bytes() const { return normal_bytes_ + start_bytes_ + kept_bytes_; }
     std::size_t kept_bytes() const { return kept_bytes_; }
+    std::uint64_t kept_reads() const { return kept_reads_; }    // reads answered from kept bytes
+    std::uint64_t kept_writes() const { return kept_writes_; }  // fetched pieces kept for an open track
+
+    // Kept bytes within the inclusive range [first, last].
+    std::uint64_t kept_within(std::uint64_t first, std::uint64_t last) const {
+        std::uint64_t held = 0;
+        for (const auto& [index, block] : blocks_) {
+            if (!block.kept || block.data.empty()) continue;
+            const auto low = std::max(first, block.first), high = std::min(last, block.first + block.data.size() - 1);
+            if (low <= high) held += high - low + 1;
+        }
+        return held;
+    }
 
 private:
     struct Block {
@@ -158,6 +172,7 @@ private:
         }
         if (retention == Retention::start) block.retention = Retention::start;
         block.kept = block.retention == Retention::normal && within_kept(block);
+        if (block.kept) ++kept_writes_;
         block.consumed = read;
         block.tick = ++tick_;
         counter(class_of(block)) += block.data.size();
@@ -190,6 +205,7 @@ private:
     std::size_t normal_bytes_ = 0;
     std::size_t start_bytes_ = 0;
     std::size_t kept_bytes_ = 0, kept_budget_ = 0;
+    std::uint64_t kept_reads_ = 0, kept_writes_ = 0;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> kept_ranges_;
     std::uint64_t tick_ = 0;
 };

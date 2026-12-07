@@ -20,6 +20,7 @@ public:
     struct Grant {
         std::string key;
         std::uint64_t bytes = 0;
+        bool open = true;  // false: closed, within its grace period
     };
 
     OpenTracks() : OpenTracks(units::mebi{128}, std::chrono::seconds(60)) {}
@@ -59,7 +60,7 @@ public:
         for (const auto* entry : order) {
             const auto bytes = std::min(entry->size, left);
             left -= bytes;
-            out.push_back({entry->key, bytes});
+            out.push_back({entry->key, bytes, entry->opens > 0});
         }
         return out;
     }
