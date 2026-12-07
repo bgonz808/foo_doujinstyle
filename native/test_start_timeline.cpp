@@ -39,6 +39,18 @@ int main() {
         one.inflated = 512;
         one.inflate_ns = 450;
         assert(work_text(one) == " \xc2\xb7 inflated 512 B in 450 ns \xc2\xb7 1 restart");
+        // Waiting on another reader of the same track (its decompressor is busy).
+        Tally waited;
+        {
+            const WorkScope scope(&waited);
+            note_wait(120'000'000);
+        }
+        assert(waited.snapshot().waits == 1 && waited.snapshot().wait_ns == 120'000'000);
+        assert(work_text(waited.snapshot()) == " \xc2\xb7 waited 120 ms on another reader");
+        Work twice;
+        twice.waits = 2;
+        twice.wait_ns = 1'500'000;
+        assert(work_text(twice) == " \xc2\xb7 waited 1.50 ms on other readers in 2 waits");
     }
     {
         // A reader opened during a start counts for it on any thread (foobar2000's read-ahead reads on its own),
