@@ -111,6 +111,23 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         self.assertIn("$(OutDir)foo_doujinstyle_worker.exe", identity[0])
         self.assertIn('L"foo_doujinstyle_worker.exe"', (ROOT / "search.cpp").read_text(encoding="utf-8"))
 
+    def test_worker_names_itself_to_windows(self):
+        # USER DECISION 2026-12-07 (#179): Task Manager and file properties show what the worker is and its version.
+        worker = ET.parse(ROOT / "publish_references.vcxproj").getroot()
+        self.assertEqual([e.get("Include") for e in worker.iter(NS + "ResourceCompile") if e.get("Include")],
+                         ["worker_version.rc"])
+        identity = [t for t in worker.findall(NS + "Target") if t.get("Name") == "GenerateBuildIdentity"]
+        self.assertEqual(identity[0].get("BeforeTargets"), "ClCompile;ResourceCompile")
+        resource = (ROOT / "worker_version.rc").read_text(encoding="ascii")
+        self.assertIn('#include "doujinstyle_build_version.hpp"', resource)
+        self.assertIn("FILEVERSION DOUJIN_FILE_VERSION", resource)
+        self.assertIn("PRODUCTVERSION DOUJIN_FILE_VERSION", resource)
+        for key, value in (("FileDescription", '"DoujinStyle catalog worker"'), ("ProductName", '"DoujinStyle"'),
+                           ("OriginalFilename", '"foo_doujinstyle_worker.exe"'),
+                           ("InternalName", '"foo_doujinstyle_worker"'),
+                           ("FileVersion", "DOUJIN_FULL_VERSION"), ("ProductVersion", "DOUJIN_PRODUCT_VERSION")):
+            self.assertIn(f'VALUE "{key}", {value}', resource)
+
     def test_portable_sqlite_is_compiled_once(self):
         script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
         self.assertEqual(script.count("native/sqlite_amalgamation.c"), 1)

@@ -21,6 +21,10 @@ class IdentityContract(unittest.TestCase):
             (root / 'a.cpp').write_text('goodbye\n')
             self.assertNotEqual(first['source_sha256'], identify(root)['source_sha256'])
             self.assertEqual(header(first), header(first))
+            # Windows version resources take four 16-bit numbers.
+            self.assertIn('#define DOUJIN_FILE_VERSION 0,2,0,303\n', header(first))
+            with self.assertRaises(ValueError):
+                header(dict(first, revision=65536))
 
     def test_generated_identity_does_not_touch_identical_header(self):
         import os
