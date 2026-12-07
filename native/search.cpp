@@ -3,6 +3,7 @@
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
 #include "cache_usage.hpp"
+#include "menu_label.hpp"
 #include "http_settings.hpp"
 #include "thread_name.hpp"
 #include "job_accounting.hpp"
@@ -489,6 +490,92 @@ HICON site_icon() {
     DeleteObject(mask);
     return icon;
 }
+
+// The site icon beside our menu entries. foobar2000 opens menus without owner notifications, so a hook on its UI
+// thread sets the icon on our items as each menu window measures itself, before it shows.
+HBITMAP menu_icon() {
+    static Bitmap bitmap;
+    if (bitmap) return bitmap.get();
+    pfc::com_ptr_t<IWICImagingFactory> wic;
+    const auto size = static_cast<UINT>(std::max(16, GetSystemMetrics(SM_CXSMICON)));
+    auto decoded = decode_image(wic, profile_directory() / L"Artwork" / L"site-icon.img", size);
+    DIBSECTION section{};
+    if (!decoded || GetObjectW(decoded.get(), sizeof section, &section) != sizeof section || !section.dsBm.bmBits)
+        return nullptr;
+    auto* pixel = static_cast<std::uint8_t*>(section.dsBm.bmBits);
+    for (UINT at = 0; at < size * size; ++at, pixel += 4) {  // menus draw premultiplied alpha
+        const unsigned alpha = pixel[3];
+        for (int channel = 0; channel < 3; ++channel)
+            pixel[channel] = static_cast<std::uint8_t>(pixel[channel] * alpha / 255);
+    }
+    bitmap = std::move(decoded);
+    return bitmap.get();
+}
+
+std::string menu_text(HMENU menu, int index) {
+    wchar_t label[64]{};
+    MENUITEMINFOW item{};
+    item.cbSize = sizeof item;
+    item.fMask = MIIM_STRING;
+    item.dwTypeData = label;
+    item.cch = static_cast<UINT>(std::size(label));
+    if (!GetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &item)) return {};
+    return pfc::stringcvt::string_utf8_from_wide(label).get_ptr();
+}
+
+void mark_our_entries(HMENU menu) {
+    const int count = GetMenuItemCount(menu);
+    for (int index = 0; index < count; ++index) {
+        MENUITEMINFOW item{};
+        item.cbSize = sizeof item;
+        item.fMask = MIIM_SUBMENU | MIIM_BITMAP;
+        if (!GetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &item) || item.hbmpItem) continue;
+        const auto text = menu_text(menu, index);
+        bool ours = false;
+        if (!item.hSubMenu) {
+            ours = doujin::menu_label::our_command(text);
+        } else if (doujin::menu_label::shown(text) == doujin::menu_label::submenu) {
+            std::vector<std::string> children;
+            const int inside = GetMenuItemCount(item.hSubMenu);
+            children.reserve(static_cast<std::size_t>(std::max(inside, 0)));
+            for (int child = 0; child < inside; ++child) children.push_back(menu_text(item.hSubMenu, child));
+            ours = doujin::menu_label::our_submenu(text, children);
+        }
+        if (!ours) continue;
+        const auto bitmap = menu_icon();
+        if (!bitmap) return;
+        MENUITEMINFOW icon{};
+        icon.cbSize = sizeof icon;
+        icon.fMask = MIIM_BITMAP;
+        icon.hbmpItem = bitmap;
+        SetMenuItemInfoW(menu, static_cast<UINT>(index), TRUE, &icon);
+    }
+}
+
+LRESULT CALLBACK menu_icon_hook(int code, WPARAM wp, LPARAM lp) {
+    constexpr UINT size_window = 0x01E2;  // MN_SIZEWINDOW (undocumented): a menu window measuring itself
+    if (const auto* sent = reinterpret_cast<const CWPSTRUCT*>(lp); code == HC_ACTION && sent->message == size_window) {
+        try {
+            wchar_t name[8]{};
+            if (GetClassNameW(sent->hwnd, name, static_cast<int>(std::size(name))) && std::wstring_view(name) == L"#32768")
+                mark_our_entries(reinterpret_cast<HMENU>(SendMessageW(sent->hwnd, MN_GETHMENU, 0, 0)));
+        } catch (...) {
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+class MenuIcons : public initquit {
+    void on_init() override {
+        hook_ = SetWindowsHookExW(WH_CALLWNDPROC, menu_icon_hook, core_api::get_my_instance(), GetCurrentThreadId());
+    }
+    void on_quit() override {
+        if (hook_) UnhookWindowsHookEx(hook_);
+        hook_ = nullptr;
+    }
+    HHOOK hook_ = nullptr;
+};
+initquit_factory_t<MenuIcons> menu_icons;
 
 // Puts text on the clipboard; false when the clipboard could not be opened.
 bool put_on_clipboard(HWND owner, const std::wstring& text) {
@@ -5613,7 +5700,7 @@ class SearchMenu : public mainmenu_commands {
     GUID get_command(t_uint32) override {
         return {0x849de867, 0x91bb, 0x4d86, {0x9c,0x1a,0x32,0xf9,0x88,0x44,0xf0,0xd8}};
     }
-    void get_name(t_uint32, pfc::string_base& out) override { out = "Search DoujinStyle…"; }
+    void get_name(t_uint32, pfc::string_base& out) override { out = doujin::menu_label::search.data(); }
     bool get_description(t_uint32, pfc::string_base& out) override {
         out = "Search DoujinStyle, cache results, and index a bounded batch of archives.";
         return true;

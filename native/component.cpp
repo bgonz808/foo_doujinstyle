@@ -9,6 +9,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include "descriptor.hpp"
+#include "menu_label.hpp"
 #include "track_range.hpp"
 #include "range_retry.hpp"
 #include "http_user_agent.hpp"
@@ -4213,13 +4214,14 @@ doujin::Descriptor read_playback_reference(const file::ptr& file, const char* pa
 
 // The DoujinStyle submenu of the context menu; its items keep their own GUIDs (and so their keyboard shortcuts).
 constexpr GUID doujin_menu_id = {0xf14470ca, 0x5c08, 0x467c, {0xad,0x27,0x93,0xbe,0x2a,0xa7,0xac,0x40}};
-contextmenu_group_popup_factory doujin_menu_factory(doujin_menu_id, contextmenu_groups::root, "DoujinStyle");
+contextmenu_group_popup_factory doujin_menu_factory(doujin_menu_id, contextmenu_groups::root,
+                                                    doujin::menu_label::submenu.data());
 
 class BuildSeekIndexMenu : public contextmenu_item_simple {
     GUID get_parent() override { return doujin_menu_id; }
     unsigned get_num_items() override { return 1; }
     GUID get_item_guid(unsigned) override { return {0x14731de4, 0xf352, 0x4006, {0xad,0xc8,0x57,0x7e,0x1a,0x18,0x6f,0x52}}; }
-    void get_item_name(unsigned, pfc::string_base& out) override { out = "Build seek index"; }
+    void get_item_name(unsigned, pfc::string_base& out) override { out = doujin::menu_label::build_seek_index.data(); }
     bool get_item_description(unsigned, pfc::string_base& out) override {
         out = "Fill missing seek checkpoints for the compressed (DEFLATE) ZIP members of the selected tracks.";
         return true;
@@ -4321,7 +4323,7 @@ class ReleaseMenu : public contextmenu_item_simple {
         return {0xaccd21f5, 0xaba6, 0x4de1, {0x84,0x1d,0xb5,0xaa,0x08,0xc3,0x99,0xd2}};
     }
     void get_item_name(unsigned item, pfc::string_base& out) override {
-        out = item == 1 ? "Repair metadata" : "Open release";
+        out = (item == 1 ? doujin::menu_label::repair_metadata : doujin::menu_label::open_release).data();
     }
     bool get_item_description(unsigned item, pfc::string_base& out) override {
         out = item == 1 ? "Re-read the selected tracks' releases from their archives and republish their tracks."
