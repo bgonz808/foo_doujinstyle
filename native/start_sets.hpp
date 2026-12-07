@@ -29,8 +29,8 @@ struct Extent {
 class StartSets {
 public:
     struct Limits {
-        std::size_t budget = units::mebi{32};
-        std::size_t per_file = units::mebi{1};
+        std::size_t budget = units::mebi{64};
+        std::size_t per_file = units::mebi{8};  // a CUE image's tracks share one file's start set
     };
 
     StartSets() : StartSets(Limits{}) {}

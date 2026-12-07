@@ -1236,17 +1236,6 @@ public:
         });
     }
 
-    // Restore points where decoders jumped in this session's members (checkpoint_index.hpp JumpPoints).
-    void remember_jump(std::uint64_t member, doujin::DeflateCheckpoint point) {
-        const std::lock_guard lock(jump_mutex_);
-        jump_points_.remember(member, std::move(point));
-    }
-    std::optional<doujin::DeflateCheckpoint> jump_before(std::uint64_t member, std::uint64_t target) const {
-        const std::lock_guard lock(jump_mutex_);
-        if (const auto* point = jump_points_.at_or_before(member, target)) return *point;
-        return std::nullopt;
-    }
-
     std::filesystem::path checkpoint_directory(const doujin::ZipMember& entry) const {
         if (etag_.size() < 2 || etag_.front() != L'"' || etag_.back() != L'"') return {};
         // ETag is an opaque HTTP revision identifier. Encode UTF-16 into
@@ -2212,8 +2201,6 @@ private:
     std::atomic<const char*> last_protocol_{""};
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
-    mutable std::mutex jump_mutex_;
-    doujin::JumpPoints jump_points_;
     std::atomic<std::size_t> last_sized_{0};
     std::atomic<int> window_reason_{4};  // Window statistics category: link-limited, demand, minimum, maximum, own
     doujin::FetchGate gate_{doujin::archive_lanes};
@@ -2736,7 +2723,7 @@ class DeflatedMember {
 public:
     DeflatedMember(std::shared_ptr<RangeObject> resource, doujin::ZipMember entry, const doujin::DeflateApi& api,
                    abort_callback& abort) :
-        resource_(std::move(resource)), entry_(entry), api_(api),
+        resource_(std::move(resource)), entry_(entry), member_key_(doujin::member_key(resource_->size(), entry_)), api_(api),
         checkpoints_(entry, api, api.supports_checkpoints() ? resource_->checkpoint_directory(entry) : std::filesystem::path{},
                      "-" + std::to_string(GetCurrentProcessId()), &seek_cache_budget,
                      doujin::normalize_checkpoint_mib(checkpoint_spacing.get()) * doujin::checkpoint_mib),
@@ -2830,7 +2817,7 @@ private:
                 ++lookup_count_;
                 checkpoints_.apply_retention();
                 point = checkpoints_.at_or_before(at);
-                jump = resource_->jump_before(entry_.offset, at);
+                jump = doujin::jump_points().at_or_before(member_key_, at);
                 if (jump && (!point || jump->output > point->output)) point = &*jump;
             }
             if (behind || (point && point->output > lane->ready + block_size)) {
@@ -2907,7 +2894,7 @@ private:
         if (lane.next_checkpoint != 0) {
             if (auto point = lane.decoder.checkpoint(lane.next_checkpoint)) {
                 if (lane.jump_target && point->output >= lane.jump_target) {
-                    resource_->remember_jump(entry_.offset, std::move(*point));
+                    doujin::jump_points().remember(member_key_, std::move(*point));
                     lane.jump_target = 0;
                 } else {
                     checkpoints_.apply_retention();
@@ -2921,6 +2908,7 @@ private:
     std::shared_ptr<RangeObject> resource_;
     ReadTally tally_{};  // under the member's decompressor lock
     doujin::ZipMember entry_;
+    std::string member_key_;  // for the process's jump points
     doujin::DeflateApi api_;
     doujin::CheckpointIndex checkpoints_;
     Lane prefix_;
@@ -3176,7 +3164,8 @@ private:
                 if (fetched + extent.size > budget) break;
                 const bool tail = extent.at > 0;
                 if (deflated && tail) {  // only from a restore point near the tail, never by inflating the whole track
-                    const auto point = job.archive->jump_before(entry->offset, extent.at);
+                    const auto point =
+                        doujin::jump_points().at_or_before(doujin::member_key(job.archive->size(), *entry), extent.at);
                     if (!point || extent.at - point->output > 2 * doujin::JumpPoints::margin) {
                         ++skipped;
                         continue;
