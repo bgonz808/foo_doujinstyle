@@ -15,11 +15,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "DoujinStyle catalog worker"
+            VALUE "Comments", "Unofficial component; not affiliated with DoujinStyle or foobar2000."
+            VALUE "FileDescription", "foo_doujinstyle catalog worker"
             VALUE "FileVersion", DOUJIN_FULL_VERSION
             VALUE "InternalName", "foo_doujinstyle_worker"
             VALUE "OriginalFilename", "foo_doujinstyle_worker.exe"
-            VALUE "ProductName", "DoujinStyle"
+            VALUE "ProductName", "Unofficial DoujinStyle client for foobar2000"
             VALUE "ProductVersion", DOUJIN_PRODUCT_VERSION
         END
     END
