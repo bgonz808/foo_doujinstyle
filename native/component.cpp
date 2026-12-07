@@ -16,7 +16,7 @@
 #include "sha256.hpp"
 #include "mediafire_page.hpp"
 #include "checkpoint_index.hpp"
-#include "memory_first.hpp"
+#include "memory_window.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
@@ -2694,20 +2694,8 @@ public:
 
 doujin::CheckpointCacheBudget seek_cache_budget{units::mebi{128}};
 
-// A lane's inflated output past its memory cap, in a temporary file opened only when first needed.
-struct TempSpill {
-    TempSpill() { filesystem::g_open_temp(file, fb2k::noAbort); }
-    void write(std::uint64_t at, const unsigned char* data, std::size_t size) {
-        file->seek(at, fb2k::noAbort);
-        file->write(data, size, fb2k::noAbort);
-    }
-    void read(std::uint64_t at, unsigned char* data, std::size_t size) {
-        file->seek(at, fb2k::noAbort);
-        file->read_object(data, size, fb2k::noAbort);
-    }
-    file::ptr file;
-};
-constexpr std::size_t lane_memory_cap = units::mebi{8};
+// Inflated bytes a lane keeps behind its reader, in memory; older ones are rebuilt from a restore point.
+constexpr std::size_t lane_window = units::mebi{2};
 
 class DeflatedMember {
     struct Lane {
@@ -2718,12 +2706,13 @@ class DeflatedMember {
             abort.check();
         }
 
+        std::uint64_t kept_first() const { return first + store.first_kept(); }
         bool contains(std::uint64_t at, std::uint64_t end, std::uint64_t member_size) const {
-            return first <= at && end <= ready && (end < member_size || decoder.finished());
+            return kept_first() <= at && end <= ready && (end < member_size || decoder.finished());
         }
 
         doujin::DeflateStream decoder;
-        doujin::MemoryFirst<TempSpill> store{lane_memory_cap};  // inflated output from `first`
+        doujin::MemoryWindow store{lane_window};  // inflated output from `first`, its latest bytes kept
         std::uint64_t first, ready, fetched, next_checkpoint = 0;
         std::uint64_t jump_target = 0;  // where to take a point for a distant read (JumpPoints::plan)
         std::uint64_t opened = fetched;  // compressed offset this lane started at
@@ -2814,23 +2803,31 @@ public:
 
 private:
     Lane& lane_for(std::uint64_t at, abort_callback& abort) {
-        auto* lane = &prefix_;
-        if (resumed_ && resumed_->first <= at && resumed_->ready > lane->ready) lane = resumed_.get();
+        const auto span = [](const Lane& lane) { return doujin::LaneSpan{lane.kept_first(), lane.ready}; };
+        const auto choice = doujin::choose_lane(at, span(prefix_), resumed_ ? std::optional(span(*resumed_)) : std::nullopt);
+        auto* lane = choice == doujin::LaneChoice::resumed ? resumed_.get() : &prefix_;
+        const bool behind = choice == doujin::LaneChoice::rebuild;  // no lane keeps `at` any more
         // Preserve both the sequential prefix and one recent seek region for other readers.
-        if (api_.supports_checkpoints() && at > lane->ready + block_size) {
-            ++lookup_count_;
-            checkpoints_.apply_retention();
-            const auto* point = checkpoints_.at_or_before(at);
-            const auto jump = resource_->jump_before(entry_.offset, at);
-            if (jump && (!point || jump->output > point->output)) point = &*jump;
-            if (point && point->output > lane->ready + block_size) {
+        if (behind || (api_.supports_checkpoints() && at > lane->ready + block_size)) {
+            const doujin::DeflateCheckpoint* point = nullptr;
+            std::optional<doujin::DeflateCheckpoint> jump;
+            if (api_.supports_checkpoints()) {
+                ++lookup_count_;
+                checkpoints_.apply_retention();
+                point = checkpoints_.at_or_before(at);
+                jump = resource_->jump_before(entry_.offset, at);
+                if (jump && (!point || jump->output > point->output)) point = &*jump;
+            }
+            if (behind || (point && point->output > lane->ready + block_size)) {
                 const auto prior_input = lane->fetched;
                 if (resumed_) resource_->end_stream(resumed_.get());
                 resumed_ = as_io([&] { return std::make_unique<Lane>(api_, entry_, point, abort); });
-                if (point->input > prior_input) compressed_advance_.fetch_add(point->input - prior_input);
+                if (point && point->input > prior_input) compressed_advance_.fetch_add(point->input - prior_input);
                 ++restore_count_;
-                console::print(("DoujinStyle: restored DEFLATE checkpoint at member byte " +
-                                std::to_string(point->output) + ", compressed byte " + std::to_string(point->input)).c_str());
+                console::print((point ? "DoujinStyle: restored DEFLATE checkpoint at member byte " + std::to_string(point->output) +
+                                            ", compressed byte " + std::to_string(point->input)
+                                      : "DoujinStyle: re-inflating from the member's start for member byte " +
+                                            std::to_string(at)).c_str());
                 lane = resumed_.get();
             }
             if (const auto plan = doujin::JumpPoints::plan(lane->ready, at); plan && !lane->jump_target)
