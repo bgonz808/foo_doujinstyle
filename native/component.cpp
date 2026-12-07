@@ -2323,7 +2323,7 @@ doujin::CacheSnapshot snapshot_caches() {
     snapshot.cursor_bytes = cursors.bytes();
     snapshot.cursor_budget = held.budget;
     snapshot.cursor_members = held.members;
-    snapshot.cursor_sticky = held.sticky;
+    snapshot.cursor_sticky = held.starts + held.tails;
     snapshot.cursor_grid = held.grid;
     for (const auto& [spacing, members] : held.spacing) snapshot.cursor_spacing[spacing] = members;
     const auto& pool = doujin::chunk_pool();
@@ -2869,15 +2869,18 @@ private:
         if (behind || (api_.supports_checkpoints() && at > lane->ready + block_size)) {
             const doujin::DeflateCheckpoint* point = nullptr;
             std::optional<doujin::DeflateCheckpoint> jump;
-            bool sticky = false;
+            auto tier = doujin::ArchiveCursors::Tier::grid;
+            const auto otherwise = behind ? 0 : lane->ready;  // where inflating starts without a cursor
             if (api_.supports_checkpoints()) {
                 ++lookup_count_;
                 checkpoints_.apply_retention();
                 point = checkpoints_.at_or_before(at);
-                jump = doujin::archive_cursors().at_or_before(member_key_, at, &sticky);
-                if (jump && (!point || jump->output > point->output)) point = &*jump;
-                else sticky = false;
+                // The archive cursor cache answers only with a point past the reader's own.
+                jump = doujin::archive_cursors().at_or_before(member_key_, at, &tier,
+                                                            point ? std::optional(point->output) : std::nullopt);
+                if (jump) point = &*jump;
             }
+            const bool sticky = jump && tier != doujin::ArchiveCursors::Tier::grid;
             bool restored = false;
             if (behind || (point && point->output > lane->ready + block_size)) {
                 const auto prior_input = lane->fetched;
@@ -2892,6 +2895,7 @@ private:
                 lane = resumed_.get();
                 restored = point != nullptr;
                 if (restored && sticky) doujin::timeline::note_sticky_restore();
+                if (restored && jump && point->output > otherwise) doujin::archive_cursors().saved(point->output - otherwise);
             }
             // Archive cursor statistics: the bytes this distant read inflates, and the cursor it starts from.
             resource_->record_archive_cursor(restored ? (sticky ? 0 : 1) : 2, at > lane->ready ? at - lane->ready : 0);
@@ -2960,7 +2964,10 @@ private:
         if (lane.next_checkpoint != 0) {
             if (auto point = lane.decoder.checkpoint(lane.next_checkpoint)) {
                 if (lane.jump_target && point->output >= lane.jump_target) {
-                    doujin::archive_cursors().remember(member_key_, std::move(*point));
+                    // Within the member's last 2 MiB: a tail (metadata at the end); elsewhere a start.
+                    const auto tier = point->output + units::mebi{2} >= entry_.size ? doujin::ArchiveCursors::Tier::tail
+                                                                                     : doujin::ArchiveCursors::Tier::start;
+                    doujin::archive_cursors().remember(member_key_, std::move(*point), tier);
                     lane.jump_target = 0;
                 } else {
                     doujin::archive_cursors().remember_grid(member_key_, *point, spacing);
@@ -3237,9 +3244,9 @@ private:
                 if (fetched + extent.size > budget) break;
                 const bool tail = extent.at > 0;
                 if (deflated && tail) {  // only from a restore point near the tail, never by inflating the whole track
-                    const auto point =
-                        doujin::archive_cursors().at_or_before(doujin::member_key(job.archive->size(), *entry), extent.at);
-                    if (!point || extent.at - point->output > 2 * doujin::ArchiveCursors::margin) {
+                    const auto nearest = doujin::archive_cursors().nearest_output(
+                        doujin::member_key(job.archive->size(), *entry), extent.at);
+                    if (!nearest || extent.at - *nearest > 2 * doujin::ArchiveCursors::margin) {
                         ++skipped;
                         continue;
                     }

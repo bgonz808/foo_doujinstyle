@@ -3,7 +3,9 @@
 #include "checkpoint_cache_budget.hpp"
 #include "deflate_stream.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <list>
@@ -211,6 +213,9 @@ inline std::uint64_t grid_spacing_for(std::optional<double> throughput, double s
 class ArchiveCursors {
 public:
     static constexpr std::uint64_t margin = units::kibi{128};  // a sticky point's distance before its jump
+    // Sticky points are starts (track starts, jumps into the body) or tails (metadata at a member's end); grid points
+    // are spaced evenly.
+    enum class Tier : std::uint8_t { start, tail, grid };
 
     // The output offset to take a sticky point at, for a lane that inflates from `from` to a read at `at`.
     static std::optional<std::uint64_t> plan(std::uint64_t from, std::uint64_t at) {
@@ -221,14 +226,16 @@ public:
     ArchiveCursors() : ArchiveCursors(units::mebi{32}) {}
     explicit ArchiveCursors(std::size_t budget) : budget_(budget) {}
 
-    // A sticky point; one within the margin after another of the member's is not kept.
-    void remember(const std::string& member, DeflateCheckpoint point) {
+    // A sticky point (a start or a tail); one within the margin after another of the member's is not kept.
+    void remember(const std::string& member, DeflateCheckpoint point, Tier tier = Tier::start) {
         const std::lock_guard lock(mutex_);
         auto& entry = touch(member);
         auto after = entry.sticky.upper_bound(point.output);
         if (after != entry.sticky.begin() && point.output - std::prev(after)->first < margin) return;
         bytes_ += point.dictionary.size();
-        entry.sticky.emplace(point.output, std::move(point));
+        ++writes_;
+        const auto output = point.output;
+        entry.sticky.emplace(output, Kept{std::move(point), tier == Tier::grid ? Tier::start : tier});
         shed();
     }
 
@@ -242,22 +249,42 @@ public:
         const auto slot = point.output / entry.spacing;
         if (!slot || entry.grid.contains(slot)) return;
         bytes_ += point.dictionary.size();
-        entry.grid.emplace(slot, std::move(point));
+        ++writes_;
+        entry.grid.emplace(slot, Kept{std::move(point), Tier::grid});
         shed();
     }
 
-    // A copy of the nearest point at or before `target`; `sticky`, when given, tells which tier it came from.
-    std::optional<DeflateCheckpoint> at_or_before(const std::string& member, std::uint64_t target,
-                                                  bool* sticky = nullptr) {
+    // A copy of the nearest point at or before `target`; `tier`, when given, tells which tier it came from. With
+    // `beyond`, only a point past it answers (the caller already has one there), so counts hold only answers used.
+    std::optional<DeflateCheckpoint> at_or_before(const std::string& member, std::uint64_t target, Tier* tier = nullptr,
+                                                  std::optional<std::uint64_t> beyond = std::nullopt) {
         const std::lock_guard lock(mutex_);
         const auto found = members_.find(member);
         if (found == members_.end()) return std::nullopt;
-        bool from_sticky = false;
-        const auto* best = nearest(found->second, target, &from_sticky);
-        if (!best) return std::nullopt;
-        if (sticky) *sticky = from_sticky;
+        auto* best = nearest(found->second, target);
+        if (!best || (beyond && best->point.output <= *beyond)) return std::nullopt;
+        best->used = true;
+        ++hits_[static_cast<std::size_t>(best->tier)];
+        last_hit_ = std::chrono::steady_clock::now();
+        if (tier) *tier = best->tier;
+        auto point = best->point;
         touch(member);
-        return *best;
+        return point;
+    }
+
+    // Where the nearest point at or before `target` is, without counting a use.
+    std::optional<std::uint64_t> nearest_output(const std::string& member, std::uint64_t target) {
+        const std::lock_guard lock(mutex_);
+        const auto found = members_.find(member);
+        if (found == members_.end()) return std::nullopt;
+        if (const auto* best = nearest(found->second, target)) return best->point.output;
+        return std::nullopt;
+    }
+
+    // Bytes a restore did not have to inflate thanks to a point of this cache.
+    void saved(std::uint64_t bytes) {
+        const std::lock_guard lock(mutex_);
+        not_inflated_ += bytes;
     }
 
     void set_budget(std::size_t budget) {
@@ -278,24 +305,44 @@ public:
         return bytes_;
     }
 
-    // What the cache holds, for the Caches page.
+    // What the cache holds and how it is used, for the Caches page. Arrays are by tier (start, tail, grid).
     struct Summary {
-        std::size_t members = 0, sticky = 0, grid = 0, budget = 0;
+        std::size_t members = 0, starts = 0, tails = 0, grid = 0, budget = 0;
         std::map<std::uint64_t, std::size_t> spacing;  // grid spacing -> members at it
+        std::array<std::uint64_t, 3> hits{};            // lookups answered
+        std::array<std::size_t, 3> used{};              // points held that have answered one
+        std::uint64_t not_inflated = 0, writes = 0;
+        std::chrono::steady_clock::time_point last_hit{};
     };
     Summary summary() const {
         const std::lock_guard lock(mutex_);
-        Summary held{members_.size(), 0, 0, budget_, {}};
+        Summary held;
+        held.members = members_.size();
+        held.budget = budget_;
+        held.hits = hits_;
+        held.not_inflated = not_inflated_;
+        held.writes = writes_;
+        held.last_hit = last_hit_;
         for (const auto& [member, entry] : members_) {
-            held.sticky += entry.sticky.size();
+            for (const auto& [output, kept] : entry.sticky) {
+                ++(kept.tier == Tier::tail ? held.tails : held.starts);
+                if (kept.used) ++held.used[static_cast<std::size_t>(kept.tier)];
+            }
             held.grid += entry.grid.size();
+            for (const auto& [slot, kept] : entry.grid)
+                if (kept.used) ++held.used[static_cast<std::size_t>(Tier::grid)];
             if (!entry.grid.empty()) ++held.spacing[entry.spacing];
         }
         return held;
     }
 
 private:
-    using Points = std::map<std::uint64_t, DeflateCheckpoint>;
+    struct Kept {
+        DeflateCheckpoint point;
+        Tier tier;
+        bool used = false;
+    };
+    using Points = std::map<std::uint64_t, Kept>;
     struct Entry {
         Points sticky;  // by output
         Points grid;    // by slot of `spacing`
@@ -318,44 +365,37 @@ private:
         return found->second;
     }
 
-    // Under mutex_.
-    const DeflateCheckpoint* nearest(const Entry& entry, std::uint64_t target, bool* sticky = nullptr) const {
-        const DeflateCheckpoint* best = nullptr;
-        bool from_sticky = false;
-        if (auto after = entry.sticky.upper_bound(target); after != entry.sticky.begin()) {
-            best = &std::prev(after)->second;
-            from_sticky = true;
-        }
+    // Under mutex_: the nearest point at or before `target`, from either tier.
+    Kept* nearest(Entry& entry, std::uint64_t target) {
+        Kept* best = nullptr;
+        if (auto after = entry.sticky.upper_bound(target); after != entry.sticky.begin()) best = &std::prev(after)->second;
         if (entry.spacing) {
             auto after = entry.grid.upper_bound(target / entry.spacing);
             while (after != entry.grid.begin()) {
-                const auto& point = std::prev(after)->second;
-                if (point.output <= target) {
-                    if (!best || point.output > best->output) {
-                        best = &point;
-                        from_sticky = false;
-                    }
+                auto& kept = std::prev(after)->second;
+                if (kept.point.output <= target) {
+                    if (!best || kept.point.output > best->point.output) best = &kept;
                     break;
                 }
                 --after;
             }
         }
-        if (sticky) *sticky = from_sticky;
         return best;
     }
 
     // Under mutex_: keeps every other slot (the even ones) and doubles the spacing; the last point stays if none would.
     void thin(Entry& entry) {
         Points kept;
-        for (auto& [slot, point] : entry.grid) {
-            if (slot % 2 == 0) kept.emplace(slot / 2, std::move(point));
-            else bytes_ -= point.dictionary.size();
+        for (auto& [slot, held] : entry.grid) {
+            if (slot % 2 == 0) kept.emplace(slot / 2, std::move(held));
+            else bytes_ -= held.point.dictionary.size();
         }
         entry.spacing *= 2;
         if (kept.empty() && !entry.grid.empty()) {
             auto last = std::move(std::prev(entry.grid.end())->second);
-            bytes_ += last.dictionary.size();
-            kept.emplace(last.output / entry.spacing, std::move(last));
+            bytes_ += last.point.dictionary.size();
+            const auto slot = last.point.output / entry.spacing;
+            kept.emplace(slot, std::move(last));
         }
         entry.grid = std::move(kept);
     }
@@ -368,13 +408,13 @@ private:
                 continue;
             }
             if (auto* entry = least_recent([](const Entry& candidate) { return !candidate.grid.empty(); })) {
-                for (const auto& [slot, point] : entry->grid) bytes_ -= point.dictionary.size();
+                for (const auto& [slot, held] : entry->grid) bytes_ -= held.point.dictionary.size();
                 entry->grid.clear();
                 forget_if_empty(*entry);
                 continue;
             }
             if (auto* entry = least_recent([](const Entry& candidate) { return !candidate.sticky.empty(); })) {
-                bytes_ -= entry->sticky.begin()->second.dictionary.size();
+                bytes_ -= entry->sticky.begin()->second.point.dictionary.size();
                 entry->sticky.erase(entry->sticky.begin());
                 forget_if_empty(*entry);
                 continue;
@@ -402,6 +442,9 @@ private:
     std::unordered_map<std::string, Entry> members_;
     std::list<std::string> recent_;  // most recently used first
     std::size_t bytes_ = 0;
+    std::array<std::uint64_t, 3> hits_{};
+    std::uint64_t not_inflated_ = 0, writes_ = 0;
+    std::chrono::steady_clock::time_point last_hit_{};
 };
 
 // The plugin's archive cursor cache; never destroyed, like the start sets.
