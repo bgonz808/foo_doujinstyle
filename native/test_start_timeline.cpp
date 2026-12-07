@@ -155,6 +155,17 @@ int main() {
     assert(book.find(last)->text().find("start " + std::to_string(Book::kept + 5)) != std::string::npos);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(!book.find(0));
 
+    // Seeks keep theirs on their own shelf: many seeks do not push out the starts' timelines.
+    std::uint32_t first_seek = 0, last_seek = 0;
+    for (std::size_t i = 0; i < Book::kept + 10; ++i) {
+        Trace one;
+        one.add(0, 1, "seek " + std::to_string(i));
+        last_seek = book.keep(std::move(one), Book::Shelf::seeks);
+        if (!first_seek) first_seek = last_seek;
+    }
+    assert(first_seek == last + 1 && book.find(last) && book.find(first + 6));  // starts all still there
+    assert(!book.find(first_seek + 9) && book.find(first_seek + 10) && book.find(last_seek));
+
     // A start carries its timeline's id into the starts list.
     using namespace doujin::stats;
     StartLog log;
