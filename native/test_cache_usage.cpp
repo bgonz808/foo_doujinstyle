@@ -2,6 +2,7 @@
 #include "cache_usage.hpp"
 #include <cassert>
 #include <chrono>
+#include <string>
 #include <string_view>
 
 int main() {
@@ -89,6 +90,22 @@ int main() {
     const auto total = doujin::cache_total(groups);
     assert(total.used == start.used + cursors.used + sessions.used + windows.used);
     assert(total.bound == start.bound + cursors.bound + sessions.bound + windows.bound);
+
+    // A row's tooltip: name, size and parts, then its summary and details a line each.
+    assert(doujin::cache_tip(start) ==
+           "Start cache\n12.3 MiB of 64 MiB\nplayed 8.6 MiB, pre-warmed 3.7 MiB\n2 audio files (24 tracks)\n"
+           "hits 72% (13 of 18 starts)\nserved 41 reads (2.3 MiB)\n12 writes\nlast hit 8 s ago\nin memory");
+    // The memory strip's tooltip: the total, then every cache's share.
+    assert(doujin::cache_strip_tip(groups).starts_with("All caches: 34.5 MiB of 122 MiB\nStart cache 12.3 MiB\n"
+                                                       "Archive cursor cache 448 KiB\nArchive sessions 17 MiB\n"));
+    // Copy: the total, then each group and a line per cache.
+    const auto report = doujin::cache_report(groups);
+    assert(report.starts_with("All caches: 34.5 MiB of 122 MiB\r\nKept until foobar2000 exits\r\n  Start cache: 12.3 MiB of "
+                              "64 MiB (played 8.6 MiB, pre-warmed 3.7 MiB) \xc2\xb7 2 audio files (24 tracks) \xc2\xb7 hits 72% "
+                              "(13 of 18 starts) \xc2\xb7 served 41 reads (2.3 MiB) \xc2\xb7 12 writes \xc2\xb7 last hit 8 s ago "
+                              "\xc2\xb7 in memory\r\n  Archive cursor cache: 448 KiB of 32 MiB (starts 128 KiB, tails 64 KiB, "
+                              "grid 256 KiB)"));
+    assert(report.find("\r\nKept while a track is open\r\n  Inflate windows: ") != std::string::npos);
 
     // Nothing yet: no percentages over zero, no last hit.
     const auto empty = doujin::cache_groups(doujin::CacheSnapshot{}, now);
