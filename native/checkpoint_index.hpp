@@ -6,10 +6,12 @@
 #include <bit>
 #include <filesystem>
 #include <fstream>
+#include <list>
 #include <map>
 #include <mutex>
-#include <string>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "units.hpp"
@@ -191,55 +193,193 @@ inline std::string member_key(std::uint64_t archive_size, const ZipMember& entry
            ":" + std::to_string(entry.size) + ":" + std::to_string(entry.crc);
 }
 
-// Restore points where decoders jumped, kept for the process by member identity: the next open of a member inflates
-// from just before the jump, not from the member's start. Bounded; the oldest go first. Thread-safe.
-class JumpPoints {
-public:
-    static constexpr std::size_t most = 256;                // 8 MiB of dictionaries at most
-    static constexpr std::uint64_t margin = units::kibi{128};  // a point's distance before its jump
+// Grid spacing for a host: half a second of its throughput (bytes a second), rounded up to a power of two, never below
+// `floor`; the floor while the throughput is unknown, since cursors not taken cannot be had later.
+inline std::uint64_t grid_spacing_for(std::optional<double> throughput, double seconds = 0.5,
+                                      std::uint64_t floor = units::kibi{512}) {
+    if (!throughput || !(*throughput > 0)) return floor;
+    const auto bytes = static_cast<std::uint64_t>(*throughput * seconds);
+    return std::max(floor, std::bit_ceil(std::max<std::uint64_t>(bytes, 1)));
+}
 
-    // The output offset to take a point at, for a lane that inflates from `from` to a read at `at`.
+// The archive cursor cache: restore points kept for the process by member identity, within one byte budget, in two
+// tiers. Sticky points, where decoders jump at open (track starts), are kept as taken. Grid points, one per slot of
+// the member's spacing, are taken while inflating through anyway. Over budget: any member's grid with two or more
+// points thins (keeps every other slot, its spacing doubling), the least recently used first, since some cursor beats
+// none; then grids' last points go, least recently used first; sticky points go last. Lookups return the nearest point
+// at or before a target, from either tier. Thread-safe.
+class ArchiveCursors {
+public:
+    static constexpr std::uint64_t margin = units::kibi{128};  // a sticky point's distance before its jump
+
+    // The output offset to take a sticky point at, for a lane that inflates from `from` to a read at `at`.
     static std::optional<std::uint64_t> plan(std::uint64_t from, std::uint64_t at) {
         if (at <= from || at - from <= 2 * margin) return {};
         return at - margin;
     }
 
+    ArchiveCursors() : ArchiveCursors(units::mebi{32}) {}
+    explicit ArchiveCursors(std::size_t budget) : budget_(budget) {}
+
+    // A sticky point; one within the margin after another of the member's is not kept.
     void remember(const std::string& member, DeflateCheckpoint point) {
         const std::lock_guard lock(mutex_);
-        const auto* closest = nearest(member, point.output);
-        if (closest && point.output - closest->output < margin) return;
-        points_.emplace_back(member, std::move(point));
-        if (points_.size() > most) points_.erase(points_.begin());
+        auto& entry = touch(member);
+        auto after = entry.sticky.upper_bound(point.output);
+        if (after != entry.sticky.begin() && point.output - std::prev(after)->first < margin) return;
+        bytes_ += point.dictionary.size();
+        entry.sticky.emplace(point.output, std::move(point));
+        shed();
+    }
+
+    // A grid point at `spacing` (the host's); a member's grid finer than that is thinned to it first. The first point
+    // in a slot stays.
+    void remember_grid(const std::string& member, DeflateCheckpoint point, std::uint64_t spacing) {
+        const std::lock_guard lock(mutex_);
+        auto& entry = touch(member);
+        if (!entry.spacing) entry.spacing = std::max<std::uint64_t>(spacing, 1);
+        while (entry.spacing < spacing) thin(entry);
+        const auto slot = point.output / entry.spacing;
+        if (!slot || entry.grid.contains(slot)) return;
+        bytes_ += point.dictionary.size();
+        entry.grid.emplace(slot, std::move(point));
+        shed();
     }
 
     // A copy of the nearest point at or before `target`.
-    std::optional<DeflateCheckpoint> at_or_before(const std::string& member, std::uint64_t target) const {
+    std::optional<DeflateCheckpoint> at_or_before(const std::string& member, std::uint64_t target) {
         const std::lock_guard lock(mutex_);
-        if (const auto* point = nearest(member, target)) return *point;
-        return std::nullopt;
+        const auto found = members_.find(member);
+        if (found == members_.end()) return std::nullopt;
+        const auto* best = nearest(found->second, target);
+        if (!best) return std::nullopt;
+        touch(member);
+        return *best;
     }
 
-    std::size_t size() const {
+    void set_budget(std::size_t budget) {
         const std::lock_guard lock(mutex_);
-        return points_.size();
+        budget_ = budget;
+        shed();
+    }
+
+    std::size_t sticky(const std::string& member) const { return count(member, &Entry::sticky); }
+    std::size_t grid(const std::string& member) const { return count(member, &Entry::grid); }
+    std::uint64_t spacing(const std::string& member) const {
+        const std::lock_guard lock(mutex_);
+        const auto found = members_.find(member);
+        return found == members_.end() ? 0 : found->second.spacing;
+    }
+    std::size_t bytes() const {
+        const std::lock_guard lock(mutex_);
+        return bytes_;
     }
 
 private:
+    using Points = std::map<std::uint64_t, DeflateCheckpoint>;
+    struct Entry {
+        Points sticky;  // by output
+        Points grid;    // by slot of `spacing`
+        std::uint64_t spacing = 0;
+        std::list<std::string>::iterator recent;
+    };
+
+    std::size_t count(const std::string& member, Points Entry::* tier) const {
+        const std::lock_guard lock(mutex_);
+        const auto found = members_.find(member);
+        return found == members_.end() ? 0 : (found->second.*tier).size();
+    }
+
+    // Under mutex_: the member's entry, made the most recently used.
+    Entry& touch(const std::string& member) {
+        auto [found, added] = members_.try_emplace(member);
+        if (!added) recent_.erase(found->second.recent);
+        recent_.push_front(member);
+        found->second.recent = recent_.begin();
+        return found->second;
+    }
+
     // Under mutex_.
-    const DeflateCheckpoint* nearest(const std::string& member, std::uint64_t target) const {
+    const DeflateCheckpoint* nearest(const Entry& entry, std::uint64_t target) const {
         const DeflateCheckpoint* best = nullptr;
-        for (const auto& [owner, point] : points_)
-            if (owner == member && point.output <= target && (!best || point.output > best->output)) best = &point;
+        if (auto after = entry.sticky.upper_bound(target); after != entry.sticky.begin()) best = &std::prev(after)->second;
+        if (entry.spacing) {
+            auto after = entry.grid.upper_bound(target / entry.spacing);
+            while (after != entry.grid.begin()) {
+                const auto& point = std::prev(after)->second;
+                if (point.output <= target) {
+                    if (!best || point.output > best->output) best = &point;
+                    break;
+                }
+                --after;
+            }
+        }
         return best;
     }
 
+    // Under mutex_: keeps every other slot (the even ones) and doubles the spacing; the last point stays if none would.
+    void thin(Entry& entry) {
+        Points kept;
+        for (auto& [slot, point] : entry.grid) {
+            if (slot % 2 == 0) kept.emplace(slot / 2, std::move(point));
+            else bytes_ -= point.dictionary.size();
+        }
+        entry.spacing *= 2;
+        if (kept.empty() && !entry.grid.empty()) {
+            auto last = std::move(std::prev(entry.grid.end())->second);
+            bytes_ += last.dictionary.size();
+            kept.emplace(last.output / entry.spacing, std::move(last));
+        }
+        entry.grid = std::move(kept);
+    }
+
+    // Under mutex_: brings the cache within its budget.
+    void shed() {
+        while (bytes_ > budget_) {
+            if (auto* entry = least_recent([](const Entry& candidate) { return candidate.grid.size() > 1; })) {
+                thin(*entry);
+                continue;
+            }
+            if (auto* entry = least_recent([](const Entry& candidate) { return !candidate.grid.empty(); })) {
+                for (const auto& [slot, point] : entry->grid) bytes_ -= point.dictionary.size();
+                entry->grid.clear();
+                forget_if_empty(*entry);
+                continue;
+            }
+            if (auto* entry = least_recent([](const Entry& candidate) { return !candidate.sticky.empty(); })) {
+                bytes_ -= entry->sticky.begin()->second.dictionary.size();
+                entry->sticky.erase(entry->sticky.begin());
+                forget_if_empty(*entry);
+                continue;
+            }
+            break;
+        }
+    }
+
+    template <class Wanted>
+    Entry* least_recent(Wanted wanted) {
+        for (auto it = recent_.rbegin(); it != recent_.rend(); ++it)
+            if (auto& entry = members_.at(*it); wanted(entry)) return &entry;
+        return nullptr;
+    }
+
+    void forget_if_empty(Entry& entry) {
+        if (!entry.sticky.empty() || !entry.grid.empty()) return;
+        const auto member = *entry.recent;
+        recent_.erase(entry.recent);
+        members_.erase(member);
+    }
+
+    std::size_t budget_;
     mutable std::mutex mutex_;
-    std::vector<std::pair<std::string, DeflateCheckpoint>> points_;  // oldest first
+    std::unordered_map<std::string, Entry> members_;
+    std::list<std::string> recent_;  // most recently used first
+    std::size_t bytes_ = 0;
 };
 
-// The plugin's jump points; never destroyed, like the start sets.
-inline JumpPoints& jump_points() {
-    static auto& points = *new JumpPoints;
-    return points;
+// The plugin's archive cursor cache; never destroyed, like the start sets.
+inline ArchiveCursors& archive_cursors() {
+    static auto& cursors = *new ArchiveCursors;
+    return cursors;
 }
 }

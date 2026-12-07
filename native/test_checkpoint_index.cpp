@@ -432,8 +432,8 @@ int main(int argc, char** argv) {
         assert(cursors.spacing("b") == 2 * mib && cursors.grid("b") == 5);  // 2, 4, 6, 8 and 10 MiB
         assert(cursors.at_or_before("b", 3 * mib)->output == 2 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
 
-        // Within the budget, the least recently used member's grid thins first, down to one point; then grids go,
-        // least recently used first; sticky points (where starts jump) go last.
+        // Within the budget: any member's grid with two or more points thins, the least recently used first (some cursor
+        // beats none); then grids' last points go, least recently used first; sticky points (starts) go last.
         ArchiveCursors small(4 * point);
         small.remember("a", at(7 * mib));
         for (std::uint64_t slot = 1; slot <= 3; ++slot) small.remember_grid("b", at(slot * mib), mib);
@@ -441,12 +441,14 @@ int main(int argc, char** argv) {
         (void)small.at_or_before("a", 8 * mib);  // a is now the more recently used
         small.remember_grid("c", at(mib), mib);  // over: b thins (slot 2 is kept)
         assert(small.grid("b") == 1 && small.spacing("b") == 2 * mib && small.sticky("a") == 1 && small.grid("c") == 1);
-        small.remember_grid("c", at(2 * mib), mib);  // over: no grid has two points left to thin; b's last goes
-        assert(small.grid("b") == 0 && small.grid("c") == 2 && small.sticky("a") == 1);
-        small.remember("d", at(9 * mib));  // over: c (the only grid with two) thins
-        small.remember("e", at(9 * mib));  // over: c's last grid point goes
-        assert(small.grid("c") == 0 && small.sticky("a") == 1 && small.sticky("d") == 1 && small.sticky("e") == 1);
-        small.remember("f", at(9 * mib));
+        small.remember_grid("c", at(2 * mib), mib);
+        assert(small.grid("c") == 2 && small.bytes() == 4 * point);
+        small.remember("d", at(9 * mib));  // over: c, the only grid with two, thins
+        assert(small.grid("c") == 1 && small.grid("b") == 1);
+        small.remember("e", at(9 * mib));  // over: every grid is down to one; b's (least recently used) goes
+        assert(small.grid("b") == 0 && small.grid("c") == 1);
+        small.remember("f", at(9 * mib));  // over: c's goes
+        assert(small.grid("c") == 0 && small.sticky("a") == 1);
         small.remember("g", at(9 * mib));  // over with sticky points only: the least recently used (a) goes
         assert(small.sticky("a") == 0 && small.bytes() == 4 * point);
     }

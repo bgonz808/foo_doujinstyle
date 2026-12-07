@@ -1236,6 +1236,13 @@ public:
         });
     }
 
+    // The host's measured throughput (bytes a second), when known (link_estimate.hpp).
+    std::optional<double> throughput_estimate() const {
+        const auto estimate = doujin::link::registry().estimate(reuse_key());
+        if (const auto rate = estimate.throughput(false)) return rate;
+        return estimate.throughput(true);
+    }
+
     std::filesystem::path checkpoint_directory(const doujin::ZipMember& entry) const {
         if (etag_.size() < 2 || etag_.front() != L'"' || etag_.back() != L'"') return {};
         // ETag is an opaque HTTP revision identifier. Encode UTF-16 into
@@ -2714,7 +2721,7 @@ class DeflatedMember {
         doujin::DeflateStream decoder;
         doujin::MemoryWindow store{lane_window};  // inflated output from `first`, its latest bytes kept
         std::uint64_t first, ready, fetched, next_checkpoint = 0;
-        std::uint64_t jump_target = 0;  // where to take a point for a distant read (JumpPoints::plan)
+        std::uint64_t jump_target = 0;  // where to take a point for a distant read (ArchiveCursors::plan)
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
@@ -2817,7 +2824,7 @@ private:
                 ++lookup_count_;
                 checkpoints_.apply_retention();
                 point = checkpoints_.at_or_before(at);
-                jump = doujin::jump_points().at_or_before(member_key_, at);
+                jump = doujin::archive_cursors().at_or_before(member_key_, at);
                 if (jump && (!point || jump->output > point->output)) point = &*jump;
             }
             if (behind || (point && point->output > lane->ready + block_size)) {
@@ -2832,7 +2839,7 @@ private:
                                             std::to_string(at)).c_str());
                 lane = resumed_.get();
             }
-            if (const auto plan = doujin::JumpPoints::plan(lane->ready, at); plan && !lane->jump_target)
+            if (const auto plan = doujin::ArchiveCursors::plan(lane->ready, at); plan && !lane->jump_target)
                 lane->jump_target = *plan;
         }
         return *lane;
@@ -2877,9 +2884,12 @@ private:
         abort.check();
         const auto output = lane.store.reserve(doujin::MemoryWindow::chunk);  // inflate straight into the window
         const auto next = checkpoints_.next_after(lane.ready);
+        // The archive cursor cache's grid: one point a slot of the host's spacing, taken while inflating anyway.
+        const auto spacing = doujin::grid_spacing_for(resource_->throughput_estimate());
+        const auto due = std::min(next, (lane.ready / spacing + 1) * spacing);
         if (api_.supports_checkpoints() && lane.next_checkpoint == 0) {
             if (lane.jump_target && lane.ready + output.size() >= lane.jump_target) lane.next_checkpoint = lane.jump_target;
-            else if (lane.ready + output.size() >= next) lane.next_checkpoint = next;
+            else if (due < entry_.size && lane.ready + output.size() >= due) lane.next_checkpoint = due;
         }
         const auto chunk = as_io([&] {
             return lane.decoder.step(std::span(lane.input).subspan(lane.input_used, lane.input_size - lane.input_used),
@@ -2894,9 +2904,10 @@ private:
         if (lane.next_checkpoint != 0) {
             if (auto point = lane.decoder.checkpoint(lane.next_checkpoint)) {
                 if (lane.jump_target && point->output >= lane.jump_target) {
-                    doujin::jump_points().remember(member_key_, std::move(*point));
+                    doujin::archive_cursors().remember(member_key_, std::move(*point));
                     lane.jump_target = 0;
                 } else {
+                    doujin::archive_cursors().remember_grid(member_key_, *point, spacing);
                     checkpoints_.apply_retention();
                     checkpoints_.upsert(std::move(*point));
                 }
@@ -3165,8 +3176,8 @@ private:
                 const bool tail = extent.at > 0;
                 if (deflated && tail) {  // only from a restore point near the tail, never by inflating the whole track
                     const auto point =
-                        doujin::jump_points().at_or_before(doujin::member_key(job.archive->size(), *entry), extent.at);
-                    if (!point || extent.at - point->output > 2 * doujin::JumpPoints::margin) {
+                        doujin::archive_cursors().at_or_before(doujin::member_key(job.archive->size(), *entry), extent.at);
+                    if (!point || extent.at - point->output > 2 * doujin::ArchiveCursors::margin) {
                         ++skipped;
                         continue;
                     }
