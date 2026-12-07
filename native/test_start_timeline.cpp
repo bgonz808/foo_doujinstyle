@@ -2,7 +2,9 @@
 #include "start_stats.hpp"
 #include "start_timeline.hpp"
 #include <cassert>
+#include <memory>
 #include <string>
+#include <thread>
 
 int main() {
     using doujin::timeline::Book;
@@ -11,22 +13,22 @@ int main() {
         // Work a stage did that its time alone does not show, counted only while a start is pending on the thread.
         using namespace doujin::timeline;
         note_inflate(4096, 1'000);  // no start pending: not counted
-        Work work;
+        Tally tally;
         {
-            const WorkScope scope(&work);
+            const WorkScope scope(&tally);
             note_restart();
             note_restart();
             note_inflate(2'202'010, 9'800'000);
             note_delivered(98'304, 51'000);
         }
         note_restart();  // the scope ended
+        const Work work = tally.snapshot();
         assert(work.restarts == 2 && work.inflated == 2'202'010 && work.inflate_ns == 9'800'000 && work.delivered == 98'304);
         assert(work.reads == 1 && work.read_ns == 51'000);  // read calls and the time inside them
         assert(work_text(work) ==
                " \xc2\xb7 read 96 KiB in 1 read (51.0 \xc2\xb5s) \xc2\xb7 inflated 2.1 MiB in 9.80 ms \xc2\xb7 2 restarts");
-        Work earlier = work;
         note_delivered(1, 1);  // outside a scope: nothing changes
-        assert(work_text(work - earlier).empty());
+        assert(work_text(tally.snapshot() - work).empty());
         Work many;
         many.reads = 1204;
         many.delivered = 98'304;
@@ -37,6 +39,48 @@ int main() {
         one.inflated = 512;
         one.inflate_ns = 450;
         assert(work_text(one) == " \xc2\xb7 inflated 512 B in 450 ns \xc2\xb7 1 restart");
+        // Waiting on another reader of the same track (its decompressor is busy).
+        Tally waited;
+        {
+            const WorkScope scope(&waited);
+            note_wait(120'000'000);
+        }
+        assert(waited.snapshot().waits == 1 && waited.snapshot().wait_ns == 120'000'000);
+        assert(work_text(waited.snapshot()) == " \xc2\xb7 waited 120 ms on another reader");
+        Work twice;
+        twice.waits = 2;
+        twice.wait_ns = 1'500'000;
+        assert(work_text(twice) == " \xc2\xb7 waited 1.50 ms on other readers in 2 waits");
+    }
+    {
+        // A reader opened during a start counts for it on any thread (foobar2000's read-ahead reads on its own),
+        // until the start ends.
+        using namespace doujin::timeline;
+        auto tally = std::make_shared<Tally>();
+        std::shared_ptr<Tally> reader;
+        {
+            const WorkScope scope(tally.get());
+            reader = started_by();
+            note_restart();
+        }
+        assert(reader == tally && !started_by());
+        std::thread([&] {
+            const Following follow(reader);
+            note_inflate(4096, 1'000);
+            const ReadTimer timer;
+            timer.done(512);
+        }).join();
+        const auto work = tally->snapshot();
+        assert(work.restarts == 1 && work.inflated == 4096 && work.reads == 1 && work.delivered == 512);
+        tally->close();
+        std::thread([&] {
+            const Following follow(reader);
+            note_inflate(1, 1);
+        }).join();
+        assert(tally->snapshot().inflated == 4096);
+        Tally unshared;  // not owned by a start: readers keep nothing
+        const WorkScope scope(&unshared);
+        assert(!started_by());
     }
 
     // Events read in the order they began, whatever order they were added.

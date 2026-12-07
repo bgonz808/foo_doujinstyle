@@ -24,10 +24,10 @@ RUN curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 http
     gpg --dearmor --batch --yes -o /usr/share/keyrings/llvm-snapshot.gpg /tmp/llvm.key && \
     printf '%s\n' 'deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' > /etc/apt/sources.list.d/llvm-23.list && \
     apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/llvm-23.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any && \
-    version='1:23.1.6~++20261116013850+5b10d2d74929-1~exp1~20261116133903.98' && \
+    version='1:23.1.8~++20261201074025+07d1eed783f3-1~exp1~20261201194036.104' && \
     apt-get install -y --no-install-recommends --no-remove "clang-23=$version" "clang-tidy-23=$version" "clang-tools-23=$version" "libclang-common-23-dev=$version" "libclang-cpp23=$version" "libclang1-23=$version" "libllvm23=$version" "llvm-23-linker-tools=$version" && \
-    clang++-23 --version | grep -E 'clang version 23[.]1[.]6([[:space:]]|$)' && \
-    clang-tidy-23 --version | grep -E 'version 23[.]1[.]6([[:space:]]|$)' && \
+    clang++-23 --version | grep -E 'clang version 23[.]1[.]8([[:space:]]|$)' && \
+    clang-tidy-23 --version | grep -E 'version 23[.]1[.]8([[:space:]]|$)' && \
     rm -f /tmp/llvm.key && rm -rf /var/lib/apt/lists/*
 COPY requirements-portable.lock /tmp/requirements-portable.lock
 RUN python3 -m venv /opt/ci-venv && \

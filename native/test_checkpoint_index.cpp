@@ -364,6 +364,44 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    {
+        // Where a decoder jumps, a restore point just before its target: the next open of the member (a restart)
+        // inflates at most the margin and a block to get there, not everything before it.
+        using doujin::JumpPoints;
+        constexpr auto margin = JumpPoints::margin;
+        assert(!JumpPoints::plan(0, 2 * margin));                // a short way: inflating it is cheap
+        assert(JumpPoints::plan(0, 5 * mib) == 5 * mib - margin);
+        assert(!JumpPoints::plan(5 * mib - margin, 5 * mib));   // already starting close enough
+        const auto target = 5 * mib + 12345;
+        const auto wanted = *JumpPoints::plan(0, target);  // NOLINT(bugprone-unchecked-optional-access): planned above
+        doujin::DeflateStream stream(api, entry, nullptr);
+        std::array<unsigned char, 8192> buffer{};
+        std::uint64_t in = 0, out = 0;
+        std::optional<doujin::DeflateCheckpoint> taken;
+        while (!taken && !stream.finished()) {
+            const auto input = std::span(packed).subspan(in, std::min<std::uint64_t>(3011, packed.size() - in));
+            const bool learning = out + buffer.size() >= wanted;
+            const auto chunk = stream.step(input, buffer, learning);
+            in += chunk.consumed;
+            out += chunk.produced;
+            if (learning) taken = stream.checkpoint(wanted);
+        }
+        assert(taken && taken->output >= wanted && taken->output <= target);
+        JumpPoints jumps;
+        constexpr std::uint64_t member = 4096, other = 8192;  // members by their archive offset
+        jumps.remember(member, *taken);
+        const auto* point = jumps.at_or_before(member, target);
+        assert(point && point->output == taken->output);
+        assert(!jumps.at_or_before(member, wanted - 1) && !jumps.at_or_before(other, target));
+        decode(point, nullptr);  // restores there and inflates to the end, checking every byte
+        jumps.remember(member, *taken);  // the same jump again: kept once
+        assert(jumps.size() == 1);
+        // Bounded for the session: the oldest go first.
+        for (std::uint64_t at = 1; at <= JumpPoints::most; ++at)
+            jumps.remember(other, {at * mib / 2, at * mib, 0, 0, 0, Bytes(doujin::deflate_window)});
+        assert(jumps.size() == JumpPoints::most && !jumps.at_or_before(member, target));
+        assert(jumps.at_or_before(other, 3 * mib + 1)->output == 3 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+    }
     test_budget(location / "budget", entry, api, location);
     unsigned unaligned = 0;
     for (auto target : {3u, 5u, 7u}) {

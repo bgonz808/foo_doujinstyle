@@ -16,6 +16,7 @@
 #include "sha256.hpp"
 #include "mediafire_page.hpp"
 #include "checkpoint_index.hpp"
+#include "memory_window.hpp"
 #include "archive_range_policy.hpp"
 #include "fetch_gate.hpp"
 #include "span_cache.hpp"
@@ -289,7 +290,7 @@ struct StageTrace {
     std::vector<std::chrono::steady_clock::duration> nested;   // children's time, per open stage
     std::chrono::steady_clock::time_point began{};             // when playback asked for the start
     doujin::timeline::Trace events;                             // its timeline (start_timeline.hpp)
-    doujin::timeline::Work work;                                // inflating and reading done on its thread
+    std::shared_ptr<doujin::timeline::Tally> work = std::make_shared<doujin::timeline::Tally>();  // on any thread
 };
 thread_local StageTrace* g_stage_trace = nullptr;
 
@@ -311,9 +312,12 @@ void timeline_event(std::chrono::steady_clock::time_point at, std::chrono::stead
 // A lock another reader holds; a wait of 250 ms or more is a timeline event naming it.
 template <class Lock, class Abort>
 void wait_for_lock(Lock& lock, Abort& abort, const char* what) {
+    if (lock.try_lock()) return;
     const auto began = std::chrono::steady_clock::now();
     while (!lock.try_lock_for(std::chrono::milliseconds(25))) abort.check();
     const auto waited = std::chrono::steady_clock::now() - began;
+    doujin::timeline::note_wait(
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count()));
     if (waited >= std::chrono::milliseconds(250)) timeline_event(began, waited, what);
 }
 
@@ -339,7 +343,7 @@ auto playback_stage(const char* stage, Fn&& fn) {
         const char* name;
         std::optional<std::size_t> index;
         std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
-        doujin::timeline::Work before = trace ? trace->work : doujin::timeline::Work{};
+        doujin::timeline::Work before = trace ? trace->work->snapshot() : doujin::timeline::Work{};
         explicit Timing(const char* stage) : trace(g_stage_trace), name(stage), index(stage_index(stage)) {
             if (trace && index) trace->nested.push_back({});
         }
@@ -348,7 +352,7 @@ auto playback_stage(const char* stage, Fn&& fn) {
             if (trace) {
                 try {
                     timeline_event(began, std::chrono::steady_clock::now() - began,
-                                   name + doujin::timeline::work_text(trace->work - before));
+                                   name + doujin::timeline::work_text(trace->work->snapshot() - before));
                 } catch (...) {
                 }
             }
@@ -372,7 +376,7 @@ auto playback_stage(const char* stage, Fn&& fn) {
 // The trace a pending start fills on this thread, for the scope of one call into the decoder.
 class StageScope {
 public:
-    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)), work_(trace ? &trace->work : nullptr) {}
+    explicit StageScope(StageTrace* trace) : previous_(std::exchange(g_stage_trace, trace)), work_(trace ? trace->work.get() : nullptr) {}
     ~StageScope() { g_stage_trace = previous_; }
     StageScope(const StageScope&) = delete;
     StageScope& operator=(const StageScope&) = delete;
@@ -1223,6 +1227,17 @@ public:
             };
             return locator ? doujin::find_zip_member(size(), *locator, read) : doujin::find_zip_member(size(), name, read);
         });
+    }
+
+    // Restore points where decoders jumped in this session's members (checkpoint_index.hpp JumpPoints).
+    void remember_jump(std::uint64_t member, doujin::DeflateCheckpoint point) {
+        const std::lock_guard lock(jump_mutex_);
+        jump_points_.remember(member, std::move(point));
+    }
+    std::optional<doujin::DeflateCheckpoint> jump_before(std::uint64_t member, std::uint64_t target) const {
+        const std::lock_guard lock(jump_mutex_);
+        if (const auto* point = jump_points_.at_or_before(member, target)) return *point;
+        return std::nullopt;
     }
 
     std::filesystem::path checkpoint_directory(const doujin::ZipMember& entry) const {
@@ -2190,6 +2205,8 @@ private:
     std::atomic<const char*> last_protocol_{""};
     std::wstring etag_, modified_;
     std::uint64_t size_ = 0;
+    mutable std::mutex jump_mutex_;
+    doujin::JumpPoints jump_points_;
     std::atomic<std::size_t> last_sized_{0};
     std::atomic<int> window_reason_{4};  // Window statistics category: link-limited, demand, minimum, maximum, own
     doujin::FetchGate gate_{doujin::archive_lanes};
@@ -2677,22 +2694,27 @@ public:
 
 doujin::CheckpointCacheBudget seek_cache_budget{units::mebi{128}};
 
+// Inflated bytes a lane keeps behind its reader, in memory; older ones are rebuilt from a restore point.
+constexpr std::size_t lane_window = units::mebi{2};
+
 class DeflatedMember {
     struct Lane {
         Lane(const doujin::DeflateApi& api, const doujin::ZipMember& entry, const doujin::DeflateCheckpoint* point,
              abort_callback& abort) :
             decoder(api, entry, point), first(point ? point->output : 0), ready(first),
             fetched(point ? point->input : 0) {
-            filesystem::g_open_temp(cache_file, abort);
+            abort.check();
         }
 
+        std::uint64_t kept_first() const { return first + store.first_kept(); }
         bool contains(std::uint64_t at, std::uint64_t end, std::uint64_t member_size) const {
-            return first <= at && end <= ready && (end < member_size || decoder.finished());
+            return kept_first() <= at && end <= ready && (end < member_size || decoder.finished());
         }
 
         doujin::DeflateStream decoder;
-        file::ptr cache_file;
+        doujin::MemoryWindow store{lane_window};  // inflated output from `first`, its latest bytes kept
         std::uint64_t first, ready, fetched, next_checkpoint = 0;
+        std::uint64_t jump_target = 0;  // where to take a point for a distant read (JumpPoints::plan)
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
@@ -2762,8 +2784,7 @@ public:
             auto* cached = prefix_.contains(at, end, size()) ? &prefix_ : nullptr;
             if (!cached && resumed_ && resumed_->contains(at, end, size())) cached = resumed_.get();
             if (cached) {
-                cached->cache_file->seek(at - cached->first, abort);
-                cached->cache_file->read_object(data, wanted, abort);
+                cached->store.read(at - cached->first, static_cast<unsigned char*>(data), wanted);
                 return wanted;
             }
             try {
@@ -2782,23 +2803,35 @@ public:
 
 private:
     Lane& lane_for(std::uint64_t at, abort_callback& abort) {
-        auto* lane = &prefix_;
-        if (resumed_ && resumed_->first <= at && resumed_->ready > lane->ready) lane = resumed_.get();
+        const auto span = [](const Lane& lane) { return doujin::LaneSpan{lane.kept_first(), lane.ready}; };
+        const auto choice = doujin::choose_lane(at, span(prefix_), resumed_ ? std::optional(span(*resumed_)) : std::nullopt);
+        auto* lane = choice == doujin::LaneChoice::resumed ? resumed_.get() : &prefix_;
+        const bool behind = choice == doujin::LaneChoice::rebuild;  // no lane keeps `at` any more
         // Preserve both the sequential prefix and one recent seek region for other readers.
-        if (api_.supports_checkpoints() && at > lane->ready + block_size) {
-            ++lookup_count_;
-            checkpoints_.apply_retention();
-            const auto* point = checkpoints_.at_or_before(at);
-            if (point && point->output > lane->ready + block_size) {
+        if (behind || (api_.supports_checkpoints() && at > lane->ready + block_size)) {
+            const doujin::DeflateCheckpoint* point = nullptr;
+            std::optional<doujin::DeflateCheckpoint> jump;
+            if (api_.supports_checkpoints()) {
+                ++lookup_count_;
+                checkpoints_.apply_retention();
+                point = checkpoints_.at_or_before(at);
+                jump = resource_->jump_before(entry_.offset, at);
+                if (jump && (!point || jump->output > point->output)) point = &*jump;
+            }
+            if (behind || (point && point->output > lane->ready + block_size)) {
                 const auto prior_input = lane->fetched;
                 if (resumed_) resource_->end_stream(resumed_.get());
                 resumed_ = as_io([&] { return std::make_unique<Lane>(api_, entry_, point, abort); });
-                if (point->input > prior_input) compressed_advance_.fetch_add(point->input - prior_input);
+                if (point && point->input > prior_input) compressed_advance_.fetch_add(point->input - prior_input);
                 ++restore_count_;
-                console::print(("DoujinStyle: restored DEFLATE checkpoint at member byte " +
-                                std::to_string(point->output) + ", compressed byte " + std::to_string(point->input)).c_str());
+                console::print((point ? "DoujinStyle: restored DEFLATE checkpoint at member byte " + std::to_string(point->output) +
+                                            ", compressed byte " + std::to_string(point->input)
+                                      : "DoujinStyle: re-inflating from the member's start for member byte " +
+                                            std::to_string(at)).c_str());
                 lane = resumed_.get();
             }
+            if (const auto plan = doujin::JumpPoints::plan(lane->ready, at); plan && !lane->jump_target)
+                lane->jump_target = *plan;
         }
         return *lane;
     }
@@ -2842,23 +2875,29 @@ private:
         abort.check();
         auto& output = lane.output;
         const auto next = checkpoints_.next_after(lane.ready);
-        if (api_.supports_checkpoints() && lane.ready + output.size() >= next && lane.next_checkpoint == 0)
-            lane.next_checkpoint = next;
+        if (api_.supports_checkpoints() && lane.next_checkpoint == 0) {
+            if (lane.jump_target && lane.ready + output.size() >= lane.jump_target) lane.next_checkpoint = lane.jump_target;
+            else if (lane.ready + output.size() >= next) lane.next_checkpoint = next;
+        }
         const auto chunk = as_io([&] {
             return lane.decoder.step(std::span(lane.input).subspan(lane.input_used, lane.input_size - lane.input_used),
                                      output, lane.next_checkpoint != 0);
         });
         // Publish the disk block and inflater state together. Cancellation is checked before the next step.
         if (chunk.produced) {
-            lane.cache_file->seek(lane.ready - lane.first, fb2k::noAbort);
-            lane.cache_file->write(output.data(), chunk.produced, fb2k::noAbort);
+            lane.store.append(output.data(), chunk.produced);
             lane.ready += chunk.produced;
         }
         lane.input_used += chunk.consumed;
         if (lane.next_checkpoint != 0) {
             if (auto point = lane.decoder.checkpoint(lane.next_checkpoint)) {
-                checkpoints_.apply_retention();
-                checkpoints_.upsert(std::move(*point));
+                if (lane.jump_target && point->output >= lane.jump_target) {
+                    resource_->remember_jump(entry_.offset, std::move(*point));
+                    lane.jump_target = 0;
+                } else {
+                    checkpoints_.apply_retention();
+                    checkpoints_.upsert(std::move(*point));
+                }
                 lane.next_checkpoint = 0;
             }
         }
@@ -2900,6 +2939,7 @@ public:
         if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
+        const doujin::timeline::Following following(started_by_);
         const doujin::timeline::ReadTimer timer;
         auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::bulk ? doujin::ReadClass::bulk
@@ -2945,6 +2985,7 @@ private:
     doujin::PlaybackFollow::Follower follower_;
     bool reported_ = false;
     std::optional<FollowMembership> membership_;  // after member_: leaves before it is released
+    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
 
 file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
@@ -3114,6 +3155,7 @@ public:
 
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
+        const doujin::timeline::Following following(started_by_);
         if (buffered_.is_valid()) return buffered_->read(buffer, bytes, abort);
         const doujin::timeline::ReadTimer timer;
         const auto requested = static_cast<t_size>(std::min<std::uint64_t>(bytes, entry_.size - position_));
@@ -3199,6 +3241,7 @@ private:
     t_filesize position_ = 0;
     file::ptr buffered_;
     doujin::DecoderIoBudget budget_;
+    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
 
 class ArchiveFilesystem : public filesystem {
@@ -4159,6 +4202,7 @@ public:
         finish_unfinished_seek();
         finish_unfinished(doujin::stats::Outcome::cancelled);
         start_failed_ = false;
+        stage_trace_.work->close();
         stage_trace_ = {};
         stage_trace_.began = std::chrono::steady_clock::now();
         const StageScope tracing(&stage_trace_);
@@ -4442,6 +4486,7 @@ public:
             if (playback_) doujin::host_trace::emit("component.decoder.first_pcm", chunk.get_sample_count());
             first_audio_ = false;
             start_pending_ = false;  // recorded below as completed
+            stage_trace_.work->close();
             if (playback_deflate_.is_valid()) playback_deflate_->start_coalescing();
             if (budgeted_source_.is_valid()) budgeted_source_->permit_playback_reads();
             if (archive_resource_ && metadata_pending_) archive_resource_->report("first decoded audio");
@@ -4806,6 +4851,7 @@ private:
     void finish_unfinished(doujin::stats::Outcome outcome) {
         if (!start_pending_) return;
         start_pending_ = false;
+        stage_trace_.work->close();
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - decode_started_).count();
         const bool cached = archive_resource_ && archive_resource_->range_count() == ranges_at_open_;
         std::error_code error;
