@@ -115,11 +115,11 @@ if (( failed )); then
   exit 1
 fi
 timed publisher_link "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -pthread build-linux/publish_references.o build-linux/descriptor.o build-linux/worker_build_identity.o \
-  build-linux/sqlite3.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/publish_references
+  build-linux/sqlite3.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/foo_doujinstyle_worker
 timed rar_unpack_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_rar_unpack.cpp "${unrar_objects[@]}" -o build-linux/test_rar_unpack
 timed rar_unpack_run build-linux/test_rar_unpack
 echo "PORTABLE-METRIC stage=compile_and_link seconds=$((SECONDS-start)) workers=2"
-build-linux/publish_references --version
+build-linux/foo_doujinstyle_worker --version
 build-linux/test_facet_sort
 timed site_offers_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native native/test_site_offers.cpp build-linux/descriptor.o -o build-linux/test_site_offers
 timed site_offers_run build-linux/test_site_offers
@@ -318,7 +318,7 @@ for contract in catalog_search_frontend catalog_chart_frontend catalog_legacy_li
 done
 timed catalog_index_corpus_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_index_corpus.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_index_corpus
 timed catalog_index_corpus_run build-linux/test_catalog_index_corpus
-export DOUJINSTYLE_TEST_PUBLISHER="$PWD/build-linux/publish_references"
+export DOUJINSTYLE_TEST_PUBLISHER="$PWD/build-linux/foo_doujinstyle_worker"
 export LD_PRELOAD="$PWD/build-linux/libsqlite3.so${LD_PRELOAD:+:$LD_PRELOAD}"
 "$PYTHON" -m tools.portable_test_suite --junit build-linux/quality/tests/portable.xml
 "$PYTHON" native/pack_search_worker.py --inventory > build-linux/legacy-python-fixture-inventory.json

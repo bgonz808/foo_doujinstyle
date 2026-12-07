@@ -146,7 +146,7 @@ def create(*, coverage: Path | None, junit_dir: Path, inventory: Path | None,
                 if not source.is_relative_to(native) or file_hash(source) != item["sha256"]:
                     raise ValueError("Coverage source file hash mismatch")
             binaries = cov.get("binaries", [])
-            if len(binaries) != 1 or binaries[0]["name"] != "publish_references" or file_hash(Path("build-linux/publish_references")) != binaries[0]["sha256"]:
+            if len(binaries) != 1 or binaries[0]["name"] != "foo_doujinstyle_worker" or file_hash(Path("build-linux/foo_doujinstyle_worker")) != binaries[0]["sha256"]:
                 raise ValueError("Coverage binary identity mismatch")
     test_status = junit["status"]
     status = "failed" if (test_status == "failed" or (source_sha is not None and junit["duplicate_executions"] != 0) or

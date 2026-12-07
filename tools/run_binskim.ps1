@@ -30,7 +30,7 @@ $reports = Join-Path $env:RUNNER_TEMP 'binskim-sarif'
 New-Item -ItemType Directory -Force -Path $reports | Out-Null
 $arches = if ($Architecture) { @($Architecture) } else { @('Win32', 'x64', 'ARM64EC') }
 foreach ($arch in $arches) {
-    foreach ($name in @('foo_doujinstyle.dll', 'publish_references.exe')) {
+    foreach ($name in @('foo_doujinstyle.dll', 'foo_doujinstyle_worker.exe')) {
         $file = Join-Path $build "$arch\$name"
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
             throw "Missing BinSkim target: $arch/$name"

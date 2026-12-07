@@ -306,7 +306,7 @@ See `native/JOB_CONTRACTS.md`, `native/TOOLCHAIN_RECOVERY.md` and
 this checkpoint (net -116) and 1,500 in the v0.0.62 release (net -125).
 The installed zipapp no longer contains `run_idle_layers` or its Python
 bootstrap path; the foobar2000 idle action extracts and executes the native
-`publish_references.exe --idle-backfill` directly under the existing Windows
+`foo_doujinstyle_worker.exe --idle-backfill` directly under the existing Windows
 Job Object. The source-only Python function remains as an explicit differential
 fixture and is **not** counted as shipped runtime.
 
@@ -331,7 +331,7 @@ Removed the prior source-attribution manifest and stale analyzer reports from
 source distribution. `VERSION` and deterministic `tools/build_identity.py`
 provide Git SHA, dirty-tree snapshot and honest Git-free identity. The compiled
 component advertises the numeric version while embedding the complete build
-string. `publish_references --version` returns it as well. Windows and Linux
+string. `foo_doujinstyle_worker --version` returns it as well. Windows and Linux
 build paths use deterministic packaging. No Python runtime has been retired in
 this repository-bootstrap-only change: packaged runtime baseline remains 1,375
 lines, including 287 active-deprecated lines. Next priority is direct native

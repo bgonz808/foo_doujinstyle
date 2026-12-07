@@ -25,6 +25,8 @@
   <PropertyGroup>
     <OutDir>$(MSBuildProjectDirectory)\build\$(Platform)\</OutDir>
     <IntDir>$(MSBuildProjectDirectory)\build\publisher-obj\$(Platform)\</IntDir>
+    <!-- Ships beside foo_doujinstyle.dll under the component's name (#179). -->
+    <TargetName>foo_doujinstyle_worker</TargetName>
   </PropertyGroup>
   <PropertyGroup>
     <!-- Keep MSVC TU parallelism bounded; MSBuild separately schedules project references. -->
@@ -64,7 +66,7 @@
       <!-- Private, disposable same-job linker replay; never enabled in production. -->
       <AdditionalOptions Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(DoujinStageReplayDir)' != '' and '$(Platform)' == 'x64' and '$(PlatformToolset)' == 'v143'">/LINKREPRO:&quot;$(DoujinStageReplayDir)&quot; %(AdditionalOptions)</AdditionalOptions>
       <!-- Keep real full symbols and optimization. Do not rewrite linked bytes. -->
-      <AdditionalOptions Condition="'$(PlatformToolset)' != 'ClangCL'">/Brepro /DEBUG:FULL /INCREMENTAL:NO /PDBALTPATH:publish_references.pdb %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions Condition="'$(PlatformToolset)' != 'ClangCL'">/Brepro /DEBUG:FULL /INCREMENTAL:NO /PDBALTPATH:foo_doujinstyle_worker.pdb %(AdditionalOptions)</AdditionalOptions>
       <OptimizeReferences>true</OptimizeReferences>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <CETCompat Condition="'$(Platform)' == 'x64'">true</CETCompat>

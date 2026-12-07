@@ -21,7 +21,7 @@ def source_inventory(root: Path) -> dict:
     source = (root / "native/search.cpp").read_text(encoding="utf-8")
     embedding = [cmd for cmd in commands if "embed_worker.py" in cmd]
     if (len(embedding) != 1 or "native_worker_identity.inc" not in embedding[0]
-            or "publish_references.exe" not in embedding[0]
+            or "foo_doujinstyle_worker.exe" not in embedding[0]
             or any("pack_search_worker.py" in cmd or "search_worker_payload.inc" in cmd
                    for cmd in commands)
             or '#include "native_worker_identity.inc"' not in source

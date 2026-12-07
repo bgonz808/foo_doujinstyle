@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 ARCHES = ("Win32", "x64", "ARM64EC")
-BINARIES = ("foo_doujinstyle.dll", "publish_references.exe")
+BINARIES = ("foo_doujinstyle.dll", "foo_doujinstyle_worker.exe")
 
 
 def sha256(data: bytes) -> str:
@@ -23,8 +23,8 @@ def check_package(build: Path, architecture: str | None = None) -> None:
         raise ValueError(f"Expected one component package; found {len(packages)}")
     expected = {"foo_doujinstyle.dll": "Win32", "x64/foo_doujinstyle.dll": "x64",
                 "arm64ec/foo_doujinstyle.dll": "ARM64EC"}
-    workers = {"publish_references.exe": "Win32", "x64/publish_references.exe": "x64",
-               "arm64ec/publish_references.exe": "ARM64EC"}  # beside each DLL (#179)
+    workers = {"foo_doujinstyle_worker.exe": "Win32", "x64/foo_doujinstyle_worker.exe": "x64",
+               "arm64ec/foo_doujinstyle_worker.exe": "ARM64EC"}  # beside each DLL (#179)
     if architecture is not None:
         if architecture not in ARCHES:
             raise ValueError('Invalid architecture')
@@ -43,7 +43,7 @@ def check_package(build: Path, architecture: str | None = None) -> None:
         if {name for name in members if name.lower().endswith(".exe")} != set(workers):
             raise ValueError("Component package worker layout differs from expected architectures")
         for name, arch in workers.items():
-            built = build / arch / "publish_references.exe"
+            built = build / arch / "foo_doujinstyle_worker.exe"
             if not built.is_file():
                 raise ValueError(f"Missing/invalid worker build output: {arch}")
             if sha256(package.read(name)) != sha256(built.read_bytes()):

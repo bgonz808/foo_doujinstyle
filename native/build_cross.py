@@ -64,7 +64,7 @@ def build_architecture(args, arch, sources, common):
     writer = output / "publish_references.obj"
     writer_zip = output / "publisher_descriptor.obj"
     writer_identity = output / "worker_build_identity.obj"
-    publisher = output / "publish_references.exe"
+    publisher = output / "foo_doujinstyle_worker.exe"
     worker_flags = [flag for flag in flags if flag != "/D_WINDLL" and not flag.startswith("/FI")] + ["/DUTF8PROC_STATIC"]
 
     first_party = ["/W4", "/WX"]

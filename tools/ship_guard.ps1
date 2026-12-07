@@ -5,7 +5,7 @@
 
 function Test-DoujinShipEntries([string[]]$Names) {
     foreach ($name in $Names) {
-        if ($name -cnotmatch '^((x64|arm64ec)/)?(foo_doujinstyle\.dll|publish_references\.exe)$' -and
+        if ($name -cnotmatch '^((x64|arm64ec)/)?(foo_doujinstyle\.dll|foo_doujinstyle_worker\.exe)$' -and
             $name -cnotmatch '^LICENSE\.[A-Za-z0-9.-]+$') {
             throw "Package entry not allowed to ship: $name"
         }

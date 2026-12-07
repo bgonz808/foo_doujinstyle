@@ -23,8 +23,8 @@ from tools.package_component import pack
 from tools.verify_pe_targets import machine, EXPECTED
 from tools.binskim_diagnostics import inspect_reports
 
-WORKER_MEMBERS = {"Win32": "publish_references.exe", "x64": "x64/publish_references.exe",
-                  "ARM64EC": "arm64ec/publish_references.exe"}  # beside each DLL (#179)
+WORKER_MEMBERS = {"Win32": "foo_doujinstyle_worker.exe", "x64": "x64/foo_doujinstyle_worker.exe",
+                  "ARM64EC": "arm64ec/foo_doujinstyle_worker.exe"}  # beside each DLL (#179)
 MEMBERS = {"Win32": "foo_doujinstyle.dll", "x64": "x64/foo_doujinstyle.dll",
            "ARM64EC": "arm64ec/foo_doujinstyle.dll"}
 LICENSES = {"LICENSE.nlohmann-json": "native/third_party/LICENSE.nlohmann-json",
@@ -92,7 +92,7 @@ def validate_analysis(doc, commit):
 
 
 def expected_files(arch):
-    return {"foo_doujinstyle.dll", "publish_references.exe", "msvc-runtime.json",
+    return {"foo_doujinstyle.dll", "foo_doujinstyle_worker.exe", "msvc-runtime.json",
             "evidence/binary-manifest.json", "evidence/binskim-verdict.json",
             "evidence/failure-summary.md", "mitigation-diagnostics.json",
             *(f"evidence/sarif/{arch}-{name}.sarif" for name in BINARIES)} | (

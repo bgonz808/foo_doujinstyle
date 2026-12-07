@@ -219,7 +219,7 @@ try {
             New-Item -ItemType Directory -Force $target | Out-Null
         }
         # The component DLL and, beside it, the catalog worker it launches (#179).
-        foreach ($shipped in @('foo_doujinstyle.dll', 'publish_references.exe')) {
+        foreach ($shipped in @('foo_doujinstyle.dll', 'foo_doujinstyle_worker.exe')) {
             Copy-Item (Join-Path $PSScriptRoot "build\$arch\$shipped") $target
             $archiveName = if ($layout[$arch]) { "$($layout[$arch])/$shipped" } else { $shipped }
             $entries.Add($archiveName + '=' + (Join-Path $target $shipped))
@@ -254,7 +254,7 @@ try {
     Assert-DoujinShippedPackage -Package $component
     # Size report (tools/size_metrics.ps1): every build prints what it ships.
     foreach ($arch in $Platform) {
-        $binaries = @('foo_doujinstyle.dll', 'publish_references.exe') |
+        $binaries = @('foo_doujinstyle.dll', 'foo_doujinstyle_worker.exe') |
             ForEach-Object { Join-Path $PSScriptRoot "build\$arch\$_" }
         Get-DoujinSizeMetrics -Binaries $binaries -Architecture $arch | ForEach-Object { Write-Host $_ }
     }

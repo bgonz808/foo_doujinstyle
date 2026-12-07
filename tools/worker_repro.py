@@ -176,7 +176,7 @@ def replay(bundle, out, native_link, lld, sdk_bin, llvm, build, evidence, save):
     env["PATH"] = os.pathsep.join(map(str,(native_link.parent, sdk_bin, llvm, system/"System32", system)))
     require(not env.get("LINK") and not env.get("_LINK_"), "Implicit linker arguments")
     out.mkdir(exist_ok=False)
-    pe,pdb = out/"publish_references.exe",out/"publish_references.pdb"
+    pe,pdb = out/"foo_doujinstyle_worker.exe",out/"foo_doujinstyle_worker.pdb"
     rows=evidence.setdefault("runs",[])
     for name,tool in (("native",native_link),("lld",lld),("lld",lld),("native",native_link)):
         evidence["stage"]="invoke-"+name
@@ -308,7 +308,7 @@ def main():
             row["sqlite_library"]=digest(build/"shared-lib"/"x64"/"doujinstyle_sqlite.lib")
             row["compiler_pdbs"]=[digest(f) for f in sorted(objroot.rglob("*.pdb"))]
             row["sourcelink"]=digest(build/"generated"/"x64"/"sourcelink-publish_references.json")
-            pe,pdb=build/"x64"/"publish_references.exe",build/"x64"/"publish_references.pdb"
+            pe,pdb=build/"x64"/"foo_doujinstyle_worker.exe",build/"x64"/"foo_doujinstyle_worker.pdb"
             row.update(pe_record(pe,pdb))
             row["status"]="ok"
             checkpoint(args.output,report)

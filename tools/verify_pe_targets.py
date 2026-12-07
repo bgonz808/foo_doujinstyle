@@ -48,7 +48,7 @@ def main() -> None:
     if "ARM64EC" in args.require and (args.link_exe is None or not args.link_exe.is_file()):
         parser.error("--link-exe is required when ARM64EC is requested")
     for arch in args.require:
-        for name in ("foo_doujinstyle.dll", "publish_references.exe"):
+        for name in ("foo_doujinstyle.dll", "foo_doujinstyle_worker.exe"):
             path = args.build_dir / arch / name
             if not path.is_file():
                 raise RuntimeError(f"Missing {arch} shipped-PE build output: {path}")

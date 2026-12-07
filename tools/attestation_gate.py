@@ -113,7 +113,7 @@ def validate(root: Path, package_dir: Path, evidence_dir: Path,
         for arch, member in MEMBERS.items():
             required(sha256(archive.read(member)).hexdigest() == rows[f"{arch}/foo_doujinstyle.dll"]["sha256"], "Packaged DLL digest mismatch")
         for arch, member in WORKER_MEMBERS.items():
-            required(sha256(archive.read(member)).hexdigest() == rows[f"{arch}/publish_references.exe"]["sha256"],
+            required(sha256(archive.read(member)).hexdigest() == rows[f"{arch}/foo_doujinstyle_worker.exe"]["sha256"],
                      "Packaged worker digest mismatch")
     matrix = manifest.get("matrix")
     if matrix is not None:

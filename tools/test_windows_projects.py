@@ -108,7 +108,7 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
         identity = [e.get("Command") for e in component.iter(NS + "Exec") if "embed_worker.py" in e.get("Command", "")]
         self.assertEqual(len(identity), 1)
-        self.assertIn("\\foo_doujinstyle_worker.exe", identity[0])
+        self.assertIn("$(OutDir)foo_doujinstyle_worker.exe", identity[0])
         self.assertIn('L"foo_doujinstyle_worker.exe"', (ROOT / "search.cpp").read_text(encoding="utf-8"))
 
     def test_portable_sqlite_is_compiled_once(self):

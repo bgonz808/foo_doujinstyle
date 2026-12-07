@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 ARCHES = ("Win32", "x64", "ARM64EC")
-PE_NAMES = ("foo_doujinstyle.dll", "publish_references.exe")
+PE_NAMES = ("foo_doujinstyle.dll", "foo_doujinstyle_worker.exe")
 KNOWN_RUNTIME = ("msvcrt.lib", "msvcrtd.lib", "msvcprt.lib", "msvcprtd.lib",
                  "libcmt.lib", "libcmtd.lib", "libcpmt.lib", "libcpmtd.lib",
                  "libvcruntime.lib", "libucrt.lib", "libconcrt.lib", "oldnames.lib",

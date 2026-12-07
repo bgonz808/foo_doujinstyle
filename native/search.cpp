@@ -2895,7 +2895,7 @@ fs::path catalog_worker(const fs::path& profile) {
     std::vector<wchar_t> module(32768);
     const auto length = GetModuleFileNameW(core_api::get_my_instance(), module.data(), static_cast<DWORD>(module.size()));
     if (!length || length >= module.size()) throw std::runtime_error("Could not find DoujinStyle's folder.");
-    return fs::path(std::wstring(module.data(), length)).parent_path() / L"publish_references.exe";
+    return fs::path(std::wstring(module.data(), length)).parent_path() / L"foo_doujinstyle_worker.exe";
 }
 
 // Opens the worker so it cannot be written or deleted until the handle closes, and checks its size and SHA-256

@@ -18,8 +18,8 @@ from tools.windows_matrix import validate_runtime
 from tools.symbol_identity import verify_pair
 from tools.reproducibility_detail import archive_detail, pdb_detail, coff_detail
 
-FILES = ("foo_doujinstyle.dll", "publish_references.exe",
-         "foo_doujinstyle.pdb", "publish_references.pdb", "component")
+FILES = ("foo_doujinstyle.dll", "foo_doujinstyle_worker.exe",
+         "foo_doujinstyle.pdb", "foo_doujinstyle_worker.pdb", "component")
 HEX = re.compile(r"[0-9a-f]{64}")
 SDK = "d4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26"
 
@@ -121,7 +121,7 @@ def capture(root, build, runtime, replica, before, inventory, lock_verdict):
         dlls = [name for name in archive.namelist() if name.endswith(".dll")]
         workers = [name for name in archive.namelist() if name.endswith(".exe")]
         require(dlls == ["x64/foo_doujinstyle.dll"] and archive.read(dlls[0]) == dll
-                and workers == ["x64/publish_references.exe"] and archive.read(workers[0]) == worker,
+                and workers == ["x64/foo_doujinstyle_worker.exe"] and archive.read(workers[0]) == worker,
                 "Component package differs")
     records["component"] = digest(packages[0])
     sqlite = build / "shared-lib" / "x64" / "doujinstyle_sqlite.lib"

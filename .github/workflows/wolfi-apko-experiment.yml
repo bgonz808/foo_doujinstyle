@@ -65,7 +65,7 @@ jobs:
           start=$SECONDS
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
             --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src native-ci:wolfi-amd64 \
-            python3.12 -m tools.quality.coverage --binary build-linux/publish_references \
+            python3.12 -m tools.quality.coverage --binary build-linux/foo_doujinstyle_worker \
               --profiles build-linux/quality/profiles --source-root native --output build-linux/quality \
               --scope portable-native-publisher
           echo "APKO-METRIC stage=coverage_collect seconds=$((SECONDS-start))"
