@@ -29,6 +29,17 @@ int main() {
                " \xc2\xb7 read 96 KiB in 1 read (51.0 \xc2\xb5s) \xc2\xb7 inflated 2.1 MiB in 9.80 ms \xc2\xb7 2 restarts");
         note_delivered(1, 1);  // outside a scope: nothing changes
         assert(work_text(tally.snapshot() - work).empty());
+
+        // The session's work (the Live page): every note counts, with or without a start pending.
+        const auto session_before = session().snapshot();
+        note_inflate(4096, 1'000);
+        {
+            const ReadTimer timer;
+            timer.done(100, true);
+        }
+        const auto session_work = session().snapshot() - session_before;
+        assert(session_work.inflated == 4096 && session_work.inflate_ns == 1'000);
+        assert(session_work.delivered == 100 && session_work.reads == 1 && session_work.memory_reads == 1);
         Work many;
         many.reads = 1204;
         many.delivered = 98'304;
