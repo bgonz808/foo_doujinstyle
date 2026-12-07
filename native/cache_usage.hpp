@@ -64,6 +64,7 @@ struct CacheRow {
     std::string size, summary, details;  // details: the tooltip
     std::uint64_t reads = 0, writes = 0;  // ever, for the activity dots
     std::string held{}, limit{};          // above the bar's left and right ends (no bar when used and bound are 0)
+    std::string read_label{}, write_label{};  // what the dots count (their tooltips); none: no dot
 };
 
 struct CacheGroup {
@@ -167,6 +168,13 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                   "fetched bytes only, never a prefetch" + dot + "playback opens only" + memory,
                   s.open_track_reads, s.open_track_writes};
 
+    static const std::map<std::string, std::pair<std::string, std::string>> dot_labels{
+        {"Start cache", {"reads it served", "learns that added bytes"}},
+        {"Archive cursor cache", {"lookups it answered", "cursors kept"}},
+        {"Statistics", {"", "samples recorded"}},
+        {"Archive sessions", {"reads answered from memory", "fetches kept"}},
+        {"Open tracks", {"reads from kept bytes", "fetched pieces kept"}},
+        {"Inflate windows", {"chunks taken", "chunks given back"}}};
     std::vector<CacheGroup> groups{{"Kept until foobar2000 exits", {start, cursors, statistics}},
                                    {"Kept per archive session (idle 60 s, then 10 min)", {sessions}},
                                    {"Kept while a track is open", {open, windows}}};
@@ -174,6 +182,9 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
         for (auto& row : group.rows) {
             row.held = size(row.used);
             row.limit = row.bound ? size(row.bound) : std::string();
+            const auto& [read, write] = dot_labels.at(row.name);
+            row.read_label = read;
+            row.write_label = write;
         }
     return groups;
 }

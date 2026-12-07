@@ -1759,10 +1759,12 @@ private:
         case WM_LBUTTONUP:
         case WM_LBUTTONDBLCLK: return true;
         case WM_MOUSEMOVE: {
-            const int y = static_cast<short>(HIWORD(lp));
-            int hovered = -1;
-            for (std::size_t index = 0; index < cache_hits_.size(); ++index)
-                if (y >= cache_hits_[index].top && y < cache_hits_[index].bottom) hovered = static_cast<int>(index);
+            const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+            int hovered = -1;  // the last band that holds the pointer: a dot over its row
+            for (std::size_t index = 0; index < cache_hits_.size(); ++index) {
+                const auto& hit = cache_hits_[index];
+                if (y >= hit.top && y < hit.bottom && x >= hit.left && x < hit.right) hovered = static_cast<int>(index);
+            }
             if (hovered != hover_cache_) {
                 hover_cache_ = hovered;
                 TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, window, 0};
@@ -2051,14 +2053,14 @@ private:
             };
             int hs = 0;
             in_small([&] { hs = extent(L"0").cy; });
-            const int h = extent(L"0").cy, radius = std::max(h / 4, 3), gap = std::max(h / 4, 2);
+            const int h = extent(L"0").cy, radius = std::max(h / 3, 4), gap = std::max(h / 4, 2);
             cache_line_ = h;
             cache_scroll_ = std::clamp(cache_scroll_, 0, std::max(cache_height_ - static_cast<int>(client.bottom), 0));
-            const int dots_left = static_cast<int>(client.right) - 4 * radius - 10;
+            const int dots_left = static_cast<int>(client.right) - 5 - 4 * radius - 6;  // 5: the scroll thumb's
             int name_width = extent(L"All caches").cx;
             for (const auto& group : groups)
                 for (const auto& row : group.rows) name_width = std::max<int>(name_width, extent(wide(row.name)).cx);
-            const int bar_left = std::min(h / 2 + name_width + h, dots_left - 60), bar_right = dots_left - h / 2;
+            const int bar_left = std::min(h / 2 + name_width + h, dots_left - 60), bar_right = dots_left - 3;
             const int bar_height = h + 2;
             const auto row_color = [&](std::size_t index) {
                 return palette.series[std::min<std::size_t>(2 + index, palette.series.size() - 1)];
@@ -2163,11 +2165,28 @@ private:
                     auto& seen = activity_[index];
                     seen.read_lit = lit(seen.read_at, now);
                     seen.write_lit = lit(seen.write_at, now);
-                    dot(dots_left + radius + 2, dot_y, palette.series[0], seen.read_lit);
-                    dot(dots_left + 3 * radius + 6, dot_y, palette.series[7], seen.write_lit);
+                    // Each dot: what it counts, the total, how long since it last moved (seen while this page is open).
+                    const auto dot_tip = [&](const std::string& label, std::uint64_t count,
+                                             std::chrono::steady_clock::time_point at) {
+                        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now - at).count();
+                        return wide(row.name + "\n" + label + ": " + doujin::timeline::grouped(count) + "\n" +
+                                    (at == std::chrono::steady_clock::time_point{}
+                                         ? std::string("no change seen while this page is open")
+                                         : "last changed " + doujin::trace_duration(static_cast<double>(seconds)) + " ago"));
+                    };
+                    const int read_x = dots_left + radius + 1, write_x = dots_left + 3 * radius + 5;
+                    if (!row.read_label.empty()) dot(read_x, dot_y, palette.series[0], seen.read_lit);
+                    if (!row.write_label.empty()) dot(write_x, dot_y, palette.series[7], seen.write_lit);
                     in_small([&] { write(h / 2, y, wide(row.summary), palette.muted); });
                     y += hs + gap;
                     cache_hits_.push_back({top, y, wide(doujin::cache_tip(row))});
+                    if (!row.read_label.empty())
+                        cache_hits_.push_back({dot_y - radius - 2, dot_y + radius + 2, dot_tip(row.read_label, row.reads, seen.read_at),
+                                               read_x - radius - 2, read_x + radius + 2});
+                    if (!row.write_label.empty())
+                        cache_hits_.push_back({dot_y - radius - 2, dot_y + radius + 2,
+                                               dot_tip(row.write_label, row.writes, seen.write_at), write_x - radius - 2,
+                                               write_x + radius + 2});
                     ++index;
                 }
             }
@@ -2452,6 +2471,7 @@ private:
     struct CacheHit {
         int top, bottom;
         std::wstring tip;
+        int left = 0, right = INT_MAX;  // a dot's band is narrow
     };
     std::vector<CacheHit> cache_hits_;
     struct Activity {

@@ -53,6 +53,7 @@ inline std::vector<CacheGroup> live_groups(const LiveSnapshot& live) {
                       count_of(host.server_errors, "server error");
         if (host.waiting > 0) row.details += dot + "backing off " + seconds(host.waiting);
         row.writes = host.rate_limited + host.server_errors;
+        row.write_label = "pushback events";
         hosts.rows.push_back(std::move(row));
     }
 
@@ -73,6 +74,7 @@ inline std::vector<CacheGroup> live_groups(const LiveSnapshot& live) {
     for (const auto& part : time.segments)
         time.details += (time.details.empty() ? "" : dot) + part.label + " " + seconds(static_cast<double>(part.bytes) / 1e9);
     time.reads = work.reads;
+    time.read_label = "reads";
 
     CacheRow flow;
     flow.name = "Fetched and delivered";
