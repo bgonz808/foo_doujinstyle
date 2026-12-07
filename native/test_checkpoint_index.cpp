@@ -426,16 +426,25 @@ int main(int argc, char** argv) {
         cursors.remember_grid("b", at(3 * mib + 5), mib);  // that slot is taken: the first stays
         assert(cursors.grid("b") == 8 && cursors.spacing("b") == mib);
         assert(cursors.at_or_before("b", 5 * mib + 100)->output == 5 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
-        bool sticky = true;
-        assert(cursors.at_or_before("b", 5 * mib + 100, &sticky) && !sticky);  // a lookup tells its tier
-        cursors.remember("b", at(5 * mib + 50));                               // a sticky point nearer: chosen
-        assert(cursors.at_or_before("b", 5 * mib + 100, &sticky)->output == 5 * mib + 50 && sticky);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+        using Tier = ArchiveCursors::Tier;
+        auto tier = Tier::start;
+        assert(cursors.at_or_before("b", 5 * mib + 100, &tier) && tier == Tier::grid);  // a lookup tells its tier
+        cursors.remember("b", at(5 * mib + 50));                                     // a start point nearer: chosen
+        assert(cursors.at_or_before("b", 5 * mib + 100, &tier)->output == 5 * mib + 50 && tier == Tier::start);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
+        cursors.remember("b", at(7 * mib + 50), Tier::tail);  // sticky points are starts or tails
+        assert(cursors.at_or_before("b", 7 * mib + 100, &tier) && tier == Tier::tail);
         cursors.remember_grid("b", at(10 * mib), 2 * mib);  // the host proved faster: thinned to its spacing first
         assert(cursors.spacing("b") == 2 * mib && cursors.grid("b") == 5);  // 2, 4, 6, 8 and 10 MiB
         cursors.remember_grid("z", at(mib), mib);
+        cursors.saved(3 * mib);  // bytes a restore did not have to inflate
         const auto summary = cursors.summary();  // for the Caches page
-        assert(summary.members == 2 && summary.sticky == 1 && summary.grid == 6 && summary.budget == 32 * mib);
+        assert(summary.members == 2 && summary.starts == 1 && summary.tails == 1 && summary.grid == 6);
+        assert(summary.budget == 32 * mib && summary.writes == 12);
         assert(summary.spacing.size() == 2 && summary.spacing.at(mib) == 1 && summary.spacing.at(2 * mib) == 1);
+        // Hits by tier (lookups that found a point) and how many points have ever been used.
+        assert(summary.hits[0] == 1 && summary.hits[1] == 1 && summary.hits[2] == 2);
+        assert(summary.used[0] == 1 && summary.used[1] == 1 && summary.used[2] == 0);  // the used grid point was thinned
+        assert(summary.not_inflated == 3 * mib && summary.last_hit != std::chrono::steady_clock::time_point{});
         assert(cursors.at_or_before("b", 3 * mib)->output == 2 * mib);  // NOLINT(bugprone-unchecked-optional-access): aborts the test if empty
 
         // Within the budget: any member's grid with two or more points thins, the least recently used first (some cursor
