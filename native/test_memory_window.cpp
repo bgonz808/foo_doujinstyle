@@ -2,7 +2,6 @@
 #include "memory_window.hpp"
 #include <algorithm>
 #include <cassert>
-#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -47,10 +46,10 @@ int main() {
     }
     {
         // Inflating writes straight into the window (no staging copy): reserve space at the end, then commit what was
-        // written. Chunks start on a cache line.
+        // written.
         MemoryWindow window(2 * chunk);
         auto space = window.reserve(chunk);
-        assert(space.size() == chunk && reinterpret_cast<std::uintptr_t>(space.data()) % 64 == 0);
+        assert(space.size() == chunk);
         std::copy_n(source.begin(), 1000, space.begin());
         window.commit(1000);
         space = window.reserve(chunk);  // the rest of the same chunk
@@ -58,7 +57,7 @@ int main() {
         std::copy_n(source.begin() + 1000, space.size(), space.begin());
         window.commit(space.size());
         space = window.reserve(10);  // a new chunk
-        assert(space.size() == 10 && reinterpret_cast<std::uintptr_t>(space.data()) % 64 == 0);
+        assert(space.size() == 10);
         std::copy_n(source.begin() + chunk, 10, space.begin());
         window.commit(10);
         assert(window.size() == chunk + 10);

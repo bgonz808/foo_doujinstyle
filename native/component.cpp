@@ -2725,7 +2725,6 @@ class DeflatedMember {
         std::uint64_t opened = fetched;  // compressed offset this lane started at
         Bytes input;
         std::size_t input_used = 0, input_size = 0;
-        std::vector<unsigned char> output = std::vector<unsigned char>(units::kibi{64});
     };
 
 public:
@@ -2883,7 +2882,7 @@ private:
             lane.input_used = 0;
         }
         abort.check();
-        auto& output = lane.output;
+        const auto output = lane.store.reserve(doujin::MemoryWindow::chunk);  // inflate straight into the window
         const auto next = checkpoints_.next_after(lane.ready);
         if (api_.supports_checkpoints() && lane.next_checkpoint == 0) {
             if (lane.jump_target && lane.ready + output.size() >= lane.jump_target) lane.next_checkpoint = lane.jump_target;
@@ -2893,9 +2892,9 @@ private:
             return lane.decoder.step(std::span(lane.input).subspan(lane.input_used, lane.input_size - lane.input_used),
                                      output, lane.next_checkpoint != 0);
         });
-        // Publish the disk block and inflater state together. Cancellation is checked before the next step.
+        // Publish the output and inflater state together. Cancellation is checked before the next step.
         if (chunk.produced) {
-            lane.store.append(output.data(), chunk.produced);
+            lane.store.commit(chunk.produced);
             lane.ready += chunk.produced;
         }
         lane.input_used += chunk.consumed;

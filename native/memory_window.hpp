@@ -1,13 +1,15 @@
 #pragma once
 
 // A DEFLATE lane's inflated output, in memory only: at least the latest `keep` bytes, in whole chunks. Older bytes
-// are rebuilt from a restore point when read again.
+// are rebuilt from a restore point when read again. The inflater writes straight into the window (reserve, then
+// commit); chunks are not zero-filled.
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include "units.hpp"
 
@@ -19,22 +21,32 @@ public:
 
     explicit MemoryWindow(std::size_t keep) : keep_(keep) {}
 
-    void append(const unsigned char* data, std::size_t size) {
-        while (size) {
-            if (chunks_.empty() || last_used_ == chunk) {
-                chunks_.push_back(std::make_unique<unsigned char[]>(chunk));
-                last_used_ = 0;
-            }
-            const auto count = std::min(size, chunk - last_used_);
-            std::memcpy(chunks_.back().get() + last_used_, data, count);
-            last_used_ += count;
-            size_ += count;
-            data += count;
-            size -= count;
+    // Space at the end for up to `size` more bytes (at most the rest of a chunk); valid until commit().
+    std::span<unsigned char> reserve(std::size_t size) {
+        if (chunks_.empty() || last_used_ == chunk) {
+            chunks_.push_back(std::make_unique_for_overwrite<unsigned char[]>(chunk));
+            last_used_ = 0;
         }
+        return {chunks_.back().get() + last_used_, std::min(size, chunk - last_used_)};
+    }
+
+    // Keeps the first `size` bytes written into the last reserve().
+    void commit(std::size_t size) {
+        last_used_ += size;
+        size_ += size;
         while (chunks_.size() > 1 && size_ - first_kept_ - chunk >= keep_) {
             chunks_.pop_front();
             first_kept_ += chunk;
+        }
+    }
+
+    void append(const unsigned char* data, std::size_t size) {
+        while (size) {
+            const auto space = reserve(size);
+            std::memcpy(space.data(), data, space.size());
+            commit(space.size());
+            data += space.size();
+            size -= space.size();
         }
     }
 
