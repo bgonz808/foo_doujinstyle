@@ -343,4 +343,21 @@ int main() {
     assert(std::string_view(category_names(Kind::prewarm_used)[1]) == "Played before");
     assert(std::string_view(category_names(Kind::prewarm_used)[2]) == "Not held");
     assert(from_playback(Kind::start_cache) && from_playback(Kind::archive_cursor));
+
+    {
+        // What a log costs in memory: its records, each track's path once, and its histograms.
+        StartLog costs;
+        const auto empty = costs.memory_bytes();
+        const auto track = costs.track("C:\\Music\\DoujinStyle\\a fairly long reference name.djt");
+        for (int i = 0; i < 100; ++i)
+            costs.record({1000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start,
+                          Outcome::completed, track});
+        const auto hundred = costs.memory_bytes();
+        assert(hundred >= empty + 100 * sizeof(Start));
+        for (int i = 0; i < 100; ++i)
+            costs.record({1000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start,
+                          Outcome::completed, track});
+        assert(costs.memory_bytes() - hundred < 100 * sizeof(Start) + 4096);  // the path is not stored again
+        assert(costs.samples() == 200 && costs.cap() == 65536);
+    }
 }

@@ -61,7 +61,7 @@ int main() {
 
     const auto groups = doujin::cache_groups(snapshot, now);
     assert(groups.size() == 3);
-    assert(groups[0].heading == "Kept until foobar2000 exits" && groups[0].rows.size() == 2);
+    assert(groups[0].heading == "Kept until foobar2000 exits" && groups[0].rows.size() == 3);
     assert(groups[1].heading == "Kept per archive session (idle 60 s, then 10 min)" && groups[1].rows.size() == 1);
     assert(groups[2].heading == "Kept while a track is open" && groups[2].rows.size() == 2);
 
@@ -119,7 +119,7 @@ int main() {
            "hits 72% (13 of 18 starts)\nserved 41 reads (2.3 MiB)\n12 writes\nlast hit 8 s ago\nin memory");
     // The memory strip's tooltip: the total, then every cache's share.
     assert(doujin::cache_strip_tip(groups).starts_with("All caches: 77.5 MiB of 270 MiB\nStart cache 12.3 MiB\n"
-                                                       "Archive cursor cache 448 KiB\nArchive sessions 20 MiB\n"));
+                                                       "Archive cursor cache 448 KiB\nStatistics 0 B\nArchive sessions 20 MiB\n"));
     // Copy: the total, then each group and a line per cache.
     const auto report = doujin::cache_report(groups);
     assert(report.starts_with("All caches: 77.5 MiB of 270 MiB\r\nKept until foobar2000 exits\r\n  Start cache: 12.3 MiB of "
@@ -129,6 +129,24 @@ int main() {
                               "grid 256 KiB)"));
     assert(report.find("\r\nKept while a track is open\r\n  Open tracks: 40 MiB of 128 MiB (open 32 MiB, closed 8 MiB)") !=
            std::string::npos);
+
+    {
+        // The statistics themselves: their logs (records, each track's path once, histograms) and timelines.
+        doujin::CacheSnapshot stats;
+        stats.stats_start_bytes = 200'000;
+        stats.stats_read_bytes = 1'000'000;
+        stats.stats_paint_bytes = 50'000;
+        stats.stats_timeline_bytes = 150'000;
+        stats.stats_bound = units::mebi{15};
+        stats.stats_samples = 15'000;
+        stats.stats_timelines = 70;
+        const auto row = doujin::cache_groups(stats, now)[0].rows[2];
+        assert(row.name == "Statistics" && row.used == 1'400'000 && row.bound == units::mebi{15});
+        assert(row.segments.size() == 4 && row.segments[0].label == "starts" && row.segments[1].label == "reads" &&
+               row.segments[2].label == "paints" && row.segments[3].label == "timelines");
+        assert(row.summary == "15,000 samples \xc2\xb7 70 timelines");
+        assert(row.details == "each track's path stored once \xc2\xb7 the limit counts samples only \xc2\xb7 in memory");
+    }
 
     // Nothing yet: no percentages over zero, no last hit.
     const auto empty = doujin::cache_groups(doujin::CacheSnapshot{}, now);

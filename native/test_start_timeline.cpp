@@ -166,6 +166,14 @@ int main() {
     assert(first_seek == last + 1 && book.find(last) && book.find(first + 6));  // starts all still there
     assert(!book.find(first_seek + 9) && book.find(first_seek + 10) && book.find(last_seek));
 
+    // What the book costs in memory: every kept event and its text; and how many timelines it holds.
+    Book costs;
+    assert(costs.memory_bytes() == 0 && costs.size() == 0);
+    Trace long_one;
+    for (int i = 0; i < 10; ++i) long_one.add(0, 1, std::string(100, 'x'));
+    costs.keep(std::move(long_one));
+    assert(costs.memory_bytes() >= 10 * (sizeof(doujin::timeline::Event) + 100) && costs.size() == 1);
+
     // A start carries its timeline's id into the starts list.
     using namespace doujin::stats;
     StartLog log;
