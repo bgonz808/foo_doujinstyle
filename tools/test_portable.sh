@@ -276,6 +276,7 @@ linked_test catalog_idle_details
 linked_test catalog_idle_frontend
 linked_test catalog_index_dispatch
 linked_test catalog_legacy_links
+linked_test catalog_schema_revision
 linked_test catalog_offer_executor
 linked_test catalog_robots_advisory
 linked_test catalog_search_frontend
