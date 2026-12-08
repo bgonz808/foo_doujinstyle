@@ -51,6 +51,7 @@
 #include "host_gate.hpp"
 #include "playback_headroom.hpp"
 #include "start_path.hpp"
+#include "stop_wait.hpp"
 #include "start_timeline.hpp"
 #include "art_policy.hpp"
 #include "page_cover.hpp"
@@ -86,6 +87,7 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -1208,6 +1210,17 @@ struct Span {
     Bytes data;
 };
 
+// A stop token that fires when foobar2000's token does, for the span of one blocking wait.
+class StopBridge {
+public:
+    explicit StopBridge(abort_callback& abort) : notify_(abort, [this] { source_.request_stop(); }) {}
+    std::stop_token token() const { return source_.get_token(); }
+
+private:
+    std::stop_source source_;
+    fb2k::abort_notify notify_;
+};
+
 class RangeObject {
 public:
     // `opening` (offset, length): containers without a central directory (RAR member data) need no
@@ -2128,10 +2141,7 @@ private:
                 console::print(("DoujinStyle: archive range retry " + std::to_string(attempt) + " of " +
                                 std::to_string(doujin::range_retry::max_attempts - 1) + " after: " + error.what()).c_str());
                 const auto until = std::chrono::steady_clock::now() + doujin::range_retry::delay(attempt);
-                while (std::chrono::steady_clock::now() < until) {
-                    abort.check();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(25));
-                }
+                if (!doujin::stop::sleep_until(StopBridge(abort).token(), until)) abort.check();
             }
         }
     }
@@ -2354,7 +2364,7 @@ private:
     doujin::ZipMemberCache members_;
     std::mutex cache_mutex_;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> in_flight_;  // inclusive byte ranges being fetched
-    std::condition_variable in_flight_done_;
+    std::condition_variable_any in_flight_done_;
     std::list<Stream> streams_;  // fields under cache_mutex_, except abort and thread
     std::atomic<unsigned> stream_failures_{0};
     doujin::FetchedRanges fetched_;  // under cache_mutex_
@@ -2362,20 +2372,21 @@ private:
 
     // Waits while another request is fetching `at`; true when it waited.
     bool await_in_flight(std::uint64_t at, abort_callback& abort) {
-        bool waited = false;
-        for (;;) {
-            {
-                std::unique_lock lock(cache_mutex_);
-                const auto covering = [&] {
-                    return std::any_of(in_flight_.begin(), in_flight_.end(),
-                                       [&](const auto& range) { return range.first <= at && at <= range.second; });
-                };
-                if (!covering()) return waited;
-                waited = true;
-                in_flight_done_.wait_for(lock, std::chrono::milliseconds(25));
-            }
-            abort.check();
+        const auto covering = [&] {
+            return std::any_of(in_flight_.begin(), in_flight_.end(),
+                               [&](const auto& range) { return range.first <= at && at <= range.second; });
+        };
+        {
+            const std::lock_guard lock(cache_mutex_);
+            if (!covering()) return false;
         }
+        const StopBridge bridge(abort);
+        {
+            std::unique_lock lock(cache_mutex_);
+            doujin::stop::wait(in_flight_done_, lock, bridge.token(), [&] { return !covering(); });
+        }
+        abort.check();
+        return true;
     }
     Span tail_{};
     // Shared by every reader of this archive: 16 MiB in blocks (more with many readers), 2 MiB of it for run starts.
