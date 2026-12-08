@@ -178,6 +178,8 @@ timed playback_headroom_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]
 timed playback_headroom_run build-linux/test_playback_headroom
 timed start_path_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_path.cpp -o build-linux/test_start_path
 timed start_path_run build-linux/test_start_path
+timed stop_wait_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_stop_wait.cpp -o build-linux/test_stop_wait
+timed stop_wait_contract build-linux/test_stop_wait
 timed connection_reuse_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_connection_reuse.cpp -o build-linux/test_connection_reuse
 timed connection_reuse_run build-linux/test_connection_reuse
 timed start_timeline_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_timeline.cpp -o build-linux/test_start_timeline
