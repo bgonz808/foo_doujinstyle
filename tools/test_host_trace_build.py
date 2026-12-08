@@ -98,7 +98,8 @@ class HostTraceBuildContracts(unittest.TestCase):
         self.assertIn("DOUJIN_E2E_ATTEMPT_ID", source)
         self.assertIn("TRACELOGGING_DEFINE_PROVIDER", impl)
         component = (ROOT / "native/component.cpp").read_text(encoding="utf-8")
-        search = (ROOT / "native/search.cpp").read_text(encoding="utf-8")
+        search = "".join(p.read_text(encoding="utf-8") for p in  # with the parts split out of it (#166)
+                         (ROOT / "native/search.cpp", *sorted((ROOT / "native").glob("search__*.hpp"))))
         for event in ("component.track.open.begin", "component.track.open.end",
                       "component.decoder.first_pcm", "component.decoder.seek.first_pcm",
                       "component.decoder.seek.begin", "component.archive.member.ready"):
