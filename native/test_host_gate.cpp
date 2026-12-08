@@ -1,6 +1,9 @@
 // Connections per host: a cap that halves when the host asks us to slow down and grows back on success.
 #include "host_gate.hpp"
 #include <cassert>
+#include <chrono>
+#include <stop_token>
+#include <thread>
 
 int main() {
     using doujin::host::Gate;
@@ -67,4 +70,68 @@ int main() {
     assert(hosts[0].waiting == 0);
     soft.rate_limited("direct.example", 4.0, now + 12);
     assert(soft.snapshot(now + 13)[0].waiting == 3);
+
+    // Waiting for a slot: asleep until one frees, the host's delay ends, the grace passes or a stop request.
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    doujin::host::Settings one;
+    one.connections = 1;
+    {
+        Gate slots(one);
+        std::stop_source stop;
+        assert(slots.acquire("h", stop.get_token()));  // a free slot is taken at once
+        std::jthread releaser([&] {
+            std::this_thread::sleep_for(20ms);
+            slots.release("h");
+        });
+        const auto began = Clock::now();
+        assert(slots.acquire("h", stop.get_token(), 60));  // woken by the release, long before the grace
+        assert(Clock::now() - began < 5s);
+        assert(slots.snapshot(Gate::now())[0].open == 1);
+    }
+    {
+        Gate slots(one);
+        std::stop_source stop;
+        assert(slots.acquire("h", stop.get_token()));
+        std::jthread stopper([&] {
+            std::this_thread::sleep_for(20ms);
+            stop.request_stop();
+        });
+        const auto began = Clock::now();
+        assert(!slots.acquire("h", stop.get_token(), 60));  // a stop request ends the wait without a slot
+        assert(Clock::now() - began < 5s);
+        assert(slots.snapshot(Gate::now())[0].open == 1);
+    }
+    {
+        Gate slots(one);
+        std::stop_source stop;
+        assert(slots.acquire("h", stop.get_token()));
+        const auto began = Clock::now();
+        assert(slots.acquire("h", stop.get_token(), 0.05));  // past the cap once the grace has passed
+        assert(Clock::now() - began >= 50ms);
+        assert(slots.snapshot(Gate::now())[0].open == 2);
+    }
+    {
+        Gate slots(one);
+        std::stop_source stop;
+        slots.rate_limited("h", 0.05, Gate::now());  // the host asked for a delay: a free slot still waits for it
+        const auto began = Clock::now();
+        assert(slots.acquire("h", stop.get_token(), 0));
+        assert(Clock::now() - began >= 40ms);
+    }
+    {
+        Gate slots(one);
+        std::stop_source stop;
+        assert(slots.acquire("h", stop.get_token()));
+        doujin::host::Settings two;
+        two.connections = 2;
+        std::jthread raiser([&] {
+            std::this_thread::sleep_for(20ms);
+            slots.configure(two);
+            slots.succeeded("h");  // a success raises the host's limit toward the setting
+        });
+        const auto began = Clock::now();
+        assert(slots.acquire("h", stop.get_token(), 60));  // woken by the raised limit
+        assert(Clock::now() - began < 5s);
+    }
 }

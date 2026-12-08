@@ -772,6 +772,17 @@ struct MediaFireDownload {
 
 using MegaCipher = doujin::mega::WindowsCipher;
 
+// A stop token that fires when foobar2000's token does, for the span of one blocking wait.
+class StopBridge {
+public:
+    explicit StopBridge(abort_callback& abort) : notify_(abort, [this] { source_.request_stop(); }) {}
+    std::stop_token token() const { return source_.get_token(); }
+
+private:
+    std::stop_source source_;
+    fb2k::abort_notify notify_;
+};
+
 class RangeTransport {
 public:
     RangeTransport(const std::string& url, const std::string& referrer, abort_callback& abort,
@@ -933,13 +944,9 @@ private:
         settings.connections = static_cast<std::size_t>(connections_per_host.get());
         doujin::host::gate().configure(settings);
         const auto began = std::chrono::steady_clock::now();
-        for (;;) {
-            const auto now = std::chrono::steady_clock::now();
-            const auto seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
-            const bool waited = now - began >= std::chrono::seconds(5);
-            if (doujin::host::gate().try_acquire(response.slot.key, seconds, waited)) break;
+        if (!doujin::host::gate().acquire(response.slot.key, StopBridge(abort).token())) {
             abort.check();
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            throw exception_aborted();
         }
         response.slot.held = true;
         response.slot.started = PlaybackClock::now();
@@ -1208,17 +1215,6 @@ private:
 struct Span {
     std::uint64_t first;
     Bytes data;
-};
-
-// A stop token that fires when foobar2000's token does, for the span of one blocking wait.
-class StopBridge {
-public:
-    explicit StopBridge(abort_callback& abort) : notify_(abort, [this] { source_.request_stop(); }) {}
-    std::stop_token token() const { return source_.get_token(); }
-
-private:
-    std::stop_source source_;
-    fb2k::abort_notify notify_;
 };
 
 class RangeObject {
