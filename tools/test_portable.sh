@@ -28,6 +28,10 @@ mkdir -p build-linux/sqlite
 coverage_flags=()
 if [[ "${PORTABLE_COVERAGE:-0}" == 1 ]]; then
   coverage_flags=(-fprofile-instr-generate -fcoverage-mapping)
+  # CI runners take the profiling runtime from the pinned, verified archive the sanitizers use.
+  if [[ -n "${RUNNER_TEMP:-}" ]]; then
+    coverage_flags+=(-resource-dir "$(tools/fuzz_portable.sh --runtime-only | tail -n 1)")
+  fi
   mkdir -p build-linux/quality/profiles
   if compgen -G 'build-linux/quality/profiles/*.profraw' >/dev/null; then
     echo 'Refusing stale coverage profiles; use fresh build directory' >&2; exit 1
@@ -50,7 +54,7 @@ if [[ "${PORTABLE_SANITIZE:-0}" == 1 ]]; then
   # Each canary must be stopped by the check it names, so a flag that stops applying fails the run.
   canary() {
     printf '%s\n' "$2" > "build-linux/canary_$1.cpp"
-    "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 "build-linux/canary_$1.cpp" -o "build-linux/canary_$1"
+    "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 "build-linux/canary_$1.cpp" -o "build-linux/canary_$1"
     if "build-linux/canary_$1" >/dev/null 2>&1; then echo "Sanitizer check not active: $1" >&2; exit 1; fi
   }
   canary address '#include <cstdlib>
@@ -75,7 +79,7 @@ compile_unrar_lane() {
   for unit in "${unrar_units[@]}"; do
     "$CXX" -std=c++20 -O2 -g0 -fPIC "${unrar_defs[@]}" -w -I build-linux/unrar -c "build-linux/unrar/$unit.cpp" -o "build-linux/unrar/$unit.o" || return 1
   done
-  "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -fPIC "${unrar_defs[@]}" -isystem build-linux/unrar -I native -c native/rar_unpack.cpp -o build-linux/rar_unpack.o
+  "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -fPIC "${unrar_defs[@]}" -isystem build-linux/unrar -I native -c native/rar_unpack.cpp -o build-linux/rar_unpack.o
 }
 # Both independent compile lanes use identical flags to the former serial build.
 # The publisher and SQLite are the expensive TUs; overlap them without a
@@ -90,7 +94,7 @@ compile_cpp_lane() {
   "$CXX" "${san[@]}" -Wshadow "${flags[@]}" -c native/publish_references.cpp -o build-linux/publish_references.o &&
     "$CXX" "${san[@]}" -Wshadow "${flags[@]}" -c native/descriptor.cpp -o build-linux/descriptor.o &&
     "$CXX" "${san[@]}" -Wshadow "${flags[@]}" -c native/worker_build_identity.cpp -o build-linux/worker_build_identity.o &&
-    "$CXX" "${san[@]}" -Wshadow -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I native native/test_facet_sort.cpp -o build-linux/test_facet_sort
+    "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I native native/test_facet_sort.cpp -o build-linux/test_facet_sort
 }
 timed() {
   local label="$1" start=$SECONDS rc=0
@@ -116,103 +120,103 @@ if (( failed )); then
 fi
 timed publisher_link "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -pthread build-linux/publish_references.o build-linux/descriptor.o build-linux/worker_build_identity.o \
   build-linux/sqlite3.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/foo_doujinstyle_worker
-timed rar_unpack_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_rar_unpack.cpp "${unrar_objects[@]}" -o build-linux/test_rar_unpack
+timed rar_unpack_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_rar_unpack.cpp "${unrar_objects[@]}" -o build-linux/test_rar_unpack
 timed rar_unpack_run build-linux/test_rar_unpack
 echo "PORTABLE-METRIC stage=compile_and_link seconds=$((SECONDS-start)) workers=2"
 build-linux/foo_doujinstyle_worker --version
 build-linux/test_facet_sort
-timed site_offers_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_site_offers.cpp build-linux/descriptor.o -o build-linux/test_site_offers
+timed site_offers_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_site_offers.cpp build-linux/descriptor.o -o build-linux/test_site_offers
 timed site_offers_run build-linux/test_site_offers
-timed content_kind_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_content_kind.cpp -o build-linux/test_content_kind
+timed content_kind_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_content_kind.cpp -o build-linux/test_content_kind
 timed content_kind_run build-linux/test_content_kind
-timed rar_catalog_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_rar_catalog.cpp -o build-linux/test_rar_catalog
+timed rar_catalog_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_rar_catalog.cpp -o build-linux/test_rar_catalog
 timed rar_catalog_run build-linux/test_rar_catalog
-timed cue_sheet_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_cue_sheet.cpp -o build-linux/test_cue_sheet
+timed cue_sheet_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_cue_sheet.cpp -o build-linux/test_cue_sheet
 timed cue_sheet_run build-linux/test_cue_sheet
-timed thread_name_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_thread_name.cpp -o build-linux/test_thread_name
+timed thread_name_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_thread_name.cpp -o build-linux/test_thread_name
 timed thread_name_run build-linux/test_thread_name
-timed job_accounting_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_job_accounting.cpp -o build-linux/test_job_accounting
+timed job_accounting_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_job_accounting.cpp -o build-linux/test_job_accounting
 timed job_accounting_run build-linux/test_job_accounting
-timed track_range_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_track_range.cpp -o build-linux/test_track_range
+timed track_range_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_track_range.cpp -o build-linux/test_track_range
 timed track_range_run build-linux/test_track_range
-timed range_retry_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_range_retry.cpp -o build-linux/test_range_retry
+timed range_retry_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_range_retry.cpp -o build-linux/test_range_retry
 timed range_retry_run build-linux/test_range_retry
 # Archive range windows and member cache (previously never built in CI).
-timed archive_range_policy_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_archive_range_policy.cpp -o build-linux/test_archive_range_policy
+timed archive_range_policy_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_archive_range_policy.cpp -o build-linux/test_archive_range_policy
 timed archive_range_policy_run build-linux/test_archive_range_policy
-timed fetch_gate_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_fetch_gate.cpp -o build-linux/test_fetch_gate
+timed fetch_gate_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_fetch_gate.cpp -o build-linux/test_fetch_gate
 timed fetch_gate_run build-linux/test_fetch_gate
-timed span_cache_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_span_cache.cpp -o build-linux/test_span_cache
+timed span_cache_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_span_cache.cpp -o build-linux/test_span_cache
 timed span_cache_run build-linux/test_span_cache
-timed prefs_layout_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_prefs_layout.cpp -o build-linux/test_prefs_layout
+timed prefs_layout_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_prefs_layout.cpp -o build-linux/test_prefs_layout
 timed prefs_layout_run build-linux/test_prefs_layout
-timed session_linger_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_session_linger.cpp -o build-linux/test_session_linger
+timed session_linger_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_session_linger.cpp -o build-linux/test_session_linger
 timed session_linger_run build-linux/test_session_linger
-timed link_reuse_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_link_reuse.cpp -o build-linux/test_link_reuse
+timed link_reuse_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_link_reuse.cpp -o build-linux/test_link_reuse
 timed link_reuse_run build-linux/test_link_reuse
-timed sqlite_config_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I build-linux/sqlite native/test_sqlite_config.cpp build-linux/sqlite3.o -o build-linux/test_sqlite_config
+timed sqlite_config_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I build-linux/sqlite native/test_sqlite_config.cpp build-linux/sqlite3.o -o build-linux/test_sqlite_config
 timed sqlite_config_run build-linux/test_sqlite_config
-timed heal_settle_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_heal_settle.cpp -o build-linux/test_heal_settle
+timed heal_settle_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_heal_settle.cpp -o build-linux/test_heal_settle
 timed heal_settle_run build-linux/test_heal_settle
-timed log_histogram_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_log_histogram.cpp -o build-linux/test_log_histogram
+timed log_histogram_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_log_histogram.cpp -o build-linux/test_log_histogram
 timed log_histogram_run build-linux/test_log_histogram
-timed start_stats_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_stats.cpp -o build-linux/test_start_stats
+timed start_stats_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_stats.cpp -o build-linux/test_start_stats
 timed start_stats_run build-linux/test_start_stats
-timed stats_chart_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_stats_chart.cpp -o build-linux/test_stats_chart
+timed stats_chart_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_stats_chart.cpp -o build-linux/test_stats_chart
 timed stats_chart_run build-linux/test_stats_chart
-timed search_layout_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_search_layout.cpp -o build-linux/test_search_layout
+timed search_layout_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_search_layout.cpp -o build-linux/test_search_layout
 timed search_layout_run build-linux/test_search_layout
-timed stats_view_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_stats_view.cpp -o build-linux/test_stats_view
+timed stats_view_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_stats_view.cpp -o build-linux/test_stats_view
 timed stats_view_run build-linux/test_stats_view
-timed sparse_histogram_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_sparse_histogram.cpp -o build-linux/test_sparse_histogram
+timed sparse_histogram_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_sparse_histogram.cpp -o build-linux/test_sparse_histogram
 timed sparse_histogram_run build-linux/test_sparse_histogram
-timed user_paths_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_user_paths.cpp -o build-linux/test_user_paths
+timed user_paths_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_user_paths.cpp -o build-linux/test_user_paths
 timed user_paths_run build-linux/test_user_paths
-timed request_pacer_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_request_pacer.cpp -o build-linux/test_request_pacer
+timed request_pacer_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_request_pacer.cpp -o build-linux/test_request_pacer
 timed request_pacer_run build-linux/test_request_pacer
-timed playback_headroom_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_playback_headroom.cpp -o build-linux/test_playback_headroom
+timed playback_headroom_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_playback_headroom.cpp -o build-linux/test_playback_headroom
 timed playback_headroom_run build-linux/test_playback_headroom
-timed start_path_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_path.cpp -o build-linux/test_start_path
+timed start_path_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_path.cpp -o build-linux/test_start_path
 timed start_path_run build-linux/test_start_path
-timed connection_reuse_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_connection_reuse.cpp -o build-linux/test_connection_reuse
+timed connection_reuse_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_connection_reuse.cpp -o build-linux/test_connection_reuse
 timed connection_reuse_run build-linux/test_connection_reuse
-timed start_timeline_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_timeline.cpp -o build-linux/test_start_timeline
+timed start_timeline_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_timeline.cpp -o build-linux/test_start_timeline
 timed start_timeline_run build-linux/test_start_timeline
-timed art_queue_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_art_queue.cpp -o build-linux/test_art_queue
+timed art_queue_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_art_queue.cpp -o build-linux/test_art_queue
 timed art_queue_run build-linux/test_art_queue
-timed cover_fit_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_cover_fit.cpp -o build-linux/test_cover_fit
+timed cover_fit_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_cover_fit.cpp -o build-linux/test_cover_fit
 timed cover_fit_run build-linux/test_cover_fit
-timed page_cover_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_page_cover.cpp -o build-linux/test_page_cover
+timed page_cover_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_page_cover.cpp -o build-linux/test_page_cover
 timed page_cover_run build-linux/test_page_cover
-timed art_policy_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_art_policy.cpp -o build-linux/test_art_policy
+timed art_policy_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_art_policy.cpp -o build-linux/test_art_policy
 timed art_policy_run build-linux/test_art_policy
-timed id3_tags_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_id3_tags.cpp -o build-linux/test_id3_tags
+timed id3_tags_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_id3_tags.cpp -o build-linux/test_id3_tags
 timed id3_tags_run build-linux/test_id3_tags
-timed link_estimate_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_link_estimate.cpp -o build-linux/test_link_estimate
+timed link_estimate_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_link_estimate.cpp -o build-linux/test_link_estimate
 timed link_estimate_run build-linux/test_link_estimate
-timed stream_policy_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_stream_policy.cpp -o build-linux/test_stream_policy
+timed stream_policy_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_stream_policy.cpp -o build-linux/test_stream_policy
 timed stream_policy_run build-linux/test_stream_policy
-timed http3_policy_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_http3_policy.cpp -o build-linux/test_http3_policy
+timed http3_policy_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_http3_policy.cpp -o build-linux/test_http3_policy
 timed http3_policy_run build-linux/test_http3_policy
-timed fetched_ranges_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_fetched_ranges.cpp -o build-linux/test_fetched_ranges
+timed fetched_ranges_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_fetched_ranges.cpp -o build-linux/test_fetched_ranges
 timed fetched_ranges_run build-linux/test_fetched_ranges
-timed mega_pieces_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_mega_pieces.cpp -o build-linux/test_mega_pieces
+timed mega_pieces_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_mega_pieces.cpp -o build-linux/test_mega_pieces
 timed mega_pieces_run build-linux/test_mega_pieces
-timed release_selection_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_release_selection.cpp -o build-linux/test_release_selection
+timed release_selection_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_release_selection.cpp -o build-linux/test_release_selection
 timed release_selection_run build-linux/test_release_selection
-timed host_gate_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_host_gate.cpp -o build-linux/test_host_gate
+timed host_gate_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_host_gate.cpp -o build-linux/test_host_gate
 timed host_gate_run build-linux/test_host_gate
-timed art_sources_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
+timed art_sources_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
-timed flac_frames_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
+timed flac_frames_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
 timed flac_frames_run build-linux/test_flac_frames
-timed flac_seek_points_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_seek_points.cpp -o build-linux/test_flac_seek_points
+timed flac_seek_points_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_seek_points.cpp -o build-linux/test_flac_seek_points
 timed flac_seek_points_run build-linux/test_flac_seek_points
 # Archive-inspection parity harness (ZIP + head probe); previously never compiled, so always skipped.
-timed archive_inspection_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/test_archive_inspection
+timed archive_inspection_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_archive_inspection.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o "${unrar_objects[@]}" -lz -lcrypto -o build-linux/test_archive_inspection
 export DOUJINSTYLE_TEST_ARCHIVE_INSPECTION="$PWD/build-linux/test_archive_inspection"
 # Published-reference input fixture (descriptor tests + member resolution); previously never built, so skipped.
-timed input_fixture_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_descriptor.cpp build-linux/descriptor.o -o build-linux/input_fixture
+timed input_fixture_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_descriptor.cpp build-linux/descriptor.o -o build-linux/input_fixture
 timed input_fixture_run build-linux/input_fixture
 export DOUJINSTYLE_TEST_INPUT_FIXTURE="$PWD/build-linux/input_fixture"
 # Historical negative control: compile the same test against the exact merged
@@ -224,7 +228,7 @@ if git cat-file -e "$wire_baseline:native/site_offers.hpp" 2>/dev/null; then
   { printf '%s\n' '#include "site_discovery.hpp"' 'namespace doujin::discovery { using Json = nlohmann::ordered_json; }'
     git show "$wire_baseline:native/site_offers.hpp"; } > build-linux/wire-baseline/site_offers.hpp
   cp native/test_site_offers.cpp build-linux/wire-baseline/test_site_offers.cpp
-  timed site_offers_baseline_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native build-linux/wire-baseline/test_site_offers.cpp build-linux/descriptor.o -o build-linux/wire-baseline/test_site_offers
+  timed site_offers_baseline_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native build-linux/wire-baseline/test_site_offers.cpp build-linux/descriptor.o -o build-linux/wire-baseline/test_site_offers
   baseline_rc=0
   build-linux/wire-baseline/test_site_offers --wire-contract > build-linux/wire-baseline/result.log 2>&1 || baseline_rc=$?
   cat build-linux/wire-baseline/result.log
@@ -240,16 +244,16 @@ else
   echo 'Historical wire baseline unavailable (shallow local checkout); current contract executed'
 fi
 # Index re-probe eligibility (previously only exercised through the Windows worker IPC test).
-timed catalog_index_plan_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_index_plan.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_index_plan
+timed catalog_index_plan_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_index_plan.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_index_plan
 timed catalog_index_plan_run build-linux/test_catalog_index_plan
-timed site_search_job_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_site_search_job.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_site_search_job
+timed site_search_job_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_site_search_job.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_site_search_job
 timed site_search_job_run build-linux/test_site_search_job
 # Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
-timed measured_seek_maps_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
+timed measured_seek_maps_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
 timed measured_seek_maps_run build-linux/test_measured_seek_maps
-timed audio_bitrate_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_audio_bitrate.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_audio_bitrate
+timed audio_bitrate_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_audio_bitrate.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_audio_bitrate
 timed audio_bitrate_run build-linux/test_audio_bitrate
-timed release_date_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_release_date.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_release_date
+timed release_date_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_release_date.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_release_date
 timed release_date_run build-linux/test_release_date
 # Tests linked against the catalog, descriptor and archive objects; every failure is listed, then the run fails.
 linked_failures=()
@@ -308,12 +312,12 @@ if (( ${#linked_failures[@]} )); then
   exit 1
 fi
 # Hand matchers that replaced std::regex, checked against the former regexes (test-only oracles).
-timed hand_matchers_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O1 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_hand_matchers.cpp -o build-linux/test_hand_matchers
+timed hand_matchers_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O1 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_hand_matchers.cpp -o build-linux/test_hand_matchers
 timed hand_matchers_run build-linux/test_hand_matchers
-timed decoder_budget_compile "$CXX" "${san[@]}" -Wshadow -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I native native/test_mp3_startup.cpp -o build-linux/test_decoder_io_budget
+timed decoder_budget_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -I native native/test_mp3_startup.cpp -o build-linux/test_decoder_io_budget
 timed decoder_budget_contract build-linux/test_decoder_io_budget
 for contract in catalog_search_frontend catalog_chart_frontend catalog_explicit_job_frontend; do
-  timed "${contract}_compile" "$CXX" "${san[@]}" -Wshadow -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite "native/test_${contract}.cpp" build-linux/sqlite3.o -o "build-linux/test_${contract}"
+  timed "${contract}_compile" "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite "native/test_${contract}.cpp" build-linux/sqlite3.o -o "build-linux/test_${contract}"
   timed "${contract}_run" "build-linux/test_${contract}"
 done
 timed catalog_index_corpus_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_index_corpus.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_index_corpus
@@ -352,6 +356,6 @@ fi
 echo "PYTHON-GUARD existing_python_files=$(wc -l < tools/python_files.txt) added=0 launch_sites=1"
 # Time-boxed libFuzzer smoke of the archive/CUE/FLAC/descriptor/UnRAR parsers (CI runners only;
 # the pinned fuzz runtime is privately unpacked, see tools/fuzz_portable.sh).
-if [[ -n "${RUNNER_TEMP:-}" ]]; then
+if [[ -n "${RUNNER_TEMP:-}" && "${PORTABLE_COVERAGE:-0}" != 1 ]]; then
   timed fuzz_smoke env CXX="$CXX" PYTHON="$PYTHON" tools/fuzz_portable.sh
 fi

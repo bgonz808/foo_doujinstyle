@@ -182,6 +182,12 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         analysis = (ROOT / "analyze_native.py").read_text(encoding="utf-8")
         self.assertIn('"-Wall", "-Wextra", "-Wpedantic", "-Werror"', analysis)
 
+    def test_every_portable_test_is_built_for_coverage(self):
+        # USER DECISION 2026-12-07 (#42): coverage measures what every test exercises, not the worker alone.
+        script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
+        strict = [line for line in script.splitlines() if "-Wextra" in line]
+        self.assertEqual([line[:80] for line in strict if "coverage_flags" not in line and '"${flags[@]}"' not in line], [])
+
     def test_portable_sqlite_is_compiled_once(self):
         script = (ROOT.parent / "tools/test_portable.sh").read_text(encoding="utf-8")
         self.assertEqual(script.count("native/sqlite_amalgamation.c"), 1)
