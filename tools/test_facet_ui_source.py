@@ -9,7 +9,9 @@ SEARCH = Path(__file__).resolve().parents[1] / "native" / "search.cpp"
 class FacetClearSourceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.code = SEARCH.read_text(encoding="utf-8")
+        # search.cpp and the parts split out of it (search__*.hpp, #166).
+        cls.code = "".join(p.read_text(encoding="utf-8")
+                           for p in (SEARCH, *sorted(SEARCH.parent.glob("search__*.hpp"))))
 
     def test_facet_clear_ids_are_distinct(self):
         m = re.search(r"id_sort_label\s*=\s*144,\s*id_tag_clear\s*=\s*145,\s*id_format_clear\s*=\s*146", self.code)

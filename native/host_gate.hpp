@@ -4,10 +4,13 @@
 // with Retry-After) and grows back by one per success. Times are seconds on one steady clock.
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 #include <string_view>
@@ -38,9 +41,38 @@ public:
     explicit Gate(Settings settings = {}) : settings_(settings) {}
 
     void configure(const Settings& settings) {
-        std::lock_guard lock(mutex_);
-        settings_ = settings;
-        for (auto& [key, host] : hosts_) host.limit = std::min(host.limit, settings_.connections);
+        {
+            std::lock_guard lock(mutex_);
+            settings_ = settings;
+            for (auto& [key, host] : hosts_) host.limit = std::min(host.limit, settings_.connections);
+        }
+        changed_.notify_all();
+    }
+
+    // Seconds on the steady clock every time here is measured on.
+    static double now() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // Takes a slot, asleep until one can be had: a slot frees, the host's delay ends, or `grace` seconds have
+    // passed (then past the cap, never past the host's delay). False when a stop request ended the wait.
+    bool acquire(const std::string& key, const std::stop_token& stop, double grace = 5) {
+        std::unique_lock lock(mutex_);
+        const auto began = now();
+        const auto free = [&] {
+            const auto at = now();
+            const auto& host = state(key);
+            return at >= host.resume_at && (host.open < host.limit || at - began >= grace);
+        };
+        while (!free()) {
+            const auto at = now();
+            const auto resume = state(key).resume_at;
+            const auto until = at < resume ? resume : began + grace;
+            changed_.wait_for(lock, stop, std::chrono::duration<double>(until - at), free);
+            if (stop.stop_requested() && !free()) return false;
+        }
+        ++state(key).open;
+        return true;
     }
 
     // `over_cap`: the caller has waited long enough to go past the cap (never past the host's delay).
@@ -53,9 +85,12 @@ public:
     }
 
     void release(const std::string& key) {
-        std::lock_guard lock(mutex_);
-        auto& host = state(key);
-        if (host.open) --host.open;
+        {
+            std::lock_guard lock(mutex_);
+            auto& host = state(key);
+            if (host.open) --host.open;
+        }
+        changed_.notify_all();
     }
 
     void rate_limited(const std::string& key, std::optional<double> retry_after, double now) {
@@ -71,10 +106,13 @@ public:
     }
 
     void succeeded(const std::string& key) {
-        std::lock_guard lock(mutex_);
-        auto& host = state(key);
-        host.limit = std::min(host.limit + 1, settings_.connections);
-        host.backoff = 0;
+        {
+            std::lock_guard lock(mutex_);
+            auto& host = state(key);
+            host.limit = std::min(host.limit + 1, settings_.connections);
+            host.backoff = 0;
+        }
+        changed_.notify_all();
     }
 
     std::size_t limit(const std::string& key) {
@@ -115,6 +153,7 @@ private:
     }
 
     std::mutex mutex_;
+    std::condition_variable_any changed_;  // a slot may now be had: a release, a raised limit, new settings
     Settings settings_;
     std::map<std::string, Host> hosts_;
 };
