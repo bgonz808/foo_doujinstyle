@@ -90,4 +90,11 @@ inline std::wstring expand(std::wstring_view text,
 inline std::wstring stored(std::wstring_view path, std::wstring_view default_path) {
     return same_path(path, default_path) ? std::wstring{} : std::wstring(path);
 }
+
+// The default folder for published tracks: the Music folder for an installed player; inside the plugin's profile
+// folder for a portable one (which keeps what is its own in its own folder) or when there is no Music folder.
+inline std::wstring default_tracks(bool portable, std::wstring_view music, std::wstring_view profile_data) {
+    if (portable || music.empty()) return std::wstring(detail::trimmed(profile_data)) + L"\\Tracks";
+    return std::wstring(detail::trimmed(music)) + L"\\DoujinStyle";
+}
 }  // namespace doujin::paths
