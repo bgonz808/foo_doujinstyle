@@ -18,4 +18,20 @@ int main() {
     assert(delay(1) == std::chrono::milliseconds(250));
     assert(delay(2) == std::chrono::milliseconds(500));
     assert(delay(5) == std::chrono::milliseconds(2000) && delay(30) == std::chrono::milliseconds(2000));
+
+    // Timeouts (#193). A request with no retry after it keeps the full limits. Where retries follow, early attempts
+    // give up sooner on a connection that does not open or a response that does not begin, and the last attempt
+    // has the full limits again, so nothing that succeeded before fails now.
+    assert(timeouts(1, 1) == full_timeouts);
+    assert(timeouts(max_attempts, max_attempts) == full_timeouts);
+    const auto first = timeouts(1, max_attempts), second = timeouts(2, max_attempts);
+    assert(first.connect_ms == 500 && second.connect_ms == 1000);
+    assert(first.first_byte_ms == 2000 && second.first_byte_ms == 4000);
+    assert(second.first_byte_ms <= full_timeouts.first_byte_ms);
+    // Only the wait for a connection and for the response to begin shortens: once bytes arrive, the limit on a
+    // pause between them is the full one on every attempt.
+    assert(first.receive_ms == full_timeouts.receive_ms && second.receive_ms == full_timeouts.receive_ms);
+    assert(first.resolve_ms == full_timeouts.resolve_ms && first.send_ms == full_timeouts.send_ms);
+    // An attempt number past the end, or zero, is never shorter than the full limits.
+    assert(timeouts(max_attempts + 1, max_attempts) == full_timeouts && timeouts(0, 0) == full_timeouts);
 }
