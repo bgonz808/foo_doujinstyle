@@ -150,4 +150,40 @@ int main() {
         assert(choose_lane(100, {200, 900}, LaneSpan{50, 300}) == LaneChoice::resumed);
         assert(choose_lane(10, {200, 900}, LaneSpan{50, 300}) == LaneChoice::rebuild);
     }
+    {
+        // Several resumed lanes (#199): the one that serves a read is the furthest along of those that keep it.
+        using doujin::best_resumed;
+        using doujin::LaneSpan;
+        const std::optional<LaneSpan> none[]{std::nullopt, std::nullopt};
+        assert(!best_resumed(100, none));
+        const std::optional<LaneSpan> playing_and_head[]{LaneSpan{24'000'000, 24'500'000}, LaneSpan{0, 4096}};
+        assert(best_resumed(24'600'000, playing_and_head) == 0u);  // playback keeps its own
+        assert(best_resumed(389, playing_and_head) == 1u);         // the head reader its own
+        const std::optional<LaneSpan> only_playing[]{LaneSpan{24'000'000, 24'500'000}, std::nullopt};
+        assert(!best_resumed(389, only_playing));
+
+        // A rebuilt lane takes the place of the lane its reader was on; a reader with none takes an empty place,
+        // else the one used longest ago. A reader re-reading the head therefore never takes playback's lane.
+        using doujin::lane_to_replace;
+        const std::uint64_t empty_second[]{7, 0};
+        assert(lane_to_replace(std::nullopt, empty_second) == 1u);
+        const std::uint64_t playback_recent[]{90, 40};
+        assert(lane_to_replace(std::nullopt, playback_recent) == 1u);
+        const std::uint64_t playback_first_recent[]{40, 90};
+        assert(lane_to_replace(std::nullopt, playback_first_recent) == 0u);
+        assert(lane_to_replace(std::size_t{0}, playback_recent) == 0u);  // a seek moves the reader's own lane
+
+        // The first bytes of a member stay in memory once inflated: a read inside them needs no lane.
+        doujin::MemberHead head(8);
+        assert(!head.covers(0, 4));
+        const unsigned char first[]{1, 2, 3, 4, 5}, more[]{6, 7, 8, 9, 10}, skipped[]{99};
+        head.inflated(0, first);
+        assert(head.covers(0, 5) && !head.covers(3, 6));
+        head.inflated(9, skipped);  // not the next bytes: ignored
+        head.inflated(5, more);     // kept up to the limit
+        assert(head.covers(0, 8) && !head.covers(0, 9));
+        unsigned char out[3]{};
+        head.read(4, out, 3);
+        assert(out[0] == 5 && out[1] == 6 && out[2] == 7);
+    }
 }
