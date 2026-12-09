@@ -243,6 +243,9 @@ private:
             bool restored = false;
             std::uint64_t restore_ns = 0;
             if (behind || (point && point->output > lane->ready + block_size)) {
+                // Artwork and tag probes give way: past a few restarts from the start they fail, and playback reads on.
+                if (!point && klass == doujin::ReadClass::metadata && !metadata_restarts_.allow().print)
+                    throw IoBudgetExceeded("A metadata reader restarted the member's decompressor too often");
                 const auto prior_input = lane->fetched;
                 // A reader's rebuilt lane replaces its own, never the lane another reader is on.
                 auto& place = resumed_[doujin::lane_to_replace(own, resumed_used_)];
@@ -374,6 +377,7 @@ private:
     std::array<std::uint64_t, 2> resumed_used_{};  // 0: empty
     std::uint64_t lane_uses_ = 0;
     doujin::MemberHead head_{member_head_keep};
+    doujin::log_limit::Limiter metadata_restarts_{8, std::chrono::seconds(10)};
     std::uint64_t logged_distant_read_ = 0;
     std::atomic<std::uint8_t> format_{static_cast<std::uint8_t>(doujin::stats::Format::other)};
     std::array<std::atomic<std::uint64_t>, 4> distant_{};  // distant reads by category
