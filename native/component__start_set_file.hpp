@@ -33,7 +33,10 @@ public:
     t_filesize get_position(abort_callback&) override { return reader_.position(); }
     void seek(t_filesize at, abort_callback& abort) override {
         abort.check();
-        if (!inner_->can_seek()) throw exception_io_object_not_seekable();
+        if (!inner_->can_seek()) {
+            inner_->seek(at, abort);  // the file underneath refuses, and records why
+            throw exception_io_object_not_seekable();
+        }
         if (at > size_) throw exception_io_seek_out_of_range();
         reader_.seek(at);
     }
