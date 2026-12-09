@@ -1,9 +1,13 @@
 #pragma once
 
 // Most specific first: embedded, the track's folder, folders above it, then the release page.
+#include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace doujin::art_policy {
 
@@ -46,4 +50,38 @@ inline std::optional<std::uint32_t> long_side(std::string_view bytes) {
 inline bool replaces(std::optional<std::uint32_t> current, std::optional<std::uint32_t> candidate) {
     return current && candidate && *current < floor_px && *candidate >= 2 * *current;
 }
+
+// Lookups that found no picture, so the same question is not put to the archive again while it is remembered.
+class Misses {
+public:
+    using Clock = std::chrono::steady_clock;
+    static constexpr std::chrono::seconds none_for{300}, failed_for{30};
+
+    void remember(const std::string& key, bool failed, Clock::time_point now = Clock::now()) {
+        if (key.empty()) return;
+        const std::lock_guard lock(mutex_);
+        if (until_.size() >= 4096) until_.clear();
+        until_[key] = now + (failed ? failed_for : none_for);
+    }
+    bool known(const std::string& key, Clock::time_point now = Clock::now()) {
+        const std::lock_guard lock(mutex_);
+        const auto found = until_.find(key);
+        if (found == until_.end()) return false;
+        if (found->second <= now) {
+            until_.erase(found);
+            return false;
+        }
+        ++answered_;
+        return true;
+    }
+    std::uint64_t answered() const {
+        const std::lock_guard lock(mutex_);
+        return answered_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::unordered_map<std::string, Clock::time_point> until_;
+    std::uint64_t answered_ = 0;
+};
 }  // namespace doujin::art_policy
