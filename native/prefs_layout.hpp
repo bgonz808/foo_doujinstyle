@@ -6,6 +6,10 @@
 // function places every control, for creation and for resizing alike.
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
 
 namespace doujin::prefs_layout {
 
@@ -72,5 +76,26 @@ inline std::array<Box, slot_count> place(int width, int height) {
     b[stats_plot] = {margin, y, right, std::max(y, height - bottom_margin)};
     return b;
 }
+
+// A list entry's marks: nothing recorded under it, or its count grew since the last look.
+struct EntryMark {
+    bool empty = false, grew = false;
+};
+
+// Marks for a list's entries from their counts at the last look and now (no value: an entry that is not counted).
+inline std::vector<EntryMark> mark_entries(std::span<const std::optional<std::uint64_t>> before,
+                                           std::span<const std::optional<std::uint64_t>> now) {
+    std::vector<EntryMark> marks(now.size());
+    for (std::size_t index = 0; index < now.size(); ++index) {
+        const auto count = now[index];
+        if (!count) continue;
+        const auto was = index < before.size() ? before[index] : std::nullopt;
+        marks[index] = {*count == 0, was && *count > *was};
+    }
+    return marks;
+}
+
+// One colour channel `percent` of the way from `from` to `to`.
+inline int blend(int from, int to, int percent) { return from + (to - from) * percent / 100; }
 
 }  // namespace doujin::prefs_layout

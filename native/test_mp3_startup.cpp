@@ -97,4 +97,12 @@ int main() {
     assert(!meta.rejected());
     assert(meta.allow_read(far, 128));
     assert(!meta.allow_read(0, start));
+
+    // A decoder that seeks on the sequential stream (which cannot seek): that attempt does not fit it, so it counts
+    // as rejected and the ladder goes on to the ordinary open instead of failing the track.
+    DecoderIoBudget stream(doujin::startup_limits(MemberStorage::compressed));
+    assert(!stream.rejected());
+    stream.refuse_stream_seek();
+    assert(stream.rejected());
+    assert(doujin::next_startup_mode(doujin::StartupMode::sequential) == doujin::StartupMode::unbounded);
 }

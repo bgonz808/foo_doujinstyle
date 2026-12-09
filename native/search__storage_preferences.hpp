@@ -93,7 +93,13 @@ private:
                     self->callback_->on_state_changed();
                 if (id == id_bangumi && HIWORD(wp) == BN_CLICKED) self->callback_->on_state_changed();
                 if (is_list(id) && HIWORD(wp) == CBN_SELCHANGE) self->refilter();
+                if (is_list(id) && HIWORD(wp) == CBN_DROPDOWN) self->look(id, true);
             }
+            if (msg == WM_DRAWITEM && lp && is_list(static_cast<int>(wp))) {
+                self->draw_entry(*reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
+                return TRUE;
+            }
+            if (msg == WM_TIMER && wp == stats_timer && self->ready_) self->look_at_open_lists();
             if (msg == WM_TIMER && wp == stats_timer && self->ready_) self->refresh();
             if (msg == WM_DESTROY) KillTimer(window, stats_timer);
             if (msg == WM_DESTROY && self->folder_icon_) {
@@ -143,6 +149,11 @@ private:
     };
     // Drop-down lists are created taller than their row: the extra is the opened list.
     static constexpr int list_extra = 96;
+    static constexpr std::array list_ids{id_stats_kind, id_stats_host, id_stats_storage, id_stats_format, id_stats_window};
+    static std::size_t list_slot(int id) {
+        const auto found = std::ranges::find(list_ids, id);
+        return found == list_ids.end() ? 0 : static_cast<std::size_t>(found - list_ids.begin());
+    }
     static bool is_list(int id) {
         return id == id_stats_kind || id == id_stats_host || id == id_stats_storage || id == id_stats_format ||
                id == id_stats_window;
@@ -207,7 +218,8 @@ private:
         const auto list = [&](int id, doujin::prefs_layout::Slot slot, std::initializer_list<const wchar_t*> items) {
             auto box = boxes[slot];
             box.bottom += list_extra;
-            const auto child = make_control(window_, L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, id,
+            const auto child = make_control(window_, L"COMBOBOX", L"",
+                                            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS, id,
                                             {box.left, box.top, box.right, box.bottom});
             SendMessageW(child, WM_SETFONT, SendMessageW(window_, WM_GETFONT, 0, 0), TRUE);
             for (const auto* item : items) SendMessageW(child, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
@@ -235,6 +247,7 @@ private:
         if (filter_font_)
             for (const int id : {id_stats_kind, id_stats_host, id_stats_storage, id_stats_format, id_stats_window})
                 SendDlgItemMessageW(window_, id, WM_SETFONT, reinterpret_cast<WPARAM>(filter_font_), FALSE);
+        match_list_heights();
         StatsChart::create(window_, id_stats_chart, &chart_);
         hooks_.AddDialogWithControls(window_);
         chart_.dark = static_cast<bool>(hooks_);
@@ -265,6 +278,102 @@ private:
         chart_.filters_changed();  // a new slice: re-read and fit its data
         InvalidateRect(GetDlgItem(window_, id_stats_chart), nullptr, FALSE);
         chart_.describe();
+    }
+
+    // The lists draw their own entries; their row heights are a system list's with the same font.
+    void match_list_heights() {
+        const auto probe = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | CBS_DROPDOWNLIST, 0, 0, 10, 100, window_, nullptr,
+                                           core_api::get_my_instance(), nullptr);
+        if (!probe) return;
+        SendMessageW(probe, WM_SETFONT, SendDlgItemMessageW(window_, id_stats_kind, WM_GETFONT, 0, 0), FALSE);
+        const auto field = SendMessageW(probe, CB_GETITEMHEIGHT, static_cast<WPARAM>(-1), 0);
+        const auto row = SendMessageW(probe, CB_GETITEMHEIGHT, 0, 0);
+        DestroyWindow(probe);
+        for (const int id : list_ids) {
+            if (field != CB_ERR) SendDlgItemMessageW(window_, id, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), field);
+            if (row != CB_ERR) SendDlgItemMessageW(window_, id, CB_SETITEMHEIGHT, 0, row);
+        }
+    }
+
+    // What each entry of a list would show under the other lists' choices.
+    std::vector<std::optional<std::uint64_t>> count_entries(int id) {
+        using namespace doujin::stats;
+        const auto items = SendDlgItemMessageW(window_, id, CB_GETCOUNT, 0, 0);
+        std::vector<std::optional<std::uint64_t>> counts(items > 0 ? static_cast<std::size_t>(items) : 0);
+        for (std::size_t item = 0; item < counts.size(); ++item) {
+            auto view = chart_.what;
+            auto slice = chart_.slice;
+            const auto choice = static_cast<int>(item);
+            if (id == id_stats_kind) view = static_cast<StatsChart::What>(choice);
+            if (id == id_stats_host) slice.host = choice > 0 ? std::optional<Host>(static_cast<Host>(choice - 1)) : std::nullopt;
+            if (id == id_stats_storage)
+                slice.storage = choice > 0 ? std::optional<Storage>(static_cast<Storage>(choice - 1)) : std::nullopt;
+            if (id == id_stats_format)
+                slice.format = choice > 0 ? std::optional<Format>(static_cast<Format>(choice - 1)) : std::nullopt;
+            if (id == id_stats_window) slice.recent_only = choice == 1;
+            counts[item] = chart_.entries(view, slice);
+        }
+        return counts;
+    }
+
+    // A look at a list's counts: entries with nothing are dimmed, entries that grew since the last look highlighted.
+    void look(int id, bool opened) {
+        auto& list = lists_[list_slot(id)];
+        if (opened) list.counts.clear();
+        auto counts = count_entries(id);
+        auto marks = doujin::prefs_layout::mark_entries(list.counts, counts);
+        const bool changed = !std::ranges::equal(marks, list.marks, [](const auto& a, const auto& b) {
+            return a.empty == b.empty && a.grew == b.grew;
+        });
+        list.counts = std::move(counts);
+        list.marks = std::move(marks);
+        COMBOBOXINFO info{};
+        info.cbSize = sizeof info;
+        if (changed && !opened && GetComboBoxInfo(GetDlgItem(window_, id), &info) && info.hwndList)
+            InvalidateRect(info.hwndList, nullptr, FALSE);
+    }
+
+    void look_at_open_lists() {
+        for (const int id : list_ids)
+            if (SendDlgItemMessageW(window_, id, CB_GETDROPPEDSTATE, 0, 0)) look(id, false);
+    }
+
+    void draw_entry(const DRAWITEMSTRUCT& item) {
+        if (item.itemID == static_cast<UINT>(-1)) return;
+        std::wstring text(static_cast<std::size_t>(std::max<LRESULT>(0, SendMessageW(item.hwndItem, CB_GETLBTEXTLEN, item.itemID, 0))) + 1,
+                          L'\0');
+        const auto length = SendMessageW(item.hwndItem, CB_GETLBTEXT, item.itemID, reinterpret_cast<LPARAM>(text.data()));
+        text.resize(length > 0 ? static_cast<std::size_t>(length) : 0);
+        // The host's colours for a list, as it answers for this control.
+        SendMessageW(window_, WM_CTLCOLORLISTBOX, reinterpret_cast<WPARAM>(item.hDC), reinterpret_cast<LPARAM>(item.hwndItem));
+        auto ink = GetTextColor(item.hDC), behind = GetBkColor(item.hDC);
+        const auto mix = [](COLORREF from, COLORREF to, int percent) {
+            using doujin::prefs_layout::blend;
+            return RGB(blend(GetRValue(from), GetRValue(to), percent), blend(GetGValue(from), GetGValue(to), percent),
+                       blend(GetBValue(from), GetBValue(to), percent));
+        };
+        const bool field = (item.itemState & ODS_COMBOBOXEDIT) != 0;
+        const bool selected = !field && (item.itemState & ODS_SELECTED) != 0;
+        const auto& marks = lists_[list_slot(static_cast<int>(item.CtlID))].marks;
+        const auto mark = !field && item.itemID < marks.size() ? marks[item.itemID] : doujin::prefs_layout::EntryMark{};
+        if (selected) {
+            behind = GetSysColor(COLOR_HIGHLIGHT);
+            ink = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        } else {
+            if (mark.grew) behind = mix(behind, chart_.accent(), 35);
+            if (mark.empty || (item.itemState & ODS_DISABLED)) ink = mix(ink, behind, 55);
+        }
+        if (const auto brush = CreateSolidBrush(behind)) {
+            FillRect(item.hDC, &item.rcItem, brush);
+            DeleteObject(brush);
+        }
+        SetBkMode(item.hDC, TRANSPARENT);
+        SetTextColor(item.hDC, ink);
+        RECT box = item.rcItem;
+        box.left += 3;
+        DrawTextW(item.hDC, text.c_str(), static_cast<int>(text.size()), &box,
+                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (item.itemState & ODS_FOCUS) DrawFocusRect(item.hDC, &item.rcItem);
     }
 
     // Once a second: redraw only when a start was recorded (or the theme changed).
@@ -349,6 +458,11 @@ private:
     HWND tips_ = nullptr;
     HICON folder_icon_ = nullptr;
     HFONT filter_font_ = nullptr;  // the statistics filters' smaller font
+    struct ListLook {
+        std::vector<std::optional<std::uint64_t>> counts;
+        std::vector<doujin::prefs_layout::EntryMark> marks;
+    };
+    std::array<ListLook, 5> lists_;
     bool ready_ = false, failed_ = false;
     preferences_page_callback::ptr callback_;
     fb2k::CCoreDarkModeHooks hooks_;

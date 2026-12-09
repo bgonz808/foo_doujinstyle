@@ -11,7 +11,14 @@ public:
         const auto key = doujin::sha256_key(track_.url + "\n" + track_.referrer + "\n" + track_.member + "\n" +
                                     std::string(reinterpret_cast<const char*>(&what), sizeof what));
         if (auto cached = pictures.lookup(key); cached.is_valid()) return cached;
+        static doujin::art_policy::Misses misses;
+        if (misses.known(key)) throw exception_album_art_not_found();
         if (!core_api::is_main_thread()) {
+            static doujin::log_limit::Limiter probes;
+            if (const auto say = probes.allow(); say.print)
+                console::print(("DoujinStyle: album art lookup reads the archive | " + track_.filename +
+                                doujin::log_limit::suffix(say)).c_str());
+            bool failed = false;
             try {
                 const auto container = track_.member.empty() ? doujin::art::Container::direct
                     : track_.member_data ? doujin::art::Container::member_data : doujin::art::Container::zip;
@@ -63,7 +70,10 @@ public:
                 if (best.is_valid()) return pictures.remember(key, best);
             } catch (const exception_aborted&) {
                 throw;
-            } catch (const std::exception&) {}
+            } catch (const std::exception&) {
+                failed = true;
+            }
+            misses.remember(key, failed);
         }
         throw exception_album_art_not_found();
     }

@@ -37,7 +37,8 @@ public:
     ~DeflatedMember() {
         resource_->reader_closed();
         resource_->end_stream(&prefix_);
-        if (resumed_) resource_->end_stream(resumed_.get());
+        for (const auto& lane : resumed_)
+            if (lane) resource_->end_stream(lane.get());
         resource_->record_saved(tally_);
     }
 
@@ -96,8 +97,18 @@ public:
             worked |= wait_for_lock(lock, abort, "waited for the member's decompressor (another reader)");
             if (distant) distant->wait_ns += elapsed_ns(lock_asked);
             if (failure_) std::rethrow_exception(failure_);
+            if (head_.covers(at, end)) {
+                head_.read(at, static_cast<unsigned char*>(data), wanted);
+                if (from_memory) *from_memory = !worked;
+                if (distant) record_distant(*distant);
+                return wanted;
+            }
             auto* cached = prefix_.contains(at, end, size()) ? &prefix_ : nullptr;
-            if (!cached && resumed_ && resumed_->contains(at, end, size())) cached = resumed_.get();
+            for (std::size_t slot = 0; !cached && slot < resumed_.size(); ++slot)
+                if (resumed_[slot] && resumed_[slot]->contains(at, end, size())) {
+                    cached = resumed_[slot].get();
+                    resumed_used_[slot] = ++lane_uses_;
+                }
             if (cached) {
                 cached->store.read(at - cached->first, static_cast<unsigned char*>(data), wanted);
                 if (from_memory) *from_memory = !worked;
@@ -203,8 +214,14 @@ private:
     Lane& lane_for(std::uint64_t at, abort_callback& abort, std::optional<DistantRead>* distant = nullptr,
                    doujin::ReadClass klass = doujin::ReadClass::interactive) {
         const auto span = [](const Lane& lane) { return doujin::LaneSpan{lane.kept_first(), lane.ready}; };
-        const auto choice = doujin::choose_lane(at, span(prefix_), resumed_ ? std::optional(span(*resumed_)) : std::nullopt);
-        auto* lane = choice == doujin::LaneChoice::resumed ? resumed_.get() : &prefix_;
+        std::array<std::optional<doujin::LaneSpan>, 2> spans;
+        for (std::size_t slot = 0; slot < resumed_.size(); ++slot)
+            if (resumed_[slot]) spans[slot] = span(*resumed_[slot]);
+        auto own = doujin::best_resumed(at, spans);
+        const auto choice = doujin::choose_lane(at, span(prefix_), own ? spans[*own] : std::nullopt);
+        if (choice != doujin::LaneChoice::resumed) own.reset();
+        auto* lane = own ? resumed_[*own].get() : &prefix_;
+        if (own) resumed_used_[*own] = ++lane_uses_;
         const bool behind = choice == doujin::LaneChoice::rebuild;  // no lane keeps `at` any more
         // Preserve both the sequential prefix and one recent seek region for other readers.
         if (behind || (api_.supports_checkpoints() && at > lane->ready + block_size)) {
@@ -226,18 +243,27 @@ private:
             bool restored = false;
             std::uint64_t restore_ns = 0;
             if (behind || (point && point->output > lane->ready + block_size)) {
+                // Artwork and tag probes give way: past a few restarts from the start they fail, and playback reads on.
+                if (!point && klass == doujin::ReadClass::metadata && !metadata_restarts_.allow().print)
+                    throw IoBudgetExceeded("A metadata reader restarted the member's decompressor too often");
                 const auto prior_input = lane->fetched;
-                if (resumed_) resource_->end_stream(resumed_.get());
+                // A reader's rebuilt lane replaces its own, never the lane another reader is on.
+                auto& place = resumed_[doujin::lane_to_replace(own, resumed_used_)];
+                if (place) resource_->end_stream(place.get());
                 const auto restore_began = std::chrono::steady_clock::now();
-                resumed_ = as_io([&] { return std::make_unique<Lane>(api_, entry_, point, abort); });
+                place = as_io([&] { return std::make_unique<Lane>(api_, entry_, point, abort); });
+                resumed_used_[static_cast<std::size_t>(&place - resumed_.data())] = ++lane_uses_;
                 restore_ns = elapsed_ns(restore_began);
                 if (point && point->input > prior_input) compressed_advance_.fetch_add(point->input - prior_input);
                 ++restore_count_;
-                console::print((point ? "DoujinStyle: restored DEFLATE checkpoint at member byte " + std::to_string(point->output) +
-                                            ", compressed byte " + std::to_string(point->input)
-                                      : "DoujinStyle: re-inflating from the member's start for member byte " +
-                                            std::to_string(at)).c_str());
-                lane = resumed_.get();
+                static doujin::log_limit::Limiter restores, restarts;
+                if (const auto say = (point ? restores : restarts).allow(); say.print)
+                    console::print(((point ? "DoujinStyle: restored DEFLATE checkpoint at member byte " + std::to_string(point->output) +
+                                                 ", compressed byte " + std::to_string(point->input)
+                                           : "DoujinStyle: re-inflating from the member's start for member byte " +
+                                                 std::to_string(at)) +
+                                    " | " + doujin::read_class_name(klass) + " reader" + doujin::log_limit::suffix(say)).c_str());
+                lane = place.get();
                 restored = point != nullptr;
                 if (restored && sticky) doujin::timeline::note_sticky_restore();
                 if (restored && jump && point->output > otherwise) doujin::archive_cursors().saved(point->output - otherwise);
@@ -315,6 +341,7 @@ private:
         if (distant) distant->inflate_ns += elapsed_ns(inflate_began);
         // Publish the output and inflater state together. Cancellation is checked before the next step.
         if (chunk.produced) {
+            if (lane.first == 0) head_.inflated(lane.ready, std::span<const unsigned char>(output.data(), chunk.produced));
             lane.store.commit(chunk.produced);
             lane.ready += chunk.produced;
             doujin::archive_cursors().note_inflated(member_key_, lane.ready);
@@ -345,7 +372,12 @@ private:
     doujin::DeflateApi api_;
     doujin::CheckpointIndex checkpoints_;
     Lane prefix_;
-    std::unique_ptr<Lane> resumed_;
+    // Two readers away from the prefix (playback after a seek, and one other) each keep a lane.
+    std::array<std::unique_ptr<Lane>, 2> resumed_;
+    std::array<std::uint64_t, 2> resumed_used_{};  // 0: empty
+    std::uint64_t lane_uses_ = 0;
+    doujin::MemberHead head_{member_head_keep};
+    doujin::log_limit::Limiter metadata_restarts_{8, std::chrono::seconds(10)};
     std::uint64_t logged_distant_read_ = 0;
     std::atomic<std::uint8_t> format_{static_cast<std::uint8_t>(doujin::stats::Format::other)};
     std::array<std::atomic<std::uint64_t>, 4> distant_{};  // distant reads by category

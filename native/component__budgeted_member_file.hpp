@@ -44,7 +44,10 @@ public:
 
     void seek(t_filesize at, abort_callback& abort) override {
         abort.check();
-        if (!seekable_) throw exception_io_object_not_seekable();
+        if (!seekable_) {
+            budget_.refuse_stream_seek();
+            throw exception_io_object_not_seekable();
+        }
         if (at > entry_.size) throw exception_io_seek_out_of_range();
         if (!budget_.allow_seek(at)) {
             console::print(("DoujinStyle: decoder startup blocked seek to member byte " + std::to_string(at)).c_str());
