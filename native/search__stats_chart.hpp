@@ -103,6 +103,19 @@ public:
         return both;
     }
 
+    // How many samples a view holds under a slice; none for the pages that are not sample counts.
+    std::optional<std::uint64_t> entries(What view, const doujin::stats::Slice& under) {
+        if (view == What::caches || view == What::live) return std::nullopt;
+        const auto shown = what;
+        const auto filtered = slice;
+        what = view;
+        slice = under;
+        const auto count = query().total();
+        what = shown;
+        slice = filtered;
+        return count;
+    }
+
     // A filter changed: the next paint re-reads the data and fits it.
     void filters_changed() {
         data_generation_.reset();
@@ -248,6 +261,10 @@ private:
         return text;
     }
 
+public:
+    COLORREF accent() const { return colors().series[0]; }
+
+private:
     Colors colors() const {
         HIGHCONTRASTW contrast{};
         contrast.cbSize = sizeof contrast;

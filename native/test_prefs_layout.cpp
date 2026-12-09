@@ -4,6 +4,8 @@
 // The rest of the page is the statistics section.
 #include "prefs_layout.hpp"
 #include <cassert>
+#include <cstdint>
+#include <optional>
 
 int main() {
     using namespace doujin::prefs_layout;
@@ -80,4 +82,21 @@ int main() {
     const auto narrow = place(100, 60);
     assert(narrow[catalog_path].right - narrow[catalog_path].left == min_path_width);
     assert(narrow[stats_plot].bottom >= narrow[stats_plot].top);
+
+    // A statistics list's entries: one with nothing recorded is dimmed; one whose count grew since the last look
+    // is highlighted until the next look. An entry that is not counted (no value) is never dimmed.
+    using doujin::prefs_layout::mark_entries;
+    const std::optional<std::uint64_t> before[]{0, 5, 9, std::nullopt}, now[]{0, 6, 9, std::nullopt};
+    const auto marks = mark_entries(before, now);
+    assert(marks.size() == 4);
+    assert(marks[0].empty && !marks[0].grew);
+    assert(!marks[1].empty && marks[1].grew);
+    assert(!marks[2].empty && !marks[2].grew);
+    assert(!marks[3].empty && !marks[3].grew);
+    // The first look has nothing to compare with: nothing is highlighted.
+    const auto first_look = mark_entries({}, now);
+    assert(first_look.size() == 4 && first_look[0].empty && !first_look[1].grew);
+    // The dimmed ink sits between the text and what is behind it.
+    assert(doujin::prefs_layout::blend(0x00, 0xff, 50) == 0x7f || doujin::prefs_layout::blend(0x00, 0xff, 50) == 0x80);
+    assert(doujin::prefs_layout::blend(0x20, 0xe0, 0) == 0x20 && doujin::prefs_layout::blend(0x20, 0xe0, 100) == 0xe0);
 }
