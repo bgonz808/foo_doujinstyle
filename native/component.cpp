@@ -1478,6 +1478,7 @@ class ArtProbeCursor : public file_readonly {
 public:
     ArtProbeCursor(file::ptr source, bool compressed) : source_(std::move(source)), compressed_(compressed) {}
     t_size read(void* output, t_size size, abort_callback& abort) override {
+        count_call();
         if (size > remaining_ || (compressed_ && size > artwork_limit - get_position(abort)))
             throw exception_io_data("Embedded artwork probe reached its byte limit");
         const auto count = source_->read(output, size, abort);
@@ -1487,6 +1488,7 @@ public:
     t_filesize get_size(abort_callback& abort) override { return source_->get_size(abort); }
     t_filesize get_position(abort_callback& abort) override { return source_->get_position(abort); }
     void seek(t_filesize position, abort_callback& abort) override {
+        count_call();
         if (compressed_ && position > artwork_limit) throw exception_io_seek_out_of_range();
         source_->seek(position, abort);
     }
@@ -1495,8 +1497,20 @@ public:
     bool is_remote() override { return true; }
     bool get_content_type(pfc::string_base& type) override { return source_->get_content_type(type); }
 private:
+    // A probe that keeps reading and seeking without finishing is cut off.
+    void count_call() {
+        if (++calls_ <= call_limit) return;
+        static doujin::log_limit::Limiter cut;
+        if (const auto say = cut.allow(); say.print)
+            console::print(("DoujinStyle: embedded artwork probe cut off after " + std::to_string(call_limit) +
+                            " reads and seeks" + doujin::log_limit::suffix(say)).c_str());
+        throw exception_io_data("Embedded artwork probe reached its call limit");
+    }
+
+    static constexpr unsigned call_limit = 4096;
     file::ptr source_;
     t_size remaining_ = artwork_limit;
+    unsigned calls_ = 0;
     bool compressed_;
 };
 
