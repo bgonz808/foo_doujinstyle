@@ -405,6 +405,7 @@ struct HttpResponse {
     std::string reuse_key;        // the host whose connection reuse is learned
     std::optional<doujin::ContentRange> mega_range;
     bool content = false;          // a range of the file (else a page or API request)
+    doujin::range_retry::Timeouts timeouts = doujin::range_retry::full_timeouts;
 };
 
 #ifdef WINHTTP_OPTION_REQUEST_TIMES
