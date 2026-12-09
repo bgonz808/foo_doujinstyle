@@ -44,4 +44,13 @@ int main() {
     // Stored form: empty for the default location, else the path.
     assert(stored(L"C:\\Users\\me\\Music\\DoujinStyle", L"c:\\users\\me\\music\\doujinstyle").empty());
     assert(stored(L"D:\\Music", L"C:\\Users\\me\\Music\\DoujinStyle") == L"D:\\Music");
+
+    // Where published tracks go by default: the Music folder for an installed player; inside the profile for a
+    // portable one, which keeps everything of its own in its own folder; inside the profile when there is no
+    // Music folder.
+    using doujin::paths::default_tracks;
+    assert(default_tracks(false, L"C:\\Users\\me\\Music", L"C:\\P\\DoujinStyle") == L"C:\\Users\\me\\Music\\DoujinStyle");
+    assert(default_tracks(true, L"C:\\Users\\me\\Music", L"D:\\fb2k\\profile\\DoujinStyle") ==
+           L"D:\\fb2k\\profile\\DoujinStyle\\Tracks");
+    assert(default_tracks(false, L"", L"C:\\P\\DoujinStyle") == L"C:\\P\\DoujinStyle\\Tracks");
 }
