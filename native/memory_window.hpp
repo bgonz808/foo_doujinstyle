@@ -167,4 +167,44 @@ inline LaneChoice choose_lane(std::uint64_t at, LaneSpan prefix, std::optional<L
     if (prefix_can) return LaneChoice::prefix;
     return LaneChoice::rebuild;
 }
+
+// Of several resumed lanes, the one a read at `at` uses: the furthest along of those that keep it.
+inline std::optional<std::size_t> best_resumed(std::uint64_t at, std::span<const std::optional<LaneSpan>> lanes) {
+    std::optional<std::size_t> best;
+    std::uint64_t best_ready = 0;
+    for (std::size_t index = 0; index < lanes.size(); ++index) {
+        const auto& lane = lanes[index];
+        if (!lane || lane->kept_first > at || (best && lane->ready <= best_ready)) continue;
+        best = index;
+        best_ready = lane->ready;
+    }
+    return best;
+}
+
+// Where a rebuilt lane goes: in place of the lane its reader was on, else an empty place (last use 0), else the one
+// used longest ago.
+inline std::size_t lane_to_replace(std::optional<std::size_t> own, std::span<const std::uint64_t> last_used) {
+    if (own) return *own;
+    return static_cast<std::size_t>(std::min_element(last_used.begin(), last_used.end()) - last_used.begin());
+}
+
+// A member's first inflated bytes, kept for as long as the member is open.
+class MemberHead {
+public:
+    explicit MemberHead(std::size_t limit) : limit_(limit) {}
+
+    void inflated(std::uint64_t at, std::span<const unsigned char> bytes) {
+        if (at != kept_.size() || kept_.size() >= limit_) return;
+        const auto take = std::min(bytes.size(), limit_ - kept_.size());
+        kept_.insert(kept_.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(take));
+    }
+    bool covers(std::uint64_t at, std::uint64_t end) const { return at <= end && end <= kept_.size(); }
+    void read(std::uint64_t at, unsigned char* out, std::size_t size) const {
+        std::memcpy(out, kept_.data() + at, size);
+    }
+
+private:
+    std::size_t limit_;
+    std::vector<unsigned char> kept_;
+};
 }  // namespace doujin

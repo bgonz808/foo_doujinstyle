@@ -180,6 +180,8 @@ timed start_path_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std
 timed start_path_run build-linux/test_start_path
 timed stop_wait_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_stop_wait.cpp -o build-linux/test_stop_wait
 timed stop_wait_contract build-linux/test_stop_wait
+timed log_limit_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_log_limit.cpp -o build-linux/test_log_limit
+timed log_limit_run build-linux/test_log_limit
 timed connection_reuse_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_connection_reuse.cpp -o build-linux/test_connection_reuse
 timed connection_reuse_run build-linux/test_connection_reuse
 timed start_timeline_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_start_timeline.cpp -o build-linux/test_start_timeline
