@@ -19,7 +19,8 @@ public:
         const auto highest = doujin::http3::registry().global();
         capabilities_ = configure_http_capabilities(
             session_.value, doujin::live_smoke_enabled() ? std::min(highest, doujin::http3::Version::http2) : highest);
-        if (!WinHttpSetTimeouts(session_.value, 6000, 7000, 7000, 7000))
+        const auto& full = doujin::range_retry::full_timeouts;
+        if (!WinHttpSetTimeouts(session_.value, full.resolve_ms, full.connect_ms, full.send_ms, full.receive_ms))
             range_error("timeout configuration");
         if (!cached) {
             struct Adapter {
@@ -235,6 +236,10 @@ private:
             if(response.live) response.live->failed("request_setup",error);
             range_error("request setup",error);
         }
+        const auto& limits = response.timeouts;
+        if (limits != doujin::range_retry::full_timeouts &&
+            !WinHttpSetTimeouts(request, limits.resolve_ms, limits.connect_ms, limits.send_ms, limits.first_byte_ms))
+            range_error("timeout configuration");
         const char* protocols = capabilities_.label;
         const pfc::stringcvt::string_utf8_from_wide host_name(host.c_str());
         auto& versions = doujin::http3::registry();
@@ -298,6 +303,12 @@ private:
         }
         response.headers_at = PlaybackClock::now();
         abort.check();
+        if (limits.first_byte_ms != limits.receive_ms) {
+            // The response has begun: a pause between its bytes gets the full limit.
+            auto receive = static_cast<DWORD>(limits.receive_ms);
+            if (!WinHttpSetOption(request, WINHTTP_OPTION_RECEIVE_TIMEOUT, &receive, sizeof receive))
+                range_error("timeout configuration");
+        }
         DWORD status_bytes = sizeof response.status;
         if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                  WINHTTP_HEADER_NAME_BY_INDEX, &response.status, &status_bytes, WINHTTP_NO_HEADER_INDEX))

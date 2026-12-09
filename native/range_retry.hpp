@@ -33,4 +33,21 @@ inline std::chrono::milliseconds delay(unsigned attempt) {
     return std::min(std::chrono::milliseconds(250 << shift), std::chrono::milliseconds(2000));
 }
 
+// WinHTTP limits in milliseconds; first_byte is the receive limit until the response headers arrive.
+struct Timeouts {
+    int resolve_ms, connect_ms, send_ms, first_byte_ms, receive_ms;
+    bool operator==(const Timeouts&) const = default;
+};
+inline constexpr Timeouts full_timeouts{6000, 7000, 7000, 7000, 7000};
+
+// Limits for attempt `attempt` (1-based) of `attempts`: shorter while a retry follows, full on the last.
+inline constexpr Timeouts timeouts(unsigned attempt, unsigned attempts) {
+    if (attempt == 0 || attempt >= attempts) return full_timeouts;
+    auto limits = full_timeouts;
+    const auto shift = std::min(attempt - 1, 4u);
+    limits.connect_ms = std::min(500 << shift, full_timeouts.connect_ms);
+    limits.first_byte_ms = std::min(2000 << shift, full_timeouts.first_byte_ms);
+    return limits;
+}
+
 }  // namespace doujin::range_retry

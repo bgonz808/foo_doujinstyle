@@ -901,7 +901,8 @@ private:
             try {
                 g_fetch_attempt = attempt;
                 record_value(doujin::stats::Kind::window, reason, end - start + 1, 0);
-                auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window);
+                auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window,
+                                            doujin::range_retry::timeouts(attempt, doujin::range_retry::max_attempts));
                 g_fetch_attempt = 1;
                 if (range.first != start || range.last != end)
                     throw exception_io_data("Archive host returned a mismatched byte range");
@@ -918,8 +919,11 @@ private:
                 throw;
             } catch (const exception_io_data& error) {
                 if (!g_range_transient || attempt >= doujin::range_retry::max_attempts) throw;
+                const auto limits = doujin::range_retry::timeouts(attempt, doujin::range_retry::max_attempts);
                 console::print(("DoujinStyle: archive range retry " + std::to_string(attempt) + " of " +
-                                std::to_string(doujin::range_retry::max_attempts - 1) + " after: " + error.what()).c_str());
+                                std::to_string(doujin::range_retry::max_attempts - 1) + " after: " + error.what() +
+                                " (that attempt's limits: connect " + std::to_string(limits.connect_ms) +
+                                " ms, response start " + std::to_string(limits.first_byte_ms) + " ms)").c_str());
                 const auto until = std::chrono::steady_clock::now() + doujin::range_retry::delay(attempt);
                 if (!doujin::stop::sleep_until(StopBridge(abort).token(), until)) abort.check();
             }
@@ -927,10 +931,12 @@ private:
     }
 
     std::pair<doujin::ContentRange, Bytes> fetch(const std::string& header, abort_callback& abort,
-                                                std::size_t byte_limit = block_size) {
+                                                std::size_t byte_limit = block_size,
+                                                const doujin::range_retry::Timeouts& limits = doujin::range_retry::full_timeouts) {
         const auto& validator = etag_.empty() ? modified_ : etag_;
         // Declared before the sample, which reads it on the way out.
         HttpResponse response;
+        response.timeouts = limits;
         response.reuse_key = reuse_key();
         struct RequestSample {
             RangeObject& owner;
