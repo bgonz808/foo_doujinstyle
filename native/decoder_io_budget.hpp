@@ -59,6 +59,8 @@ public:
     }
 
     void reject() { rejected_ = true; }
+    // The decoder sought on a stream that cannot seek: this startup attempt does not fit it.
+    void refuse_stream_seek() { reject(); }
     bool rejected() const { return rejected_; }
     void finish() { active_ = false; }
 
