@@ -1088,6 +1088,7 @@ doujin::CheckpointCacheBudget seek_cache_budget{units::mebi{128}};
 
 // Inflated bytes a lane keeps behind its reader, in memory; older ones are rebuilt from a restore point.
 constexpr std::size_t lane_window = units::mebi{2};
+constexpr std::size_t member_head_keep = units::kibi{64};
 
 #include "component__deflated_member.hpp"
 
