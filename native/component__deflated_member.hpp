@@ -233,10 +233,13 @@ private:
                 restore_ns = elapsed_ns(restore_began);
                 if (point && point->input > prior_input) compressed_advance_.fetch_add(point->input - prior_input);
                 ++restore_count_;
-                console::print((point ? "DoujinStyle: restored DEFLATE checkpoint at member byte " + std::to_string(point->output) +
-                                            ", compressed byte " + std::to_string(point->input)
-                                      : "DoujinStyle: re-inflating from the member's start for member byte " +
-                                            std::to_string(at)).c_str());
+                static doujin::log_limit::Limiter restores, restarts;
+                if (const auto say = (point ? restores : restarts).allow(); say.print)
+                    console::print(((point ? "DoujinStyle: restored DEFLATE checkpoint at member byte " + std::to_string(point->output) +
+                                                 ", compressed byte " + std::to_string(point->input)
+                                           : "DoujinStyle: re-inflating from the member's start for member byte " +
+                                                 std::to_string(at)) +
+                                    " | " + doujin::read_class_name(klass) + " reader" + doujin::log_limit::suffix(say)).c_str());
                 lane = resumed_.get();
                 restored = point != nullptr;
                 if (restored && sticky) doujin::timeline::note_sticky_restore();

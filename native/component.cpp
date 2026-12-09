@@ -42,6 +42,7 @@
 #include "flac_seek_points.hpp"
 #include "archive_playback_stats.hpp"
 #include "connection_reuse.hpp"
+#include "log_limit.hpp"
 #include "link_estimate.hpp"
 #include "stream_policy.hpp"
 #include "http3_policy.hpp"
