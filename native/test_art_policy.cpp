@@ -1,6 +1,7 @@
 // Now Playing art: a picture under the floor gives way to a less specific one twice its size.
 #include "art_policy.hpp"
 #include <cassert>
+#include <chrono>
 #include <string>
 
 namespace {
@@ -39,4 +40,19 @@ int main() {
     assert(!replaces(500, 2000));      // at the floor, the specific picture stays
     assert(!replaces(std::nullopt, 2000));  // a picture we cannot measure stays
     assert(!replaces(300, std::nullopt));   // nor is it replaced by one we cannot measure
+
+    // A lookup that found no picture is remembered, so the same question does not read the archive again (#199):
+    // a plain "none" for five minutes, a failed attempt for thirty seconds.
+    using doujin::art_policy::Misses;
+    using namespace std::chrono_literals;
+    const Misses::Clock::time_point t0{};
+    Misses misses;
+    assert(!misses.known("front", t0));
+    misses.remember("front", false, t0);
+    misses.remember("back", true, t0);
+    assert(misses.known("front", t0 + 1s) && misses.known("back", t0 + 1s));
+    assert(misses.known("front", t0 + 31s) && !misses.known("back", t0 + 31s));
+    assert(!misses.known("front", t0 + 5min + 1s));
+    assert(misses.answered() == 3);
+    assert(!misses.known("", t0));  // no key, nothing remembered
 }
