@@ -240,13 +240,14 @@ fs::path profile_folder() {
 fs::path profile_directory() { return profile_folder() / L"DoujinStyle"; }
 
 fs::path default_output() {
+    std::wstring music_folder;
     PWSTR music = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Music, 0, nullptr, &music))) {
-        fs::path folder(music);
+        music_folder = music;
         CoTaskMemFree(music);
-        return folder / L"DoujinStyle";
     }
-    return profile_directory() / L"Tracks";
+    return doujin::paths::default_tracks(core_api::is_portable_mode_enabled(), music_folder,
+                                         profile_directory().wstring());
 }
 
 fs::path default_catalog() { return profile_directory() / L"doujin.sqlite"; }
