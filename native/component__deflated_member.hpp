@@ -82,9 +82,28 @@ public:
         }
     }
 
+    // A read of any length: served in pieces a lane can hold whole (memory_window.hpp, lane_read_piece).
     t_size read_at(std::uint64_t at, void* data, t_size bytes, abort_callback& abort,
                    doujin::DecoderIoBudget* budget = nullptr, bool playback = false, bool sequential = false,
                    doujin::ReadClass klass = doujin::ReadClass::interactive, bool* from_memory = nullptr) {
+        const auto wanted = static_cast<t_size>(std::min<std::uint64_t>(bytes, size() - std::min(at, size())));
+        t_size done = 0;
+        bool all_from_memory = true;
+        while (done < wanted) {
+            const auto piece = static_cast<t_size>(doujin::lane_read_piece(wanted - done, lane_window));
+            bool piece_from_memory = false;
+            const auto got = read_piece(at + done, static_cast<unsigned char*>(data) + done, piece, abort, budget, playback,
+                                        sequential || done != 0, klass, &piece_from_memory);
+            if (!got) break;
+            all_from_memory = all_from_memory && piece_from_memory;
+            done += got;
+        }
+        if (from_memory) *from_memory = done != 0 && all_from_memory;
+        return done;
+    }
+
+    t_size read_piece(std::uint64_t at, void* data, t_size bytes, abort_callback& abort, doujin::DecoderIoBudget* budget,
+                      bool playback, bool sequential, doujin::ReadClass klass, bool* from_memory) {
         const auto wanted = static_cast<t_size>(std::min<std::uint64_t>(bytes, size() - at));
         if (!wanted) return 0;
         const auto end = at + wanted;
