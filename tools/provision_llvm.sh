@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Shared, signed APT provisioning for the exact observed LLVM package closure.
-# Only update LLVM metadata; do not refresh unrelated distro/mirror indexes.
+# The Linux compiler, analyzer, coverage tools and sanitizer runtimes from LLVM's official release archive, pinned by
+# SHA-256 and size. The archive is checked before anything is read from it; only the named tools and the compiler's own
+# resource directory are written (about 0.6 of its 11.8 GiB). No package is installed and no maintainer script runs.
+# A release archive stays published; the apt.llvm.org snapshot feed pinned before did not.
 # The hosted runner base supplies OpenSSL/zlib/Python development prerequisites.
 set -euo pipefail
 mode="${1:?usage: provision_llvm.sh compile|analysis|all}"
@@ -9,14 +11,15 @@ case "$mode" in
   *) echo "Invalid LLVM provisioning mode: $mode" >&2; exit 2 ;;
 esac
 : "${RUNNER_TEMP:?requires isolated runner temp}"
-[[ "$(dpkg --print-architecture)" == amd64 ]]
+[[ "$(uname -m)" == x86_64 ]]
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_CODENAME" == noble ]]
-version='1:23.1.8~++20261201074025+07d1eed783f3-1~exp1~20261201194036.104'
-packages=(clang-23 libclang-common-23-dev libclang-cpp23 libclang1-23 libllvm23 llvm-23-linker-tools)
-if [[ "$mode" == analysis || "$mode" == all ]]; then
-  packages+=(clang-tools-23 clang-tidy-23)
-fi
+version='23.1.7'
+major="${version%%.*}"
+asset="LLVM-$version-Linux-X64.tar.zst"
+url="https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$asset"
+sha256='bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0'
+size=1201033408
 baseline=(libssl-dev zlib1g-dev)
 if [[ "$mode" == compile || "$mode" == all ]]; then baseline+=(python3-venv); fi
 for package in "${baseline[@]}"; do
@@ -24,54 +27,40 @@ for package in "${baseline[@]}"; do
   [[ "$status" == 'install ok installed '* ]] || { echo "Missing runner prerequisite $package" >&2; exit 1; }
   echo "RUNNER-INPUT $package $status"
 done
-pins=()
-ready=true
-for package in "${packages[@]}"; do
-  pins+=("$package=$version")
-  if [[ "$(dpkg-query -W -f='${Status} ${Version}' "$package" 2>/dev/null || true)" != "install ok installed $version" ]]; then ready=false; fi
-done
+command -v zstd >/dev/null || { echo 'Missing runner prerequisite zstd' >&2; exit 1; }
+root="$RUNNER_TEMP/llvm-$version"
+tools=(clang clang++ "clang-$major" llvm-cov llvm-profdata llvm-symbolizer)
+if [[ "$mode" == analysis || "$mode" == all ]]; then tools+=(clang-tidy); fi
 start=$SECONDS
+ready=true
+for tool in "${tools[@]}"; do [[ -x "$root/bin/$tool" ]] || ready=false; done
 if [[ "$ready" != true ]]; then
-  curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-    https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-snapshot.key"
-  expected='6084F3CF814B57C1CF12EFD515CF4D18AF4F7421'
-  actual="$(gpg --show-keys --with-colons --fingerprint "$RUNNER_TEMP/llvm-snapshot.key" |
-    awk -F: '$1 == "fpr" { print $10; exit }')"
-  [[ "$actual" == "$expected" ]] || { echo 'LLVM apt signing key mismatch' >&2; exit 1; }
-  gpg --dearmor --batch --yes -o "$RUNNER_TEMP/llvm-snapshot.gpg" "$RUNNER_TEMP/llvm-snapshot.key"
-  sudo install -m 0644 "$RUNNER_TEMP/llvm-snapshot.gpg" /usr/share/keyrings/llvm-snapshot.gpg
-  source_file=/etc/apt/sources.list.d/llvm-23.list
-  echo 'deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' |
-    sudo tee "$source_file" >/dev/null
-  sudo apt-get update -qq -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=- \
-    -o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any
-  echo "PROVISION-METRIC stage=metadata seconds=$((SECONDS-start)) mode=$mode"
-  # Only the named exact LLVM package closure may be installed or changed.
-  # A new dependency or a changed runner baseline requires explicit review.
-  plan="$(apt-get -s install --no-install-recommends --no-remove "${pins[@]}")"
-  printf '%s\n' "$plan"
-  while read -r action package rest; do
-    [[ "$action" == Inst ]] || continue
-    package="${package%:amd64}"
-    allowed=false
-    for candidate in "${packages[@]}"; do
-      if [[ "$package" == "$candidate" ]]; then allowed=true; break; fi
-    done
-    [[ "$allowed" == true ]] || { echo "Unpinned package in installation plan: $package" >&2; exit 1; }
-    [[ "$rest" == *"($version "* ]] || { echo "Unpinned version in plan: $package" >&2; exit 1; }
-  done <<< "$plan"
-  install_start=$SECONDS
-  sudo apt-get install -y --no-install-recommends --no-remove "${pins[@]}"
-  echo "PROVISION-METRIC stage=install seconds=$((SECONDS-install_start)) mode=$mode"
+  archive="$RUNNER_TEMP/$asset"
+  curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$url" -o "$archive"
+  echo "PROVISION-METRIC stage=download seconds=$((SECONDS-start)) mode=$mode"
+  [[ "$(stat -c %s "$archive")" == "$size" ]] || { echo 'LLVM archive size mismatch' >&2; exit 1; }
+  echo "$sha256  $archive" | sha256sum --check --status || { echo 'LLVM archive digest mismatch' >&2; exit 1; }
+  # Only now is the archive read: the tools by name, and the compiler's resource directory (its headers and runtimes).
+  members=()
+  for tool in "${tools[@]}"; do members+=("LLVM-$version-Linux-X64/bin/$tool"); done
+  members+=("LLVM-$version-Linux-X64/lib/clang/$major")
+  extract_start=$SECONDS
+  rm -rf "$root" && mkdir -p "$root"
+  zstd --decompress --long=31 --stdout "$archive" | tar -x -C "$root" --strip-components=1 --no-same-owner "${members[@]}"
+  rm -f "$archive"
+  echo "PROVISION-METRIC stage=extract seconds=$((SECONDS-extract_start)) mode=$mode"
 else
-  echo 'PROVISION-METRIC stage=already-installed seconds=0'
+  echo 'PROVISION-METRIC stage=already-provisioned seconds=0'
 fi
-for package in "${packages[@]}"; do
-  [[ "$(dpkg-query -W -f='${Status} ${Version}' "$package")" == "install ok installed $version" ]]
-  echo "LLVM-INPUT $package=$version"
+# The names the jobs call, as the versioned packages had them.
+for tool in clang++ clang-tidy llvm-cov llvm-profdata llvm-symbolizer; do
+  if [[ -x "$root/bin/$tool" ]]; then ln -sf "$tool" "$root/bin/$tool-$major"; fi
 done
-clang++-23 --version | grep -E 'clang version 23[.]1[.]8([[:space:]]|$)'
+export PATH="$root/bin:$PATH"
+if [[ -n "${GITHUB_PATH:-}" ]]; then echo "$root/bin" >> "$GITHUB_PATH"; fi
+echo "LLVM-INPUT $asset sha256=$sha256 size=$size"
+"clang++-$major" --version | grep -E "clang version ${version//./[.]}([[:space:]]|\$)"
 if [[ "$mode" == analysis || "$mode" == all ]]; then
-  clang-tidy-23 --version | grep -E 'version 23[.]1[.]8([[:space:]]|$)'
+  "clang-tidy-$major" --version | grep -E "version ${version//./[.]}([[:space:]]|\$)"
 fi
 echo "PROVISION-METRIC stage=total seconds=$((SECONDS-start)) mode=$mode"
