@@ -1,34 +1,18 @@
 #!/usr/bin/env bash
 # Time-boxed libFuzzer smoke run of the archive, CUE, FLAC, descriptor and UnRAR parsers.
-# Fuzz runtime (owner decision 2026-12-03, #25 — private unpack, no apt): libclang-rt-23-dev is
-# fetched by exact URL and checked against the SHA-256 and size recorded from the signed
-# apt.llvm.org index for the pinned LLVM 23.1.6 build; only its x86_64 runtime archives are
-# extracted into a private clang resource-dir overlay. No package is installed, no maintainer
-# script runs, and the system toolchain is untouched.
+# The fuzzer and sanitizer runtimes are the compiler's own: the pinned release archive carries them in its resource
+# directory (tools/provision_llvm.sh), so nothing more is fetched here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${RUNNER_TEMP:?fuzzing runs on an isolated CI runner only}"
 : "${CXX:=clang++-23}"
 : "${PYTHON:=python3}"
 seconds="${FUZZ_SECONDS:-15}"
-url='https://apt.llvm.org/noble/pool/main/l/llvm-toolchain-23/libclang-rt-23-dev_23.1.8~++20261201074025+07d1eed783f3-1~exp1~20261201194036.104_amd64.deb'
-sha256='a62ae8ee73eebb9b40a616cec85a1a29fed77c45b68439a8e938a48e792444e4'
-size=4355706
-deb="$RUNNER_TEMP/libclang-rt-23-dev.deb"
-curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 "$url" -o "$deb"
-[[ "$(stat -c %s "$deb")" == "$size" ]] || { echo 'Fuzz runtime archive size mismatch' >&2; exit 1; }
-echo "$sha256  $deb" | sha256sum --check --status || { echo 'Fuzz runtime archive digest mismatch' >&2; exit 1; }
-extract="$RUNNER_TEMP/clang-rt-extract"
-rm -rf "$extract" && mkdir -p "$extract"
-dpkg-deb --fsys-tarfile "$deb" | tar -x -C "$extract" --wildcards '*/lib/clang/23/lib/linux/*x86_64*'
-resource="$("$CXX" -print-resource-dir)"
-overlay="$RUNNER_TEMP/clang-resource-fuzz"
-rm -rf "$overlay" && mkdir -p "$overlay/lib"
-ln -s "$resource/include" "$overlay/include"
-if [[ -d "$resource/share" ]]; then ln -s "$resource/share" "$overlay/share"; fi
-cp -R "$extract/usr/lib/llvm-23/lib/clang/23/lib/linux" "$overlay/lib/linux"
-echo "FUZZ-INPUT libclang-rt-23-dev sha256=$sha256 size=$size"
-# --runtime-only: the verified sanitizer runtime for sanitized unit tests; last line is the resource dir.
+overlay="$("$CXX" -print-resource-dir)"
+[[ -n "$(find "$overlay/lib" -name 'libclang_rt.fuzzer*.a' -print -quit)" ]] ||
+  { echo "No fuzzer runtime in the compiler's resource directory $overlay" >&2; exit 1; }
+echo "FUZZ-INPUT resource-dir $overlay"
+# --runtime-only: the sanitizer runtime for sanitized unit tests; last line is the resource dir.
 if [[ "${1:-}" == --runtime-only ]]; then
   echo "$overlay"
   exit 0
