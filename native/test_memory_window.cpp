@@ -191,7 +191,7 @@ int main() {
         // by the time its end is inflated its start has gone, and the read would start over for ever (#199: a
         // 2,123,463-byte embedded picture against a 2 MiB window). A long read is served in pieces that each fit.
         using doujin::lane_read_piece;
-        constexpr std::size_t window = 2 * 1024 * 1024;
+        constexpr std::size_t window = std::size_t{2} * 1024 * 1024;
         assert(lane_read_piece(4096, window) == 4096);
         assert(lane_read_piece(window / 2, window) == window / 2);
         assert(lane_read_piece(2'123'463, window) == window / 2);
