@@ -186,4 +186,22 @@ int main() {
         head.read(4, out, 3);
         assert(out[0] == 5 && out[1] == 6 && out[2] == 7);
     }
+    {
+        // A lane keeps a window of its latest output, so one read longer than the window can never be held whole:
+        // by the time its end is inflated its start has gone, and the read would start over for ever (#199: a
+        // 2,123,463-byte embedded picture against a 2 MiB window). A long read is served in pieces that each fit.
+        using doujin::lane_read_piece;
+        constexpr std::size_t window = 2 * 1024 * 1024;
+        assert(lane_read_piece(4096, window) == 4096);
+        assert(lane_read_piece(window / 2, window) == window / 2);
+        assert(lane_read_piece(2'123'463, window) == window / 2);
+        std::size_t left = 2'123'463, pieces = 0;
+        while (left) {
+            const auto piece = lane_read_piece(left, window);
+            assert(piece > 0 && piece <= left && piece <= window / 2);
+            left -= piece;
+            ++pieces;
+        }
+        assert(pieces == 3);
+    }
 }
