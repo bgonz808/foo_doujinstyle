@@ -168,6 +168,10 @@ inline LaneChoice choose_lane(std::uint64_t at, LaneSpan prefix, std::optional<L
     return LaneChoice::rebuild;
 }
 
+// The most one read asks of a lane at a time. A lane keeps `window` bytes of its latest output, so a read longer
+// than that is never held whole; in pieces of half a window each piece is, with room for the bytes before it.
+inline std::size_t lane_read_piece(std::size_t wanted, std::size_t window) { return std::min(wanted, window / 2); }
+
 // Of several resumed lanes, the one a read at `at` uses: the furthest along of those that keep it.
 inline std::optional<std::size_t> best_resumed(std::uint64_t at, std::span<const std::optional<LaneSpan>> lanes) {
     std::optional<std::size_t> best;
