@@ -127,4 +127,21 @@ int main() {
     // A stream whose readers all left waits grace_seconds for a reader to take it over.
     assert(!doujin::stream::grace_over(settings, settings.grace_seconds - 0.1));
     assert(doujin::stream::grace_over(settings, settings.grace_seconds + 0.1));
+
+    // Which reads of a compressed member report to the streams. Playback under way and conversions always did.
+    // A start or seek read does too when the read in hand already needs a stream's worth in order: a decoder
+    // reaching for the end of a compressed member needs everything before it, and in windows that is a connection
+    // each (release 2195: nine 1 MiB requests, 3.6 s of a 4.7 s start).
+    using doujin::stream::reports;
+    const auto worth = settings.start_after;
+    assert(reports(settings, ReadClass::streaming, true, false, 0));
+    assert(reports(settings, ReadClass::bulk, false, false, 0));
+    assert(reports(settings, ReadClass::interactive, false, false, worth));
+    assert(doujin::stream::should_start(settings, ReadClass::interactive, 0, worth));
+    // Not for a short start read, not during the bounded startup attempt, never for artwork, tags or background work.
+    assert(!reports(settings, ReadClass::interactive, false, false, worth - 1));
+    assert(!reports(settings, ReadClass::interactive, false, true, 100 * mib));
+    assert(!reports(settings, ReadClass::metadata, false, false, 100 * mib));
+    assert(!reports(settings, ReadClass::background, false, false, 100 * mib));
+    assert(!reports(off, ReadClass::interactive, false, false, 100 * mib));
 }
