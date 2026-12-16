@@ -312,14 +312,13 @@ private:
             auto input_window = doujin::deflate_input_window(need, playback, sequential, lane.fetched - lane.opened);
             if (klass == doujin::ReadClass::background) input_window = std::min(input_window, doujin::background_window);
             input_window = resource_->sized_window(static_cast<std::size_t>(input_window), klass);
-            if (playback || klass == doujin::ReadClass::bulk) {
-                const auto demand = entry_.size ? static_cast<std::uint64_t>(static_cast<double>(need) *
-                                                                             static_cast<double>(entry_.packed_size) /
-                                                                             static_cast<double>(entry_.size))
-                                                : need;
+            const auto demand = entry_.size ? static_cast<std::uint64_t>(static_cast<double>(need) *
+                                                                         static_cast<double>(entry_.packed_size) /
+                                                                         static_cast<double>(entry_.size))
+                                            : need;
+            if (doujin::stream::reports(RangeObject::stream_settings(), klass, playback, budget != nullptr, demand))
                 resource_->stream_reader(&lane, entry_.offset + lane.fetched, lane.fetched - lane.opened, klass,
                                          entry_.offset + entry_.packed_size, demand, input_window);
-            }
             const auto available = budget ? budget->compressed_available() : UINT64_MAX;
             if (!available) {
                 budget->reject();
