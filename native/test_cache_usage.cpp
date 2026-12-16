@@ -109,8 +109,31 @@ int main() {
     const auto& windows = groups[2].rows[1];
     assert(windows.name == "Inflate windows" && windows.used == units::mebi{4} + 12 * units::kibi{64});
     assert(windows.segments[0].label == "in use" && windows.segments[1].label == "spare" && windows.segments[1].reserve);
-    assert(windows.summary == "64 chunks in use \xc2\xb7 reused 96% (1,920 of 2,000 takes)");
+    assert(windows.summary == "64 chunks in use \xc2\xb7 reused 96% (1,920 of 2,000 chunks)");
     assert(windows.reads == 2000 && windows.writes == 1936);
+
+    // How fast chunks are being handed out, and how often a decompressor had to start a member over, are on the
+    // line when they are not zero: thousands a second with nothing playing, or restarts by the thousand, is a
+    // fault (#199: 10,000 chunks a second and 12,717 restarts from one artwork read).
+    auto busy = snapshot;
+    busy.chunks_per_second = 10412.6;
+    busy.inflater_restarts = 12;
+    busy.inflater_restarts_metadata = 8;
+    const auto churning = doujin::cache_groups(busy, now)[2].rows[1];
+    assert(churning.summary == "64 chunks in use \xc2\xb7 reused 96% (1,920 of 2,000 chunks) \xc2\xb7 10,413 chunks/s"
+                               " \xc2\xb7 12 decompressor restarts (8 for artwork or tags)");
+    busy.inflater_restarts_metadata = 0;
+    busy.chunks_per_second = 0.4;
+    assert(doujin::cache_groups(busy, now)[2].rows[1].summary ==
+           "64 chunks in use \xc2\xb7 reused 96% (1,920 of 2,000 chunks) \xc2\xb7 12 decompressor restarts");
+
+    // The rate is the count's growth over at least a second; a look sooner than that repeats the last rate.
+    doujin::RateMeter meter;
+    assert(meter.update(1000, now) == 0.0);
+    assert(meter.update(1500, now + 200ms) == 0.0);
+    assert(meter.update(3000, now + 2s) == 1000.0);
+    assert(meter.update(3050, now + 2s + 100ms) == 1000.0);
+    assert(meter.update(3000, now + 4s) == 0.0);
 
     // Totals for the memory strip: every row's used bytes over every row's bound.
     const auto total = doujin::cache_total(groups);
