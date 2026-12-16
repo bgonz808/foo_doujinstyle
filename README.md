@@ -1,24 +1,21 @@
 # foo_doujinstyle
 
-A [foobar2000](https://www.foobar2000.org/) component for discovering DoujinStyle music releases and playing tracks from supported remote archives.
+[foobar2000](https://www.foobar2000.org/) 2.x component for Windows. Searches DoujinStyle releases and plays tracks from the hosted archives by HTTP range, without downloading them first. Not affiliated with DoujinStyle.
 
-## What it does
+- Search and charts, with artwork, tags and track lists.
+- Remote ZIP and some RAR archives are indexed in place. Each track becomes a small `.djt` reference in the Media Library and plays through the installed decoders.
+- Albums stored as one file with a cue sheet appear as separate tracks.
+- A local catalog keeps what has been indexed.
 
-- Search releases and browse monthly and all-time charts.
-- Explore release artwork, tags, and available tracks.
-- Index audio files inside remote ZIP archives, including supported MediaFire and public MEGA links.
-- Add lightweight `.djt` track references to your foobar2000 Media Library. Playback streams the selected archive member through your installed decoders.
-- Maintain a local catalog and refresh or repair track metadata.
-
-After installation, open **Library → Search DoujinStyle…** to explore releases.
+Entry point: **Library → Search DoujinStyle…**
 
 ## Status
 
-**Work in progress.** The project targets foobar2000 2.x on Windows. Builds and playback are still being tested, including Windows-on-ARM compatibility. No public release is available yet.
+Pre-release and under active development. No public builds yet.
 
 ## Project
 
-- [Issues and feedback](https://github.com/bgonz808/foo_doujinstyle/issues)
-- [Developer documentation](docs/BUILDING.md)
+- [Issues](https://github.com/bgonz808/foo_doujinstyle/issues)
+- [Building](docs/BUILDING.md)
 - [Security policy](SECURITY.md)
-- [License](LICENSE)
+- [License](LICENSE) (MIT)
