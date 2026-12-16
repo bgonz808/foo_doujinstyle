@@ -265,6 +265,11 @@ private:
                 // Artwork and tag probes give way: past a few restarts from the start they fail, and playback reads on.
                 if (!point && klass == doujin::ReadClass::metadata && !metadata_restarts_.allow().print)
                     throw IoBudgetExceeded("A metadata reader restarted the member's decompressor too often");
+                if (!point) {
+                    g_inflater_restarts.fetch_add(1, std::memory_order_relaxed);
+                    if (klass == doujin::ReadClass::metadata)
+                        g_inflater_restarts_metadata.fetch_add(1, std::memory_order_relaxed);
+                }
                 const auto prior_input = lane->fetched;
                 // A reader's rebuilt lane replaces its own, never the lane another reader is on.
                 auto& place = resumed_[doujin::lane_to_replace(own, resumed_used_)];

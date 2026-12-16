@@ -37,6 +37,9 @@ struct CacheSnapshot {
 
     std::uint64_t chunks_in_use = 0, chunk_spares = 0, chunk_spare_cap = 0, chunks_allocated = 0, chunks_taken = 0,
                   chunks_given = 0;
+    double chunks_per_second = 0;  // how fast chunks are being handed out now (RateMeter)
+    // Times a member's decompressor started over from the member's first byte; of those, for artwork or tag readers.
+    std::uint64_t inflater_restarts = 0, inflater_restarts_metadata = 0;
 
     std::uint64_t session_active_bytes = 0, session_stream_bytes = 0, session_idle_bytes = 0, session_bound = 0,
                   sessions = 0, session_opens = 0, session_reuses = 0, session_reads = 0, session_writes = 0;
@@ -46,6 +49,31 @@ struct CacheSnapshot {
 
     std::uint64_t stats_start_bytes = 0, stats_read_bytes = 0, stats_paint_bytes = 0, stats_timeline_bytes = 0,
                   stats_bound = 0, stats_samples = 0, stats_timelines = 0, stats_writes = 0;
+};
+
+// A count's growth per second, over at least a second: a look sooner than that repeats the last rate.
+class RateMeter {
+public:
+    double update(std::uint64_t count, std::chrono::steady_clock::time_point now) {
+        if (!begun_) {
+            begun_ = true;
+            count_ = count;
+            at_ = now;
+            return rate_;
+        }
+        const auto seconds = std::chrono::duration<double>(now - at_).count();
+        if (seconds < 1.0) return rate_;
+        rate_ = count > count_ ? static_cast<double>(count - count_) / seconds : 0.0;
+        count_ = count;
+        at_ = now;
+        return rate_;
+    }
+
+private:
+    bool begun_ = false;
+    std::uint64_t count_ = 0;
+    std::chrono::steady_clock::time_point at_{};
+    double rate_ = 0;
 };
 
 // Part of a cache's memory, by what it is. Reserve parts (hatched) are speculative or go first; others (solid) are
@@ -155,7 +183,17 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                      {{"in use", s.chunks_in_use * chunk}, {"spare", s.chunk_spares * chunk, true}},
                      size((s.chunks_in_use + s.chunk_spares) * chunk),
                      count_of(s.chunks_in_use, "chunk") + " in use" + dot + "reused " +
-                         rate(s.chunks_taken - std::min(s.chunks_taken, s.chunks_allocated), s.chunks_taken, "take"),
+                         rate(s.chunks_taken - std::min(s.chunks_taken, s.chunks_allocated), s.chunks_taken, "chunk") +
+                         (s.chunks_per_second >= 1.0
+                              ? dot + timeline::grouped(static_cast<std::uint64_t>(std::llround(s.chunks_per_second))) +
+                                    " chunks/s"
+                              : std::string{}) +
+                         (s.inflater_restarts
+                              ? dot + count_of(s.inflater_restarts, "decompressor restart") +
+                                    (s.inflater_restarts_metadata
+                                         ? " (" + timeline::grouped(s.inflater_restarts_metadata) + " for artwork or tags)"
+                                         : std::string{})
+                              : std::string{}),
                      count_of(s.chunk_spares, "spare") + " of " + std::to_string(s.chunk_spare_cap) + dot +
                          count_of(s.chunks_allocated, "chunk") + " allocated" + memory,
                      s.chunks_taken, s.chunks_given};
