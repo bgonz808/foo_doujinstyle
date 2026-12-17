@@ -226,6 +226,9 @@ std::string format_zip_locator(const ZipLocator& locator) {
     return encode_hex(locator.raw_name) + ":" + std::to_string(locator.local_header) + ":" + std::to_string(locator.crc);
 }
 
+MemberAt parse_member_at(std::string_view) { return {}; }
+std::string format_member_at(const MemberAt&) { return {}; }
+
 MemberData parse_member_data(std::string_view text) {
     std::array<std::uint64_t, 4> fields{};
     for (std::size_t i = 0; i < fields.size(); ++i) {
