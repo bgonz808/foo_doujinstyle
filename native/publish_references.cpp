@@ -184,6 +184,11 @@ std::pair<std::string, std::string> canonical_output_and_key(const std::string& 
     return {{bytes.begin(), bytes.end()}, {key.begin(), key.end()}};
 }
 
+// A reference that could not be replaced because something has it open (its track is playing).
+struct ReferenceInUse : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 bool write_reference(const fs::path& path, std::string_view data) {
     if (fs::is_regular_file(path)) {
         std::ifstream original(path, std::ios::binary | std::ios::ate);
@@ -210,8 +215,12 @@ bool write_reference(const fs::path& path, std::string_view data) {
         const auto closed = std::fclose(file);
         if (written != data.size() || closed) throw std::runtime_error("Could not write a complete track file");
 #ifdef _WIN32
-        if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-            throw std::runtime_error("Could not replace a track file (Windows error " + std::to_string(GetLastError()) + ")");
+        if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            const auto error = GetLastError();
+            if (error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION)
+                throw ReferenceInUse("A track file is in use and was left as it was (Windows error " + std::to_string(error) + ")");
+            throw std::runtime_error("Could not replace a track file (Windows error " + std::to_string(error) + ")");
+        }
 #else
         fs::rename(temp, path);
 #endif
@@ -1390,6 +1399,18 @@ private:
         return publish_references(db_path, output, root_key, references);
     }
 
+    // One reference in use does not stop the others: it keeps its contents until the next publication, and the
+    // catalog's log says so.
+    static bool write_or_leave(const std::string& db_path, const fs::path& path, std::string_view data) {
+        try {
+            return write_reference(path, data);
+        } catch (const ReferenceInUse& busy) {
+            const auto catalog = fs::path(std::u8string(db_path.begin(), db_path.end()));
+            if (catalog.is_absolute()) (void)doujin::failure::record(catalog.parent_path() / "worker.log", "publication", busy.what());
+            return false;
+        }
+    }
+
     static nlohmann::ordered_json publish_references(const std::string& db_path, const fs::path& output,
                                    const std::string& root_key, std::vector<Reference>& references) {
         fs::create_directories(output);
@@ -1401,7 +1422,7 @@ private:
             for (auto& reference : references) {
                 const auto saved = stored_placement(lookup.get(), root_key, reference.filename);
                 reference.relative = choose_placement(output, reference.filename, reference.descriptor, saved, shards);
-                reference.changed = write_reference(output / reference.relative, reference.descriptor);
+                reference.changed = write_or_leave(db_path, output / reference.relative, reference.descriptor);
                 for (const auto& other : reference.superseded) {
                     const auto placed = stored_placement(lookup.get(), root_key, other);
                     std::error_code ignored;
@@ -1414,7 +1435,7 @@ private:
         } else {
             for (auto& reference : references) {
                 reference.relative = reference.filename;
-                reference.changed = write_reference(output / reference.relative, reference.descriptor);
+                reference.changed = write_or_leave(db_path, output / reference.relative, reference.descriptor);
                 for (const auto& other : reference.superseded) {
                     std::error_code ignored;
                     fs::remove(output / other, ignored);
