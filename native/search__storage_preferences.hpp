@@ -24,8 +24,7 @@ public:
                                                   configured_path(cache_path, default_catalog).wstring()) ||
                         !doujin::paths::same_path(typed_path(text_of(window_, id_output)).wstring(),
                                                   configured_path(export_path, default_output).wstring()) ||
-                        (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get() ||
-                        text_of(window_, id_pref_order) != catalog_order_text()))
+                        (IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED) != join_bangumi.get()))
             state |= preferences_state::changed;
         return state;
     }
@@ -54,8 +53,6 @@ public:
         SetDlgItemTextW(window_, id_cache, shown_path(cache).c_str());
         SetDlgItemTextW(window_, id_output, shown_path(tracks).c_str());
         join_bangumi = IsDlgButtonChecked(window_, id_bangumi) == BST_CHECKED;
-        if (const auto entry = catalog_order_entry(); entry.is_valid())
-            entry->set_state(utf8(text_of(window_, id_pref_order)).c_str());
         configure_catalog_queue();
         callback_->on_state_changed();
     }
@@ -64,7 +61,6 @@ public:
         SetDlgItemTextW(window_, id_cache, shown_path(default_catalog()).c_str());
         SetDlgItemTextW(window_, id_output, shown_path(default_output()).c_str());
         CheckDlgButton(window_, id_bangumi, BST_UNCHECKED);
-        SetDlgItemTextW(window_, id_pref_order, wide(catalog_priority_default).c_str());
         callback_->on_state_changed();
     }
 
@@ -89,7 +85,7 @@ private:
                 if (id == id_tracks_folder) self->open_folder(id_output);
                 if (id == id_pref_status) open_index_status(GetAncestor(window, GA_ROOT));
                 if (id == id_pref_http) HttpVersionsWindow::get().show(GetAncestor(window, GA_ROOT));
-                if ((id == id_cache || id == id_output || id == id_pref_order) && HIWORD(wp) == EN_CHANGE)
+                if ((id == id_cache || id == id_output) && HIWORD(wp) == EN_CHANGE)
                     self->callback_->on_state_changed();
                 if (id == id_bangumi && HIWORD(wp) == BN_CLICKED) self->callback_->on_state_changed();
                 if (is_list(id) && HIWORD(wp) == CBN_SELCHANGE) self->refilter();
@@ -132,9 +128,6 @@ private:
         Placed{doujin::prefs_layout::tracks_path, id_output},
         Placed{doujin::prefs_layout::tracks_browse, id_tracks_browse},
         Placed{doujin::prefs_layout::tracks_open, id_tracks_folder},
-        Placed{doujin::prefs_layout::tracks_hint, id_pref_tracks_hint},
-        Placed{doujin::prefs_layout::order_title, id_pref_order_title},
-        Placed{doujin::prefs_layout::order_edit, id_pref_order},
         Placed{doujin::prefs_layout::index_status, id_pref_status},
         Placed{doujin::prefs_layout::http_versions, id_pref_http},
         Placed{doujin::prefs_layout::bangumi, id_bangumi},
@@ -170,19 +163,17 @@ private:
             return child;
         };
         using namespace doujin::prefs_layout;
-        add(L"STATIC", L"SQLite &catalog", 0, id_pref_catalog_title, catalog_title);
-        add(L"EDIT", shown_path(catalog).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
+        add(L"STATIC", L"&Catalog", SS_CENTERIMAGE, id_pref_catalog_title, catalog_title);
+        const auto catalog_edit =
+            add(L"EDIT", shown_path(catalog).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_cache, catalog_path, WS_EX_CLIENTEDGE);
         add(L"BUTTON", L"&Browse…", WS_TABSTOP, id_cache_browse, catalog_browse);
         // The folder buttons show the shell's folder icon; their text stays their accessible name.
         const auto catalog_folder = add(L"BUTTON", L"Open catalog folder", WS_TABSTOP | BS_ICON, id_catalog_folder, catalog_open);
-        add(L"STATIC", L"Published &tracks", 0, id_pref_tracks_title, tracks_title);
-        add(L"EDIT", shown_path(tracks).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
+        add(L"STATIC", L"&Tracks", SS_CENTERIMAGE, id_pref_tracks_title, tracks_title);
+        const auto tracks_edit =
+            add(L"EDIT", shown_path(tracks).c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_output, tracks_path, WS_EX_CLIENTEDGE);
         add(L"BUTTON", L"Bro&wse…", WS_TABSTOP, id_tracks_browse, tracks_browse);
         const auto tracks_folder = add(L"BUTTON", L"Open tracks folder", WS_TABSTOP | BS_ICON, id_tracks_folder, tracks_open);
-        add(L"STATIC", L"Use a folder watched by the Media Library.", SS_NOPREFIX, id_pref_tracks_hint, tracks_hint);
-        add(L"STATIC", L"Catalog &Number source order", 0, id_pref_order_title, order_title);
-        const auto order = add(L"EDIT", catalog_order_text().c_str(), WS_TABSTOP | ES_AUTOHSCROLL, id_pref_order,
-                               order_edit, WS_EX_CLIENTEDGE);
         const auto status = add(L"BUTTON", L"&Index status…", WS_TABSTOP, id_pref_status, index_status);
         const auto http = add(L"BUTTON", L"&HTTP versions…", WS_TABSTOP, id_pref_http, http_versions);
         add(L"BUTTON", L"Look up release metadata in Bangumi", WS_TABSTOP | BS_AUTOCHECKBOX, id_bangumi, bangumi);
@@ -211,7 +202,8 @@ private:
         tip(tracks_folder, L"Open tracks folder");
         tip(status, L"Index coverage and idle backfill");
         tip(http, L"Highest HTTP version, globally and per site, and what each site used");
-        tip(order, L"First available source wins: track, release, lookup, album");
+        tip(catalog_edit, L"SQLite catalog");
+        tip(tracks_edit, L"Published tracks. Use a folder watched by the Media Library.");
         // Session statistics: what to chart, then filters; the summary is the chart's text.
         add(L"STATIC", L"Session statistics", SS_NOPREFIX, id_stats_title, stats_title);
         chart_.summary = add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, id_stats_summary, stats_summary);

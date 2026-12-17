@@ -1,7 +1,7 @@
 // DoujinStyle preferences page layout (dialog units). Owner, on the page as of 0.2.0-dev.444:
 // apply foobar2000's compact, data-rich style; less padding and margin around buttons and text
-// boxes; per location one title line, then a tight break, then [path][Browse...][folder icon].
-// The rest of the page is the statistics section.
+// boxes. Per location one row: [label][path][Browse...][folder icon]. The rest of the page is the
+// statistics section.
 #include "prefs_layout.hpp"
 #include <cassert>
 #include <cstdint>
@@ -19,8 +19,12 @@ int main() {
     for (const auto slot : {catalog_path, catalog_browse, catalog_open, tracks_path, tracks_browse, tracks_open,
                             index_status})
         assert(b[slot].bottom - b[slot].top == 14);
-    assert(b[catalog_path].top - b[catalog_title].bottom == 2);
-    assert(b[tracks_path].top - b[tracks_title].bottom == 2);
+    // The label sits beside its path, on the same row, both labels the same width.
+    for (const auto& [title, path] : {std::array{catalog_title, catalog_path}, std::array{tracks_title, tracks_path}}) {
+        assert(b[title].top == b[path].top && b[title].bottom == b[path].bottom);
+        assert(b[title].left == 7 && b[title].right - b[title].left == label_width);
+        assert(b[path].left == b[title].right + 4);
+    }
 
     // One row per location: path flexes, then Browse..., then a square-ish folder icon button.
     for (const auto& [path, browse, open] : {std::array{catalog_path, catalog_browse, catalog_open},
@@ -31,19 +35,14 @@ int main() {
     }
     assert(b[tracks_title].top - b[catalog_path].bottom == 3);
 
-    // Catalog Number source order (moved from Advanced: it changes what the user sees): a title
-    // line, a tight break, then a full-width row, above the index-status row.
-    assert(b[order_title].top - b[tracks_hint].bottom == 3);
-    assert(b[order_edit].top - b[order_title].bottom == 2);
-    assert(b[order_edit].left == 7 && b[order_edit].right == 300 - 7);
-    assert(b[order_edit].bottom - b[order_edit].top == 14);
-    assert(b[index_status].top - b[order_edit].bottom == 3);
-    // Nothing overlaps; the settings take well under the old page's height (old: 200 units).
+    // The index-status row follows the locations; the settings take three rows.
+    assert(b[index_status].top - b[tracks_path].bottom == 3);
+    // Nothing overlaps.
     for (int i = 0; i < slot_count; ++i)
         for (int j = i + 1; j < slot_count; ++j)
             assert(b[i].right <= b[j].left || b[j].right <= b[i].left ||
                    b[i].bottom <= b[j].top || b[j].bottom <= b[i].top);
-    assert(b[index_status].bottom <= 113);
+    assert(b[index_status].bottom == 51);
     assert(b[bangumi].left > b[index_status].right && b[bangumi].top >= b[index_status].top &&
            b[bangumi].bottom <= b[index_status].bottom);
     // HTTP versions… (owner 2026-12-07): beside Index status…, the same size; the Bangumi option follows.

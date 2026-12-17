@@ -71,8 +71,7 @@ constexpr int id_bangumi = 135;
 constexpr int id_grid = 136, id_month = 137, id_all_time = 138, id_forward = 139;
 constexpr int id_sort = 140, id_tag_filter = 141, id_format_filter = 142, id_ready_filter = 143;
 constexpr int id_sort_label = 144, id_tag_clear = 145, id_format_clear = 146;
-constexpr int id_pref_catalog_title = 147, id_pref_tracks_title = 148, id_pref_tracks_hint = 149;
-constexpr int id_pref_order_title = 150, id_pref_order = 151;
+constexpr int id_pref_catalog_title = 147, id_pref_tracks_title = 148;
 constexpr int id_stats_title = 152, id_stats_summary = 153, id_stats_kind = 154, id_stats_host = 155;
 constexpr int id_stats_storage = 156, id_stats_format = 157, id_stats_window = 158, id_stats_chart = 159;
 constexpr int id_play_now = 160, id_add_playlist = 161;
@@ -380,20 +379,6 @@ HWND make_control(HWND window, const wchar_t* klass, const wchar_t* value, DWORD
         if (GetComboBoxInfo(item, &info) && info.hwndList) SetWindowSubclass(info.hwndList, steady_wheel, wheel_subclass, 0);
     }
     return item;
-}
-
-// The Catalog Number source order is stored by its Advanced entry; the page edits that entry.
-advconfig_entry_string::ptr catalog_order_entry() {
-    advconfig_entry_string::ptr entry;
-    advconfig_entry::g_find_t(entry, catalog_priority_guid);
-    return entry;
-}
-
-std::wstring catalog_order_text() {
-    pfc::string8 value;
-    if (const auto entry = catalog_order_entry(); entry.is_valid()) entry->get_state(value);
-    else value = catalog_priority_default;
-    return wide(value.c_str());
 }
 
 void open_index_status(HWND owner);

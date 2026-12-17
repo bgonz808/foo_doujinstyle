@@ -1,7 +1,6 @@
 #pragma once
 // DoujinStyle preferences page layout in dialog units, with foobar2000-like compact metrics:
-// per location one title line, a tight break, then one row [path][Browse...][folder icon];
-// then the tracks hint; the Catalog Number source order row; the index-status row with HTTP versions…
+// per location one row [label][path][Browse...][folder icon]; the index-status row with HTTP versions…
 // and the Bangumi option beside it; and the session statistics: title and summary, filters, histogram. One
 // function places every control, for creation and for resizing alike.
 #include <algorithm>
@@ -19,8 +18,8 @@ struct Box {
 
 enum Slot : int {
     catalog_title, catalog_path, catalog_browse, catalog_open,
-    tracks_title, tracks_path, tracks_browse, tracks_open, tracks_hint,
-    order_title, order_edit, index_status, http_versions, bangumi,
+    tracks_title, tracks_path, tracks_browse, tracks_open,
+    index_status, http_versions, bangumi,
     // Session statistics (owner request 2026-12-04): title and summary on one line, a row of
     // filters, then the time histogram.
     stats_title, stats_summary, stats_kind, stats_host, stats_storage, stats_format, stats_window, stats_plot,
@@ -31,30 +30,23 @@ inline constexpr int margin = 7, top_margin = 3, title_height = 8, tight = 2, ro
                      related_gap = 4, browse_width = 40, icon_width = 16, status_width = 60,
                      check_height = 10, min_path_width = 80, stats_title_width = 72, host_width = 48,
                      storage_width = 54, format_width = 50, window_width = 44, plot_gap = 2, bottom_margin = 2,
-                     filter_height = 12;  // the statistics filters, in a smaller font
+                     filter_height = 12,  // the statistics filters, in a smaller font
+                     label_width = 30;
 
 inline std::array<Box, slot_count> place(int width, int height) {
     std::array<Box, slot_count> b{};
-    const int least = margin + min_path_width + related_gap + browse_width + related_gap + icon_width + margin;
+    const int least = margin + label_width + related_gap + min_path_width + related_gap + browse_width + related_gap + icon_width + margin;
     const int right = std::max(width, least) - margin;
     int y = top_margin;
     const auto location = [&](Slot title, Slot path, Slot browse, Slot open) {
-        b[title] = {margin, y, right, y + title_height};
-        y += title_height + tight;
+        b[title] = {margin, y, margin + label_width, y + row_height};
         b[open] = {right - icon_width, y, right, y + row_height};
         b[browse] = {b[open].left - related_gap - browse_width, y, b[open].left - related_gap, y + row_height};
-        b[path] = {margin, y, b[browse].left - related_gap, y + row_height};
-        y += row_height;
+        b[path] = {b[title].right + related_gap, y, b[browse].left - related_gap, y + row_height};
+        y += row_height + section_gap;
     };
     location(catalog_title, catalog_path, catalog_browse, catalog_open);
-    y += section_gap;
     location(tracks_title, tracks_path, tracks_browse, tracks_open);
-    b[tracks_hint] = {margin, y + tight, right, y + tight + title_height};
-    y += tight + title_height + section_gap;
-    b[order_title] = {margin, y, right, y + title_height};
-    y += title_height + tight;
-    b[order_edit] = {margin, y, right, y + row_height};
-    y += row_height + section_gap;
     b[index_status] = {margin, y, margin + status_width, y + row_height};
     b[http_versions] = {b[index_status].right + related_gap, y, b[index_status].right + related_gap + status_width, y + row_height};
     const int check_top = y + (row_height - check_height) / 2;
