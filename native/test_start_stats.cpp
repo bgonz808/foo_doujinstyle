@@ -200,6 +200,11 @@ int main() {
         assert(row.find("\tNew request\t") != std::string::npos && row.find("\tNext chunk\t") != std::string::npos);
     }
 
+    // A start that opened its archive session owns the session's first request (the directory, or the member's
+    // first window): it is not "served from cache". A start on a session already open counts from where it found it.
+    assert(doujin::stats::counted_from(false, 1) == 0 && doujin::stats::counted_from(false, 131072) == 0);
+    assert(doujin::stats::counted_from(true, 7) == 7 && doujin::stats::counted_from(true, 0) == 0);
+
     // Audio format from a reference's CODEC.
     assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
     assert(format_of("PCM") == Format::wav && format_of("IEEE float PCM") == Format::wav);

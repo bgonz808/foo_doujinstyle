@@ -147,8 +147,9 @@ public:
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort,
                                                         member_opening(descriptor_), playback_,
                                                         &session_reused_, &link_remembered_);
-                ranges_at_open_ = archive_resource_->range_count();
-                bytes_at_open_ = archive_resource_->body_bytes();
+                ranges_at_open_ = static_cast<unsigned>(
+                    doujin::stats::counted_from(session_reused_, archive_resource_->range_count()));
+                bytes_at_open_ = doujin::stats::counted_from(session_reused_, archive_resource_->body_bytes());
                 const auto& resource = archive_resource_;
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data
