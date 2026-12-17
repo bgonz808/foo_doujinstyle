@@ -281,9 +281,16 @@ int main(int argc, char** argv) {
         assert(!doujin::zip_member_at_header(japanese_bytes.size(), {"other.mp3", 0, 0x8c736521}, header_read));
         assert(!doujin::zip_member_at_header(japanese_bytes.size(), {raw, 1, 0x8c736521}, header_read));
         assert(!doujin::zip_member_at_header(japanese_bytes.size(), {raw, japanese_bytes.size() - 4, 0x8c736521}, header_read));
-        // Sizes kept after the data (the first archive above), sizes held in 64-bit fields, or data that would run
-        // past the archive: not decided here.
-        assert(!doujin::zip_member_at_header(bytes.size(), locator, read));
+        // A UTF-8 name is no obstacle (the first archive above).
+        const auto first = doujin::zip_member_at_header(bytes.size(), locator, read);
+        assert(first && first->offset == located->offset && first->method == 8 && first->packed_size == 5 && first->size == 3);
+        // Sizes kept after the data, sizes held in 64-bit fields, or data that would run past the archive: not
+        // decided here.
+        auto described = japanese_bytes;
+        described[6] |= 8;
+        assert(!doujin::zip_member_at_header(described.size(), at_header, [&](std::uint64_t offset, std::span<unsigned char> out) {
+            std::memcpy(out.data(), described.data() + offset, out.size());
+        }));
         const auto altered = [&](std::size_t at, std::uint32_t value) {
             auto copy = japanese_bytes;
             for (int byte = 0; byte < 4; ++byte) copy[at + static_cast<std::size_t>(byte)] = static_cast<char>(value >> (8 * byte));

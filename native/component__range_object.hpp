@@ -15,7 +15,8 @@ public:
             auto [head, bytes] = playback_stage("archive directory", [&] {
                 return fetch("bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1), abort, length);
             });
-            if (head.first != offset || head.last != offset + length - 1)
+            // A window that reaches past the archive's end comes back short, ending at its last byte.
+            if (head.first != offset || (head.last != offset + length - 1 && head.last != size_ - 1))
                 throw exception_io_data("Archive host returned a mismatched member range");
             if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
                 throw exception_io_data("MediaFire archive no longer matches the recent download link");
@@ -66,6 +67,9 @@ public:
                 if (read_at(offset, data.data(), data.size(), abort) != data.size())
                     throw exception_io_data("Short read from ZIP directory");
             };
+            // A session opened at the member's header has no directory in hand: the header decides when it can.
+            if (locator && tail_.data.empty())
+                if (auto member = doujin::zip_member_at_header(size(), *locator, read)) return member;
             return locator ? doujin::find_zip_member(size(), *locator, read) : doujin::find_zip_member(size(), name, read);
         });
     }

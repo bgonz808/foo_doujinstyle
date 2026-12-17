@@ -192,7 +192,23 @@ std::optional<ZipMember> find_zip_member(std::uint64_t size, const ZipLocator& l
                      found->crc, found->method};
 }
 
-std::optional<ZipMember> zip_member_at_header(std::uint64_t, const ZipLocator&, const ZipReadAt&) { return {}; }
+std::optional<ZipMember> zip_member_at_header(std::uint64_t size, const ZipLocator& locator, const ZipReadAt& read) {
+    constexpr std::uint64_t fixed = 30, end_record = 22;
+    const auto& name = locator.raw_name;
+    if (name.empty() || name.size() > 4096 || size < end_record || locator.local_header > size - end_record ||
+        fixed + name.size() > size - end_record - locator.local_header) return {};
+    std::string local(fixed + name.size(), 0);
+    read(locator.local_header, {reinterpret_cast<unsigned char*>(local.data()), local.size()});
+    const auto flags = static_cast<std::uint16_t>(zip_catalog_le(local, 6, 2));
+    const auto method = static_cast<std::uint16_t>(zip_catalog_le(local, 8, 2));
+    const auto packed = zip_catalog_le(local, 18, 4), unpacked = zip_catalog_le(local, 22, 4);
+    // Sizes kept after the data, or in 64-bit fields, are the directory's to give.
+    if ((flags & 8) || packed == UINT32_MAX || unpacked == UINT32_MAX) return {};
+    const auto payload = zip_catalog_payload(local, name, locator.local_header, size - end_record, packed, unpacked,
+                                             locator.crc, method, flags);
+    if (!payload) return {};
+    return ZipMember{*payload, static_cast<std::uint32_t>(packed), static_cast<std::uint32_t>(unpacked), locator.crc, method};
+}
 
 ZipLocator parse_zip_locator(std::string_view text) {
     const auto first = text.find(':');

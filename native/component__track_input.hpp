@@ -145,7 +145,7 @@ public:
             if (!descriptor_.referrer.empty()) locator += "." + doujin::encode_hex(descriptor_.referrer);
             playback_stage("ZIP member open", [&] {
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort,
-                                                        member_opening(descriptor_.member_data), playback_,
+                                                        member_opening(descriptor_), playback_,
                                                         &session_reused_, &link_remembered_);
                 ranges_at_open_ = archive_resource_->range_count();
                 bytes_at_open_ = archive_resource_->body_bytes();

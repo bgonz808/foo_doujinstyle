@@ -215,6 +215,9 @@ advconfig_integer_factory_cached cache_ceiling_mib("Archive cache at most (MiB)"
     {0x58664ad1, 0x2836, 0x400a, {0xaa,0x33,0xea,0xa0,0xc8,0xa1,0x7a,0x35}}, http_diagnostics_id, 25, 128, 16, 1024);
 advconfig_integer_factory_cached connections_per_host("Connections per host", "doujinstyle.connections_per_host",
     {0x0284ae26, 0xbc57, 0x4e2b, {0x95,0x43,0x52,0x5b,0x5f,0xf1,0xbb,0x3f}}, http_diagnostics_id, 26, 8, 1, 64);
+advconfig_checkbox_factory_cached open_at_member_header("Start an indexed ZIP track with one request (its header and audio together)",
+    "doujinstyle.open_at_member_header",
+    {0x4dcc81d4, 0x27b9, 0x47aa, {0x8b,0x0d,0xc0,0x14,0x16,0x69,0x49,0x42}}, http_diagnostics_id, 27, true);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());
@@ -958,6 +961,14 @@ OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
     const auto window = doujin::member_opening_window(data->offset, data->packed_size);
     if (!window) return std::nullopt;
     return std::pair{window->first, static_cast<std::size_t>(window->second)};
+}
+
+// A session's first request for a track: published member data (RAR), or a ZIP member's header position, whose header
+// and first audio then arrive together and the archive's directory is not read first.
+OpeningWindow member_opening(const doujin::Descriptor& descriptor) {
+    if (descriptor.member_data) return member_opening(descriptor.member_data);
+    if (!descriptor.container.empty() || !descriptor.zip_locator || !open_at_member_header.get()) return std::nullopt;
+    return std::pair{descriptor.zip_locator->local_header, static_cast<std::size_t>(doujin::start_window)};
 }
 
 // `keep`: a playback open; the session is kept between tracks and becomes the active one. Other
