@@ -295,6 +295,8 @@ struct Pick {
 
 // The most informed thing that applied to a start: served from cache (no request needed), a start
 // position already known (no search), a warm session (no link resolution or directory read).
+// What a start's own requests and bytes are counted from: the session's totals as the start found it.
+inline std::uint64_t counted_from(bool, std::uint64_t after_open) { return after_open; }
 inline Prior prior_of(bool cached, bool known_start, bool warm_session) {
     if (cached) return Prior::cached;
     if (known_start) return Prior::known_start;
