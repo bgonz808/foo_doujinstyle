@@ -10,7 +10,9 @@ public:
                 std::optional<std::pair<std::uint64_t, std::size_t>> opening = std::nullopt) :
         stats_host_(host_of(url)), transport_(url, referrer, abort, cached),
         archive_key_(url + "\n" + referrer + "\n") {
-        if (opening && opening->second) {
+        // A first window the host will not serve (a position the archive no longer has) leaves the session to open
+        // at the archive's end, as one without a position does.
+        if (opening && opening->second) try {
             const auto [offset, length] = *opening;
             auto [head, bytes] = playback_stage("archive directory", [&] {
                 return fetch("bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1), abort, length);
@@ -23,6 +25,9 @@ public:
             store_span(head.first, std::move(bytes), doujin::SpanCache::Retention::start);
             opened_at_member_ = true;
             return;
+        } catch (const exception_aborted&) {
+            throw;
+        } catch (const exception_io&) {
         }
         auto [head, bytes] = playback_stage("archive directory", [&] {
             return fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
