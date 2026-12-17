@@ -557,7 +557,7 @@ private:
 };
 
 inline constexpr const char* export_header =
-    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\n";
+    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\tpolicy\tband\n";
 
 // The whole log as tab-separated rows with raw values (UTF-8), one per start, in recording order.
 inline std::string export_rows(const StartLog& log, std::string_view name) {
@@ -570,6 +570,8 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
         if (start.outcome == Outcome::completed && (start.kind == Kind::file_start || start.kind == Kind::cue_track))
             for (std::size_t at = 0; at < start.stages.size(); ++at)
                 stages += (at ? "," : "") + std::to_string(start.stages[at]);
+        // A start that reached audio is judged; the raw time stays in its own column.
+        const bool judged = start.outcome == Outcome::completed && (start.kind == Kind::file_start || start.kind == Kind::cue_track);
         std::string reference(path);
         std::replace_if(reference.begin(), reference.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
         text += std::string(name) + '\t' + std::to_string(++n) + '\t' + named(kind_names, start.kind) + '\t' +
@@ -578,7 +580,8 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
                 named(outcomes, start.outcome) + '\t' + std::to_string(start.us) + '\t' +
                 (measures_bytes(start.kind) ? "B" : measures_rate(start.kind) ? "B/s" : "us") + '\t' +
                 std::to_string(start.bytes) + '\t' + std::to_string(start.requests) + '\t' + stages + '\t' +
-                reference + '\n';
+                reference + '\t' + (judged ? policy::version : "") + '\t' +
+                (judged ? policy::band_labels[policy::band(start.us)] : "") + '\n';
     });
     return text;
 }
