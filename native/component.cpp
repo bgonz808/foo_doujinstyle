@@ -218,6 +218,10 @@ advconfig_integer_factory_cached connections_per_host("Connections per host", "d
 advconfig_checkbox_factory_cached open_at_member_header("Start an indexed ZIP track with one request (its header and audio together)",
     "doujinstyle.open_at_member_header",
     {0x4dcc81d4, 0x27b9, 0x47aa, {0x8b,0x0d,0xc0,0x14,0x16,0x69,0x49,0x42}}, http_diagnostics_id, 27, true);
+// Off: the repair re-reads the archive and opens every track of the release, which competes with listening.
+advconfig_checkbox_factory_cached repair_played_release("Repair a release from its archive when one of its tracks plays",
+    "doujinstyle.repair_played_release",
+    {0xc8a9fb66, 0xd9d8, 0x4066, {0xa6,0x31,0x25,0xaa,0xff,0x76,0xc2,0x08}}, http_diagnostics_id, 28, false);
 
 auto elapsed_text(PlaybackClock::time_point begin, PlaybackClock::time_point end = PlaybackClock::now()) {
     return doujin::trace_duration(std::chrono::duration<double>(end - begin).count());

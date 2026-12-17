@@ -787,7 +787,8 @@ private:
         }
         doujin::start_log.record(start);
         if (outcome == doujin::stats::Outcome::completed && playback_ && !descriptor_.release_id.empty() &&
-            (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
+            (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) &&
+            repair_played_release.get())
             fb2k::inMainThread([id = descriptor_.release_id] { doujin_heal_release(id); });
         if (outcome == doujin::stats::Outcome::completed &&
             (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
