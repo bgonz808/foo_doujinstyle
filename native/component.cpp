@@ -598,6 +598,8 @@ thread_local const std::string* g_reading_path = nullptr;
 // Counts for the Caches page: playback starts by how the start cache served them (all, partly, not), archive sessions
 // opened and reused, session reads answered from memory and fetched bytes kept.
 std::array<std::atomic<std::uint64_t>, 3> g_start_cache_counts{};
+// Times a member's decompressor started over from the member's first byte; of those, for artwork or tag readers.
+std::atomic<std::uint64_t> g_inflater_restarts{0}, g_inflater_restarts_metadata{0};
 std::atomic<std::uint64_t> g_session_opens{0}, g_session_reuses{0}, g_session_reads{0}, g_session_writes{0};
 std::atomic<std::uint64_t> g_open_track_reads{0}, g_open_track_writes{0};  // the open-track tier's
 std::atomic<std::uint64_t> g_fetched_bytes{0};  // response bytes every archive session received (the Live page)
@@ -829,6 +831,14 @@ doujin::CacheSnapshot snapshot_caches() {
     s.chunks_allocated = pool.allocated();
     s.chunks_taken = pool.taken();
     s.chunks_given = pool.given();
+    static doujin::RateMeter chunk_rate;
+    static std::mutex chunk_rate_mutex;
+    {
+        const std::lock_guard lock(chunk_rate_mutex);
+        s.chunks_per_second = chunk_rate.update(s.chunks_taken, std::chrono::steady_clock::now());
+    }
+    s.inflater_restarts = g_inflater_restarts.load(std::memory_order_relaxed);
+    s.inflater_restarts_metadata = g_inflater_restarts_metadata.load(std::memory_order_relaxed);
     s.session_opens = g_session_opens.load(std::memory_order_relaxed);
     s.session_reuses = g_session_reuses.load(std::memory_order_relaxed);
     s.session_reads = g_session_reads.load(std::memory_order_relaxed);

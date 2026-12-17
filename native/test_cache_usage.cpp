@@ -4,6 +4,7 @@
 #include <chrono>
 #include <string>
 #include <string_view>
+#include <vector>
 
 int main() {
     using namespace std::chrono_literals;
@@ -109,8 +110,65 @@ int main() {
     const auto& windows = groups[2].rows[1];
     assert(windows.name == "Inflate windows" && windows.used == units::mebi{4} + 12 * units::kibi{64});
     assert(windows.segments[0].label == "in use" && windows.segments[1].label == "spare" && windows.segments[1].reserve);
-    assert(windows.summary == "64 chunks in use \xc2\xb7 reused 96% (1,920 of 2,000 takes)");
+    // The bar says how much is held; the line says how well the pool is reused, and the tip what a chunk is.
+    assert(windows.summary == "reused 96% (1,920 of 2,000 chunks)");
+    assert(windows.tighter.empty());
+    assert(windows.details.starts_with("a chunk is 64 KiB of decompressed audio \xc2\xb7 64 in use \xc2\xb7 "));
     assert(windows.reads == 2000 && windows.writes == 1936);
+
+    // How fast audio is being decompressed, and how often a decompressor had to start a member over, lead the line
+    // when they are not zero: hundreds of MiB a second with nothing playing, or restarts by the thousand, is a
+    // fault (#199: 10,000 chunks a second and 12,717 restarts from one artwork read). A compact form of the same
+    // line is there for a page too narrow for the full one.
+    auto busy = snapshot;
+    busy.chunks_taken = 10'976'431;
+    busy.chunks_allocated = 2'467'666;
+    busy.chunks_per_second = 10412.6;
+    busy.inflater_restarts = 12717;
+    busy.inflater_restarts_metadata = 12709;
+    const auto churning = doujin::cache_groups(busy, now)[2].rows[1];
+    assert(churning.summary == "651 MiB/s \xc2\xb7 12,717 decompressor restarts (12,709 for artwork or tags) \xc2\xb7 "
+                               "reused 78% (8,508,765 of 10,976,431 chunks)");
+    // Tighter forms, tried in order when the page is too narrow: the same exact counts in fewer words, then
+    // rounded counts. A count that is growing shows it digit by digit for as long as an exact form fits.
+    assert(churning.tighter.size() == 2);
+    assert(churning.tighter[0] == "651 MiB/s \xc2\xb7 12,717 restarts \xc2\xb7 reused 78% (8,508,765 of 10,976,431)");
+    assert(churning.tighter[1] == "651 MiB/s \xc2\xb7 12.7 k restarts \xc2\xb7 reused 78% (8.5 M of 11.0 M)");
+    busy.inflater_restarts = 12;
+    busy.inflater_restarts_metadata = 0;
+    busy.chunks_per_second = 0.4;
+    const auto calm = doujin::cache_groups(busy, now)[2].rows[1];
+    assert(calm.summary == "12 decompressor restarts \xc2\xb7 reused 78% (8,508,765 of 10,976,431 chunks)");
+    assert(calm.tighter[0] == "12 restarts \xc2\xb7 reused 78% (8,508,765 of 10,976,431)");
+    assert(calm.tighter[1] == "12 restarts \xc2\xb7 reused 78% (8.5 M of 11.0 M)");
+
+    // Counts in a compact form: exact under ten thousand, then thousands and millions to one decimal.
+    using doujin::cache_text::short_count;
+    assert(short_count(0) == "0" && short_count(9999) == "9,999");
+    assert(short_count(12717) == "12.7 k" && short_count(999'949) == "999.9 k");
+    assert(short_count(8'508'765) == "8.5 M" && short_count(10'976'431) == "11.0 M");
+
+    // A line is shown whole when it fits; else its compact form; else that with parts dropped from the end and an
+    // ellipsis, never cut inside a part. The first part always stays.
+    using doujin::cache_text::fit_line;
+    const std::string full = "one two \xc2\xb7 three four \xc2\xb7 five six";
+    const std::vector<std::string> brief{"one \xc2\xb7 three \xc2\xb7 five", "1 2 \xc2\xb7 3 4 \xc2\xb7 5 6"};
+    const auto at_most = [](std::size_t limit) { return [limit](const std::string& text) { return text.size() <= limit; }; };
+    assert(fit_line(full, brief, at_most(100)) == full);
+    assert(fit_line(full, brief, at_most(24)) == brief[0]);
+    assert(fit_line(full, brief, at_most(18)) == brief[1]);
+    assert(fit_line(full, brief, at_most(14)) == "1 2 \xc2\xb7 3 4 \xe2\x80\xa6");
+    assert(fit_line(full, brief, at_most(8)) == "1 2 \xe2\x80\xa6");
+    assert(fit_line(full, brief, at_most(2)) == "1 2 \xe2\x80\xa6");
+    assert(fit_line(full, {}, at_most(26)) == "one two \xc2\xb7 three four \xe2\x80\xa6");
+
+    // The rate is the count's growth over at least a second; a look sooner than that repeats the last rate.
+    doujin::RateMeter meter;
+    assert(meter.update(1000, now) == 0.0);
+    assert(meter.update(1500, now + 200ms) == 0.0);
+    assert(meter.update(3000, now + 2s) == 1000.0);
+    assert(meter.update(3050, now + 2s + 100ms) == 1000.0);
+    assert(meter.update(3000, now + 4s) == 0.0);
 
     // Totals for the memory strip: every row's used bytes over every row's bound.
     const auto total = doujin::cache_total(groups);
