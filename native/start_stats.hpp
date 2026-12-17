@@ -300,18 +300,68 @@ inline Prior prior_of(bool cached, bool known_start, bool warm_session) {
     return warm_session ? Prior::warm_session : Prior::nothing;
 }
 
-inline Format format_of(std::string_view codec) {
+// Formats past the fixed four are labels met while running, numbered in the order met: one byte in a sample.
+class FormatLabels {
+public:
+    Format intern(std::string_view label) {
+        std::lock_guard lock(mutex_);
+        for (std::size_t at = 0; at < labels_.size(); ++at)
+            if (labels_[at] == label) return static_cast<Format>(format_names.size() + at);
+        if (labels_.size() >= room) return Format::other;
+        labels_.emplace_back(label);
+        return static_cast<Format>(format_names.size() + labels_.size() - 1);
+    }
+    std::string name(Format format) const {
+        const auto index = static_cast<std::size_t>(format);
+        if (index < format_names.size()) return format_names[index];
+        std::lock_guard lock(mutex_);
+        return index - format_names.size() < labels_.size() ? labels_[index - format_names.size()] : format_names.back();
+    }
+    std::vector<std::string> list() const {
+        std::vector<std::string> out(format_names.begin(), format_names.end());
+        std::lock_guard lock(mutex_);
+        out.insert(out.end(), labels_.begin(), labels_.end());
+        return out;
+    }
+
+private:
+    static constexpr std::size_t room = 256 - format_names.size();
+    mutable std::mutex mutex_;
+    std::vector<std::string> labels_;
+};
+inline FormatLabels& format_labels() {
+    static FormatLabels labels;
+    return labels;
+}
+inline std::string format_name(Format format) { return format_labels().name(format); }
+inline std::vector<std::string> format_list() { return format_labels().list(); }
+
+// A format from the decoder's codec name when the catalog has one, else from the member's extension (".tak").
+inline Format format_of(std::string_view codec, std::string_view member = {}) {
     if (codec == "FLAC") return Format::flac;
     if (codec == "MP3") return Format::mp3;
     if (codec == "PCM" || codec == "IEEE float PCM") return Format::wav;
-    return Format::other;
+    if (!codec.empty()) {
+        std::string label(codec.substr(0, 24));
+        for (auto& c : label)
+            if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = '?';
+        return format_labels().intern(label);
+    }
+    const auto folder = member.find_last_of("/\\");
+    const auto base = member.substr(folder == member.npos ? 0 : folder + 1);
+    const auto dot = base.rfind('.');
+    if (dot == base.npos || base.size() - dot - 1 == 0 || base.size() - dot - 1 > 8) return Format::other;
+    std::string label(base.substr(dot));
+    for (std::size_t at = 1; at < label.size(); ++at) {
+        auto& c = label[at];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return Format::other;
+    }
+    if (label == ".flac") return Format::flac;
+    if (label == ".mp3") return Format::mp3;
+    if (label == ".wav" || label == ".wave") return Format::wav;
+    return format_labels().intern(label);
 }
-inline Format format_of(std::string_view codec, std::string_view) { return format_of(codec); }
-inline std::string format_name(Format format) {
-    const auto index = static_cast<std::size_t>(format);
-    return index < format_names.size() ? format_names[index] : "";
-}
-inline std::vector<std::string> format_list() { return {format_names.begin(), format_names.end()}; }
 
 // One listed start as a tab-separated line (UTF-8) for the clipboard: time, prior, host, storage,
 // format, kind, "album > title" (as the list looked them up), requests, bytes, reference path.
@@ -320,7 +370,7 @@ inline std::string row_text(const Detail& detail, std::string_view title, std::s
     std::string what = album.empty() ? std::string(title) : std::string(album) + " \xe2\x80\xba " + std::string(title);
     return trace_duration(static_cast<double>(detail.us) / 1e6) + '\t' + name(category_names(detail.kind), detail.prior) + '\t' +
            name(host_names, detail.host) + '\t' + name(storage_names, detail.storage) + '\t' +
-           name(format_names, detail.format) + '\t' + name(kind_names, detail.kind) + '\t' + what + '\t' +
+           format_name(detail.format) + '\t' + name(kind_names, detail.kind) + '\t' + what + '\t' +
            std::to_string(detail.requests) + '\t' + std::to_string(detail.bytes) + '\t' + detail.path;
 }
 
@@ -523,7 +573,7 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
         std::replace_if(reference.begin(), reference.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
         text += std::string(name) + '\t' + std::to_string(++n) + '\t' + named(kind_names, start.kind) + '\t' +
                 named(category_names(start.kind), start.prior) + '\t' + named(host_names, start.host) + '\t' +
-                named(storage_names, start.storage) + '\t' + named(format_names, start.format) + '\t' +
+                named(storage_names, start.storage) + '\t' + format_name(start.format) + '\t' +
                 named(outcomes, start.outcome) + '\t' + std::to_string(start.us) + '\t' +
                 (measures_bytes(start.kind) ? "B" : measures_rate(start.kind) ? "B/s" : "us") + '\t' +
                 std::to_string(start.bytes) + '\t' + std::to_string(start.requests) + '\t' + stages + '\t' +

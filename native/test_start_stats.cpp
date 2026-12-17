@@ -203,7 +203,7 @@ int main() {
     // Audio format from a reference's CODEC.
     assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
     assert(format_of("PCM") == Format::wav && format_of("IEEE float PCM") == Format::wav);
-    assert(format_of("Opus") == Format::other && format_of("") == Format::other);
+    assert(format_of("") == Format::other);  // no codec and no name: nothing to go by
     log.clear();
     assert(log.size() == 0);
 
