@@ -269,7 +269,7 @@ private:
                     ? wide(doujin::iec_label(static_cast<double>(row.us)))
                     : wide(doujin::trace_duration(static_cast<double>(row.us) / 1e6)),
                 name(doujin::stats::category_names(row.kind), row.prior), name(doujin::stats::host_names, row.host),
-                name(doujin::stats::storage_names, row.storage), name(doujin::stats::format_names, row.format),
+                name(doujin::stats::storage_names, row.storage), wide(doujin::stats::format_name(row.format)),
                 name(doujin::stats::kind_names, row.kind), what, std::to_wstring(row.requests), std::to_wstring(row.bytes),
                 stages};
             LVITEMW item{};

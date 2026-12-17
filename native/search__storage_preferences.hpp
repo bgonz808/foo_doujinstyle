@@ -226,7 +226,8 @@ private:
                                          L"Caches", L"Live"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
         list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive"});
-        list(id_stats_format, stats_format, {L"Any format", L"FLAC", L"MP3", L"WAV", L"Other"});
+        list(id_stats_format, stats_format, {L"Any format"});
+        grow_formats();
         list(id_stats_window, stats_window, {L"Session", L"Recent"});
         // The five filters one size smaller than the page (owner 2026-12-07, a trial).
         if (const auto base = reinterpret_cast<HFONT>(SendMessageW(window_, WM_GETFONT, 0, 0))) {
@@ -308,8 +309,17 @@ private:
         return counts;
     }
 
+    // Formats met since the list was filled join its end, in their order.
+    void grow_formats() {
+        const auto names = doujin::stats::format_list();
+        const auto have = SendDlgItemMessageW(window_, id_stats_format, CB_GETCOUNT, 0, 0);
+        for (auto at = static_cast<std::size_t>(std::max<LRESULT>(1, have)) - 1; at < names.size(); ++at)
+            SendDlgItemMessageW(window_, id_stats_format, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide(names[at]).c_str()));
+    }
+
     // A look at a list's counts: entries with nothing are dimmed, entries that grew since the last look highlighted.
     void look(int id, bool opened) {
+        if (opened && id == id_stats_format) grow_formats();
         auto& list = lists_[list_slot(id)];
         if (opened) list.counts.clear();
         auto counts = count_entries(id);

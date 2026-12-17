@@ -188,9 +188,7 @@ public:
                              : entry->method == 0             ? doujin::stats::Storage::stored
                                                               : doujin::stats::Storage::compressed;
                     {
-                        const auto codec = descriptor_.technical_text.find("CODEC");
-                        member_format_ = doujin::stats::format_of(
-                            codec == descriptor_.technical_text.end() ? std::string_view{} : std::string_view(codec->second));
+                        member_format_ = stats_format();
                         archive_resource_->stats_context(storage_, member_format_);
                     }
                     if (metadata_pending_ && !descriptor_.track_frames &&
@@ -464,17 +462,14 @@ public:
     void record_start_cache() {
         if (!start_set_file_.is_valid()) return;
         const auto served = start_set_file_->served(), below = start_set_file_->below();
-        const auto codec = descriptor_.technical_text.find("CODEC");
         g_start_cache_counts[served && !below ? 0 : served ? 1 : 2].fetch_add(1, std::memory_order_relaxed);
         record_read(doujin::stats::Kind::prewarm_used, !served ? 2 : start_held_.played ? 1 : start_held_.warmed ? 0 : 2,
                     PlaybackClock::now() - decode_started_, host_of(descriptor_.url), storage_,
-                    doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}
-                                                                                      : std::string_view(codec->second)),
+                    stats_format(),
                     doujin::stats::Outcome::completed, served);
         record_read(doujin::stats::Kind::start_cache, served && !below ? 0 : served ? 1 : 2,
                     PlaybackClock::now() - decode_started_, host_of(descriptor_.url), storage_,
-                    doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}
-                                                                                      : std::string_view(codec->second)),
+                    stats_format(),
                     doujin::stats::Outcome::completed, served);
     }
 
@@ -767,10 +762,8 @@ private:
         const auto host = mediafire_share(descriptor_.url) ? doujin::stats::Host::mediafire
                         : mega_share(descriptor_.url)      ? doujin::stats::Host::mega
                                                            : doujin::stats::Host::direct;
-        const auto codec = descriptor_.technical_text.find("CODEC");
         doujin::stats::Start start{us, prior, host, storage_,
-                                   doujin::stats::format_of(codec == descriptor_.technical_text.end()
-                                                                ? std::string_view{} : std::string_view(codec->second)),
+                                   stats_format(),
                                    kind, outcome, track, requests, bytes};
         // Other is the rest of the start's time.
         if (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) {
@@ -863,12 +856,10 @@ private:
     void record_headroom(double decoded_before, std::chrono::steady_clock::duration waited) const {
         const auto headroom = doujin::headroom_seconds(decoded_before, PlayingSampler::get().playing(descriptor_path_));
         if (!headroom) return;
-        const auto codec = descriptor_.technical_text.find("CODEC");
         record_read(doujin::stats::Kind::headroom, g_decode_effort - 1,
                     std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(*headroom)),
                     host_of(descriptor_.url), storage_,
-                    doujin::stats::format_of(codec == descriptor_.technical_text.end() ? std::string_view{}
-                                                                                      : std::string_view(codec->second)),
+                    stats_format(),
                     doujin::underrun(std::chrono::duration<double>(waited).count(), *headroom), 0);
     }
     unsigned ranges_at_open_ = 0;
@@ -877,6 +868,12 @@ private:
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
     // compete with playback for the archive's one transport.
     doujin::ReaderRole reader_role() const { return playback_ ? doujin::ReaderRole::playback : doujin::ReaderRole::bulk; }
+    doujin::stats::Format stats_format() const {
+        const auto codec = descriptor_.technical_text.find("CODEC");
+        return doujin::stats::format_of(
+            codec == descriptor_.technical_text.end() ? std::string_view{} : std::string_view(codec->second),
+            descriptor_.member.empty() ? descriptor_.filename : descriptor_.member);
+    }
     bool trace_bitrate_ = false, reported_native_live_ = false;
     bool sampled_legacy_info_ = false, have_legacy_live_baseline_ = false;
     file_info_impl legacy_live_baseline_, legacy_live_info_;

@@ -3,6 +3,7 @@
 // knowledge; slice by host, archive storage, audio format, kind of start; session vs recent).
 #include "start_stats.hpp"
 #include <cassert>
+#include <string>
 
 int main() {
     using namespace doujin::stats;
@@ -202,7 +203,7 @@ int main() {
     // Audio format from a reference's CODEC.
     assert(format_of("FLAC") == Format::flac && format_of("MP3") == Format::mp3);
     assert(format_of("PCM") == Format::wav && format_of("IEEE float PCM") == Format::wav);
-    assert(format_of("Opus") == Format::other && format_of("") == Format::other);
+    assert(format_of("") == Format::other);  // no codec and no name: nothing to go by
     log.clear();
     assert(log.size() == 0);
 
@@ -301,9 +302,25 @@ int main() {
         exported.record(file);
         assert(export_rows(exported, "reads") ==
                std::string(export_header) +
-                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\n"
-                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\n"
-                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\n");
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\ttrial-0\t<=1s\n");
+        // A start is judged by the policy's lines; the row names the policy and the band, and keeps the raw time.
+        using doujin::policy::band;
+        assert(band(0) == 0 && band(1'000'000) == 0 && band(1'000'001) == 1);
+        assert(band(5'000'000) == 1 && band(5'000'001) == 2);
+        assert(band(60'000'000) == 2 && band(60'000'001) == 3);
+        StartLog slow;
+        Start late{};
+        late.us = 7'300'000;
+        late.kind = Kind::cue_track;
+        slow.record(late);
+        late.outcome = Outcome::cancelled;  // never reached audio: no band
+        slow.record(late);
+        const auto rows = export_rows(slow, "starts");
+        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\ttrial-0\t5-60s\n") != rows.npos);
+        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\n") != rows.npos);
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 
@@ -380,5 +397,36 @@ int main() {
                           Outcome::completed, track});
         assert(costs.memory_bytes() - hundred < 100 * sizeof(Start) + 4096);  // the path is not stored again
         assert(costs.samples() == 200 && costs.cap() == 65536);
+    }
+
+    // A format is an open set of labels: the decoder's codec name when the catalog has it, else the member's
+    // extension; a named file is never "Other". Labels are listed after the fixed four, in the order met.
+    {
+        using doujin::stats::format_list;
+        using doujin::stats::format_name;
+        using doujin::stats::format_of;
+        assert(format_of("FLAC", "a.mp3") == Format::flac);
+        assert(format_of("PCM", "a.bin") == Format::wav);
+        assert(format_of("", "disc 1/01 Track.MP3") == Format::mp3);
+        assert(format_of("", "x.wav") == Format::wav && format_of("", "x.flac") == Format::flac);
+        const auto opus = format_of("Opus", "a.opus");
+        assert(opus != Format::other && format_name(opus) == "Opus");
+        assert(format_of("Opus", "b.ogg") == opus);
+        const auto tak = format_of("", "a.TAK");
+        assert(tak != Format::other && tak != opus && format_name(tak) == ".tak");
+        assert(format_of("", "b.tak") == tak);
+        assert(format_of("", "no extension") == Format::other);
+        assert(format_of("", "odd.ex t") == Format::other && format_of("", "long.extension") == Format::other);
+        assert(format_of("", "folder.d/name") == Format::other);
+        assert(format_name(Format::other) == "Other" && format_name(Format::mp3) == "MP3");
+        assert(format_name(format_of("AAC	LC", "a.m4a")) == "AAC??LC");
+        const auto listed = format_list();
+        assert(listed.size() >= 7 && listed[0] == "FLAC" && listed[3] == "Other");
+        assert(listed[static_cast<std::size_t>(opus)] == "Opus" && listed[static_cast<std::size_t>(tak)] == ".tak");
+        // The set is bounded: past its room a new label is "Other", and those already met keep their place.
+        for (int i = 0; i < 400; ++i) (void)format_of("codec " + std::to_string(i), "");
+        assert(format_list().size() <= 256);
+        assert(format_of("one label too many", "") == Format::other);
+        assert(format_of("Opus", "") == opus && format_name(tak) == ".tak");
     }
 }
