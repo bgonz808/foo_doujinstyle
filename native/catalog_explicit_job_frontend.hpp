@@ -234,6 +234,12 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
     const auto published = submit(nlohmann::ordered_json{{"operation", "publish_many"}, {"db", option.db},
         {"ids", nlohmann::ordered_json::array({option.release_id})}, {"output", option.output},
         {"root", option.root}, {"copy_id", copy.at("id")}}, {});
+    report_publication(option, published, emit, "Repair complete");
+}
+
+// What a publication wrote, as the lines the player reloads from, then one closing line.
+template<class Emit>
+void report_publication(const Options& option, const nlohmann::ordered_json& published, Emit emit, std::string_view done) {
     if (!published.is_object() || !published.contains("notifications") ||
         !published.at("notifications").is_array() || published.at("notifications").empty() ||
         !published.contains("references") || !published.at("references").is_number_integer() ||
@@ -252,9 +258,10 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
             filename.find('\0') != filename.npos)
             throw std::runtime_error("Unsafe repair publication filename");
         notices.push_back("\x1c" + std::to_string(option.release_id) + "\t" + filename);
+        if (notice.at(2) == true) emit("\x19" + std::to_string(option.release_id) + "\t" + filename);
     }
     for (const auto& line : notices) emit(line);
-    emit("Repair complete  •  " + published.at("written").dump() +
+    emit(std::string(done) + "  •  " + published.at("written").dump() +
          " references updated, " + std::to_string(notices.size()) + " queued for reload");
 }
 
@@ -263,8 +270,17 @@ void repair(const Options& option, Submit submit, ReadListing read_listing, Emit
     repair(option, submit, read_listing, emit, [](std::int64_t, const std::string&) {});
 }
 
-// A release's references written again from what the catalog holds.
+// A release's references written again from what the catalog holds: nothing is asked of any site.
 template<class Submit, class ReadListing, class Emit>
-void republish(const Options&, Submit, ReadListing, Emit) {}
+void republish(const Options& option, Submit submit, ReadListing read_listing, Emit emit) {
+    check_options(option);
+    if (option.root.empty()) throw std::runtime_error("Republication root missing");
+    if (!read_listing(option.release_id).is_object())
+        throw std::runtime_error("Release is missing from this catalog; search first");
+    const auto published = submit(nlohmann::ordered_json{{"operation", "publish_many"}, {"db", option.db},
+        {"ids", nlohmann::ordered_json::array({option.release_id})}, {"output", option.output},
+        {"root", option.root}, {"copy_id", nullptr}}, {});
+    report_publication(option, published, emit, "Republished");
+}
 
 } // namespace doujin::explicit_job

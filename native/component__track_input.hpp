@@ -787,9 +787,11 @@ private:
         }
         doujin::start_log.record(start);
         if (outcome == doujin::stats::Outcome::completed && playback_ && !descriptor_.release_id.empty() &&
-            (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) &&
-            repair_played_release.get())
-            fb2k::inMainThread([id = descriptor_.release_id] { doujin_heal_release(id); });
+            (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
+            fb2k::inMainThread([id = descriptor_.release_id, repair = repair_played_release.get()] {
+                if (repair) doujin_heal_release(id);
+                else doujin_republish_release(id);
+            });
         if (outcome == doujin::stats::Outcome::completed &&
             (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
             check_golden_path(start.stages);

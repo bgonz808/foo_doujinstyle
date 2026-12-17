@@ -48,6 +48,7 @@
 #include <string>
 #include <condition_variable>
 #include <deque>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <vector>
@@ -732,7 +733,7 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
     const bool native_foreground = arguments.starts_with(L" --output ") ||
         arguments.starts_with(L" --prefetch-charts ");
     const bool native_archive = arguments.starts_with(L" --download-archive ") ||
-        arguments.starts_with(L" --repair-release ");
+        arguments.starts_with(L" --repair-release ") || arguments.starts_with(L" --republish-release ");
     const bool native = native_idle || native_foreground || native_archive;
     if (!native) throw std::runtime_error("Unsupported catalog job");
     const auto profile = profile_directory();
@@ -912,7 +913,13 @@ void doujin_lookup_on_playback(std::string id) {
 // Main thread only (posted by playback): a disc image's saved seek map for the catalog.
 void doujin_heal_release(std::string release) {
     if (doujin::live_smoke_enabled()) return;
-    ReleaseHealQueue::get().signal(std::move(release));
+    ReleaseHealQueue::get().signal(std::move(release), ReleaseHealQueue::Depth::repair);
+}
+
+// Main thread only: a played track's release has its references written again from the catalog.
+void doujin_republish_release(std::string release) {
+    if (doujin::live_smoke_enabled()) return;
+    ReleaseHealQueue::get().signal(std::move(release), ReleaseHealQueue::Depth::republish);
 }
 
 void doujin_heal_seek_map(std::string release, std::wstring map, std::string url, std::string member,

@@ -1865,12 +1865,12 @@ int native_explicit_archive(const std::vector<std::string>& args) {
             else if (key == "--output") options.output = value;
             else if (key == "--host-zlib") options.host_zlib = value;
             else if (key == "--art-cache") options.artwork = value;
-            else if (key == "--download-archive" || key == "--repair-release") {
+            else if (key == "--download-archive" || key == "--repair-release" || key == "--republish-release") {
                 if (have_action) throw std::runtime_error("Ambiguous archive action");
                 have_action = true;
-                options.action = key == "--download-archive"
-                    ? doujin::explicit_job::Action::download
-                    : doujin::explicit_job::Action::repair;
+                options.action = key == "--download-archive" ? doujin::explicit_job::Action::download
+                    : key == "--repair-release"              ? doujin::explicit_job::Action::repair
+                                                             : doujin::explicit_job::Action::republish;
                 const auto parsed = std::from_chars(value.data(), value.data() + value.size(), options.release_id);
                 if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
                     options.release_id <= 0)
@@ -1911,6 +1911,8 @@ int native_explicit_archive(const std::vector<std::string>& args) {
         };
         if (options.action == doujin::explicit_job::Action::download)
             doujin::explicit_job::download(options, submit, read_listing, emit);
+        else if (options.action == doujin::explicit_job::Action::republish)
+            doujin::explicit_job::republish(options, submit, read_listing, emit);
         else
             doujin::explicit_job::repair(options, submit, read_listing, emit,
                 [&](std::int64_t id, const std::string& hex) { write_archive_cover(options.artwork, id, hex); });

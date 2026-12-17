@@ -143,6 +143,8 @@ int main() {
         assert(messages.at(messages.size()-3)=="\x1c" "52\t52-first.djt");
         assert(messages.at(messages.size()-2)=="\x1c" "52\t52-second.djt");
         assert(messages.back().find("Republished")!=std::string::npos);
+        // A reference whose contents changed is named once more, marked, before the list of all of them.
+        assert(std::count_if(messages.begin(),messages.end(),[](const std::string& m){return m.starts_with('\x19');})==1);
         assert(messages.back().find("1 references updated, 2 queued for reload")!=std::string::npos);
         const auto missing=[](std::int64_t)->nlohmann::ordered_json{return nullptr;};
         must_reject([&]{republish(opts(Action::republish),submit,missing,emit);});
