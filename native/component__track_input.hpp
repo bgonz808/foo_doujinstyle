@@ -788,7 +788,7 @@ private:
         doujin::start_log.record(start);
         if (outcome == doujin::stats::Outcome::completed && playback_ && !descriptor_.release_id.empty() &&
             (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
-            doujin_heal_release(descriptor_.release_id);
+            fb2k::inMainThread([id = descriptor_.release_id] { doujin_heal_release(id); });
         if (outcome == doujin::stats::Outcome::completed &&
             (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
             check_golden_path(start.stages);
