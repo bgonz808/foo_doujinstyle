@@ -35,6 +35,14 @@ inline bool should_start(const Settings& settings, ReadClass klass, std::uint64_
     return (klass == ReadClass::streaming || klass == ReadClass::bulk) && sequential_bytes >= settings.start_after;
 }
 
+// Whether a read of a compressed member reports to the streams: playback under way and conversions always; a start or
+// seek read when the read in hand already needs a stream's worth in order (`demand`), outside the bounded startup
+// attempt. Artwork, tag and background readers never.
+inline bool reports(const Settings& settings, ReadClass klass, bool playback, bool bounded, std::uint64_t demand) {
+    if (playback || klass == ReadClass::bulk) return true;
+    return settings.enabled && !bounded && klass == ReadClass::interactive && demand >= settings.start_after;
+}
+
 // The first other stream's origin inside (start, end), or end.
 inline std::uint64_t end_before(std::uint64_t start, std::uint64_t end, const std::vector<std::uint64_t>& origins) {
     for (const auto origin : origins)
