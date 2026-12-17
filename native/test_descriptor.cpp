@@ -263,6 +263,39 @@ int main(int argc, char** argv) {
         japanese_bytes.size(), doujin::ZipLocator{raw, 0, 0x8c736521}, japanese_read);
     assert(japanese_member && japanese_member->offset == japanese_zip.header.size());
 
+    // A member found from its own header alone: one read at the locator's position, nothing from the directory.
+    // The header must carry the locator's name and checksum, and its sizes; otherwise the directory decides.
+    {
+        const doujin::ZipLocator at_header{raw, 0, 0x8c736521};
+        std::uint64_t furthest = 0;
+        const auto header_read = [&](std::uint64_t offset, std::span<unsigned char> out) {
+            assert(offset + out.size() <= japanese_bytes.size());
+            furthest = std::max<std::uint64_t>(furthest, offset + out.size());
+            std::memcpy(out.data(), japanese_bytes.data() + offset, out.size());
+        };
+        const auto by_header = doujin::zip_member_at_header(japanese_bytes.size(), at_header, header_read);
+        assert(by_header && by_header->offset == japanese_zip.header.size() && by_header->packed_size == 3 &&
+               by_header->size == 3 && by_header->crc == 0x8c736521 && by_header->method == 0);
+        assert(by_header->offset == japanese_member->offset && furthest <= japanese_zip.header.size());
+        assert(!doujin::zip_member_at_header(japanese_bytes.size(), {raw, 0, 0x8c736522}, header_read));
+        assert(!doujin::zip_member_at_header(japanese_bytes.size(), {"other.mp3", 0, 0x8c736521}, header_read));
+        assert(!doujin::zip_member_at_header(japanese_bytes.size(), {raw, 1, 0x8c736521}, header_read));
+        assert(!doujin::zip_member_at_header(japanese_bytes.size(), {raw, japanese_bytes.size() - 4, 0x8c736521}, header_read));
+        // Sizes kept after the data (the first archive above), sizes held in 64-bit fields, or data that would run
+        // past the archive: not decided here.
+        assert(!doujin::zip_member_at_header(bytes.size(), locator, read));
+        const auto altered = [&](std::size_t at, std::uint32_t value) {
+            auto copy = japanese_bytes;
+            for (int byte = 0; byte < 4; ++byte) copy[at + static_cast<std::size_t>(byte)] = static_cast<char>(value >> (8 * byte));
+            return doujin::zip_member_at_header(copy.size(), at_header, [copy](std::uint64_t offset, std::span<unsigned char> out) {
+                std::memcpy(out.data(), copy.data() + offset, out.size());
+            });
+        };
+        assert(!altered(18, 0xffffffffu) && !altered(22, 0xffffffffu));
+        assert(!altered(18, static_cast<std::uint32_t>(japanese_bytes.size())));
+        assert(!altered(22, 4));  // stored, yet its sizes differ
+    }
+
 
     assert(!doujin::zip_catalog_payload(local, row.name, row.header, *payload + row.packed - 1,
         row.packed, row.size, row.crc, row.method, row.flags));

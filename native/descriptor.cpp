@@ -192,6 +192,8 @@ std::optional<ZipMember> find_zip_member(std::uint64_t size, const ZipLocator& l
                      found->crc, found->method};
 }
 
+std::optional<ZipMember> zip_member_at_header(std::uint64_t, const ZipLocator&, const ZipReadAt&) { return {}; }
+
 ZipLocator parse_zip_locator(std::string_view text) {
     const auto first = text.find(':');
     const auto second = first == text.npos ? text.npos : text.find(':', first + 1);

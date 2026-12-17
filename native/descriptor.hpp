@@ -77,6 +77,8 @@ struct ZipMember {
 using ZipReadAt = std::function<void(std::uint64_t, std::span<unsigned char>)>;
 std::optional<ZipMember> find_zip_member(std::uint64_t size, std::string_view member, const ZipReadAt& read);
 std::optional<ZipMember> find_zip_member(std::uint64_t size, const ZipLocator& locator, const ZipReadAt& read);
+// The member a locator names, from its own header alone (no directory read); nothing when the header cannot decide.
+std::optional<ZipMember> zip_member_at_header(std::uint64_t size, const ZipLocator& locator, const ZipReadAt& read);
 ZipLocator parse_zip_locator(std::string_view text);
 std::string format_zip_locator(const ZipLocator& locator);
 MemberData parse_member_data(std::string_view text);
