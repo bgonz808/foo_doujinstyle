@@ -7,6 +7,7 @@
 // paint time, bars stack by prior knowledge, and a picked bin lists its starts.
 // Thread-safe: decoders record, the preferences page reads.
 #include "sparse_histogram.hpp"
+#include "start_policy.hpp"
 #include "trace_time.hpp"
 #include <algorithm>
 #include <array>

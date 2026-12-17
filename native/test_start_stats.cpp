@@ -302,9 +302,25 @@ int main() {
         exported.record(file);
         assert(export_rows(exported, "reads") ==
                std::string(export_header) +
-                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\n"
-                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\n"
-                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\n");
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\ttrial-0\t<=1s\n");
+        // A start is judged by the policy's lines; the row names the policy and the band, and keeps the raw time.
+        using doujin::policy::band;
+        assert(band(0) == 0 && band(1'000'000) == 0 && band(1'000'001) == 1);
+        assert(band(5'000'000) == 1 && band(5'000'001) == 2);
+        assert(band(60'000'000) == 2 && band(60'000'001) == 3);
+        StartLog slow;
+        Start late{};
+        late.us = 7'300'000;
+        late.kind = Kind::cue_track;
+        slow.record(late);
+        late.outcome = Outcome::cancelled;  // never reached audio: no band
+        slow.record(late);
+        const auto rows = export_rows(slow, "starts");
+        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\ttrial-0\t5-60s\n") != rows.npos);
+        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\n") != rows.npos);
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 
