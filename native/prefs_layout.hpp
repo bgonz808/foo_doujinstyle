@@ -31,7 +31,8 @@ inline constexpr int margin = 7, top_margin = 3, title_height = 8, tight = 2, ro
                      related_gap = 4, browse_width = 40, icon_width = 16, status_width = 60,
                      check_height = 10, min_path_width = 80, stats_title_width = 72, host_width = 48,
                      storage_width = 54, format_width = 50, window_width = 44, plot_gap = 2, bottom_margin = 2,
-                     filter_height = 12;  // the statistics filters, in a smaller font
+                     filter_height = 12,  // the statistics filters, in a smaller font
+                     label_width = 30;
 
 inline std::array<Box, slot_count> place(int width, int height) {
     std::array<Box, slot_count> b{};
