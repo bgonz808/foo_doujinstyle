@@ -37,6 +37,9 @@ struct CacheSnapshot {
 
     std::uint64_t chunks_in_use = 0, chunk_spares = 0, chunk_spare_cap = 0, chunks_allocated = 0, chunks_taken = 0,
                   chunks_given = 0;
+    double chunks_per_second = 0;  // how fast chunks are being handed out now (RateMeter)
+    // Times a member's decompressor started over from the member's first byte; of those, for artwork or tag readers.
+    std::uint64_t inflater_restarts = 0, inflater_restarts_metadata = 0;
 
     std::uint64_t session_active_bytes = 0, session_stream_bytes = 0, session_idle_bytes = 0, session_bound = 0,
                   sessions = 0, session_opens = 0, session_reuses = 0, session_reads = 0, session_writes = 0;
@@ -46,6 +49,31 @@ struct CacheSnapshot {
 
     std::uint64_t stats_start_bytes = 0, stats_read_bytes = 0, stats_paint_bytes = 0, stats_timeline_bytes = 0,
                   stats_bound = 0, stats_samples = 0, stats_timelines = 0, stats_writes = 0;
+};
+
+// A count's growth per second, over at least a second: a look sooner than that repeats the last rate.
+class RateMeter {
+public:
+    double update(std::uint64_t count, std::chrono::steady_clock::time_point now) {
+        if (!begun_) {
+            begun_ = true;
+            count_ = count;
+            at_ = now;
+            return rate_;
+        }
+        const auto seconds = std::chrono::duration<double>(now - at_).count();
+        if (seconds < 1.0) return rate_;
+        rate_ = count > count_ ? static_cast<double>(count - count_) / seconds : 0.0;
+        count_ = count;
+        at_ = now;
+        return rate_;
+    }
+
+private:
+    bool begun_ = false;
+    std::uint64_t count_ = 0;
+    std::chrono::steady_clock::time_point at_{};
+    double rate_ = 0;
 };
 
 // Part of a cache's memory, by what it is. Reserve parts (hatched) are speculative or go first; others (solid) are
@@ -65,6 +93,7 @@ struct CacheRow {
     std::uint64_t reads = 0, writes = 0;  // ever, for the activity dots
     std::string held{}, limit{};          // above the bar's left and right ends (no bar when used and bound are 0)
     std::string read_label{}, write_label{};  // what the dots count (their tooltips); none: no dot
+    std::vector<std::string> tighter{};       // the summary in tighter forms, tried in order on a narrow page
 };
 
 struct CacheGroup {
@@ -82,6 +111,45 @@ inline std::string rate(std::uint64_t hits, std::uint64_t total, std::string_vie
     if (!total) return "no " + std::string(noun) + "s yet";
     const auto percent = std::lround(100.0 * static_cast<double>(hits) / static_cast<double>(total));
     return std::to_string(percent) + "% (" + timeline::grouped(hits) + " of " + count_of(total, noun) + ")";
+}
+
+// A count in a compact form: exact under ten thousand, then thousands and millions to one decimal.
+inline std::string short_count(std::uint64_t count) {
+    if (count < 10'000) return timeline::grouped(count);
+    char text[32];
+    if (count < 999'950) std::snprintf(text, sizeof text, "%.1f k", static_cast<double>(count) / 1e3);
+    else std::snprintf(text, sizeof text, "%.1f M", static_cast<double>(count) / 1e6);
+    return text;
+}
+
+// Bytes a second: whole numbers from a hundred of the unit, one decimal below.
+inline std::string per_second(double bytes) {
+    static constexpr const char* units[]{"B", "KiB", "MiB", "GiB"};
+    std::size_t unit = 0;
+    while (bytes >= 1024 && unit + 1 < std::size(units)) {
+        bytes /= 1024;
+        ++unit;
+    }
+    char text[32];
+    std::snprintf(text, sizeof text, bytes >= 100 || unit == 0 ? "%.0f %s/s" : "%.1f %s/s", bytes, units[unit]);
+    return text;
+}
+
+// The line a row shows in the room it has: `full` when it fits (`fits` measures); else the first of `tighter` that
+// does; else the tightest with whole parts dropped from the end and an ellipsis. Never cut inside a part; the first
+// part stays.
+template <class Fits>
+std::string fit_line(const std::string& full, const std::vector<std::string>& tighter, Fits&& fits) {
+    if (fits(full)) return full;
+    for (const auto& form : tighter)
+        if (fits(form)) return form;
+    std::string line = tighter.empty() ? full : tighter.back();
+    for (;;) {
+        const auto cut = line.rfind(dot);
+        if (cut == std::string::npos) return line + " \xe2\x80\xa6";
+        line.erase(cut);
+        if (fits(line + " \xe2\x80\xa6") || line.find(dot) == std::string::npos) return line + " \xe2\x80\xa6";
+    }
 }
 
 // "last hit 8 s ago"; "no hit yet".
@@ -150,15 +218,41 @@ inline std::vector<CacheGroup> cache_groups(const CacheSnapshot& s, std::chrono:
                       s.session_reads, s.session_writes};
 
     constexpr std::uint64_t chunk = units::kibi{64};
+    const auto reused_chunks = s.chunks_taken - std::min(s.chunks_taken, s.chunks_allocated);
     CacheRow windows{"Inflate windows", (s.chunks_in_use + s.chunk_spares) * chunk,
                      (s.chunks_in_use + s.chunk_spare_cap) * chunk,
                      {{"in use", s.chunks_in_use * chunk}, {"spare", s.chunk_spares * chunk, true}},
                      size((s.chunks_in_use + s.chunk_spares) * chunk),
-                     count_of(s.chunks_in_use, "chunk") + " in use" + dot + "reused " +
-                         rate(s.chunks_taken - std::min(s.chunks_taken, s.chunks_allocated), s.chunks_taken, "take"),
-                     count_of(s.chunk_spares, "spare") + " of " + std::to_string(s.chunk_spare_cap) + dot +
+                     // What needs noticing leads: how fast audio is being decompressed, then restarts, then reuse.
+                     (s.chunks_per_second >= 1.0 ? per_second(s.chunks_per_second * static_cast<double>(chunk)) + dot
+                                                 : std::string{}) +
+                         (s.inflater_restarts
+                              ? count_of(s.inflater_restarts, "decompressor restart") +
+                                    (s.inflater_restarts_metadata
+                                         ? " (" + timeline::grouped(s.inflater_restarts_metadata) + " for artwork or tags)"
+                                         : std::string{}) +
+                                    dot
+                              : std::string{}) +
+                         "reused " + rate(reused_chunks, s.chunks_taken, "chunk"),
+                     "a chunk is 64 KiB of decompressed audio" + dot + timeline::grouped(s.chunks_in_use) + " in use" + dot +
+                         count_of(s.chunk_spares, "spare") + " of " + std::to_string(s.chunk_spare_cap) + dot +
                          count_of(s.chunks_allocated, "chunk") + " allocated" + memory,
                      s.chunks_taken, s.chunks_given};
+    if (s.chunks_per_second >= 1.0 || s.inflater_restarts) {
+        const auto percent = s.chunks_taken ? std::lround(100.0 * static_cast<double>(reused_chunks) /
+                                                          static_cast<double>(s.chunks_taken))
+                                            : 0;
+        const auto form = [&](bool exact) {
+            const auto count = [&](std::uint64_t value) { return exact ? timeline::grouped(value) : short_count(value); };
+            return (s.chunks_per_second >= 1.0 ? per_second(s.chunks_per_second * static_cast<double>(chunk)) + dot
+                                               : std::string{}) +
+                   (s.inflater_restarts
+                        ? count(s.inflater_restarts) + (s.inflater_restarts == 1 ? " restart" : " restarts") + dot
+                        : std::string{}) +
+                   "reused " + std::to_string(percent) + "% (" + count(reused_chunks) + " of " + count(s.chunks_taken) + ")";
+        };
+        windows.tighter = {form(true), form(false)};
+    }
 
     const auto kept = s.open_track_bytes + s.closed_track_bytes;
     CacheRow open{"Open tracks", kept, s.open_track_budget,

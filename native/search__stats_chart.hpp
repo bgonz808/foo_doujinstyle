@@ -882,7 +882,12 @@ private:
                     const int read_x = dots_left + radius + 1, write_x = dots_left + 3 * radius + 5;
                     if (!row.read_label.empty()) dot(read_x, dot_y, palette.series[0], seen.read_lit);
                     if (!row.write_label.empty()) dot(write_x, dot_y, palette.series[7], seen.write_lit);
-                    in_small([&] { write(h / 2, y, wide(row.summary), palette.muted); });
+                    in_small([&] {
+                        // The line in the room it has: whole, else compact, else whole parts dropped (cache_usage.hpp).
+                        const int room = static_cast<int>(client.right) - 5 - h / 2;
+                        const auto fits = [&](const std::string& text) { return extent(wide(text)).cx <= room; };
+                        write(h / 2, y, wide(doujin::cache_text::fit_line(row.summary, row.tighter, fits)), palette.muted);
+                    });
                     y += hs + gap;
                     cache_hits_.push_back({top, y, wide(doujin::cache_tip(row))});
                     if (!row.read_label.empty())
