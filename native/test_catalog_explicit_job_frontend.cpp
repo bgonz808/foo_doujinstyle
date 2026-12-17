@@ -128,6 +128,27 @@ int main() {
         assert(messages.back().find("1 references updated, 2 queued for reload")!=std::string::npos);
     }
     {
+        // Republishing asks the catalog alone: one publication, no plan, no offer, no archive read.
+        messages.clear();
+        std::vector<std::string> calls;
+        auto submit=[&](nlohmann::ordered_json cmd,const Callback&)->nlohmann::ordered_json{
+            calls.push_back(cmd.at("operation").get<std::string>());
+            assert(cmd.at("operation")=="publish_many");
+            assert(cmd.at("copy_id").is_null() && cmd.at("root")=="canonical-root");
+            assert(cmd.at("ids")==nlohmann::ordered_json::array({52}));
+            return publication();
+        };
+        republish(opts(Action::republish),submit,listing,emit);
+        assert(calls==std::vector<std::string>({"publish_many"}));
+        assert(messages.at(messages.size()-3)=="\x1c" "52\t52-first.djt");
+        assert(messages.at(messages.size()-2)=="\x1c" "52\t52-second.djt");
+        assert(messages.back().find("Republished")!=std::string::npos);
+        assert(messages.back().find("1 references updated, 2 queued for reload")!=std::string::npos);
+        const auto missing=[](std::int64_t)->nlohmann::ordered_json{return nullptr;};
+        must_reject([&]{republish(opts(Action::republish),submit,missing,emit);});
+        assert(calls.size()==1);
+    }
+    {
         messages.clear();
         int plans=0,offers=0,probes=0,publishes=0;
         auto submit=[&](nlohmann::ordered_json cmd,const Callback& cb)->nlohmann::ordered_json {

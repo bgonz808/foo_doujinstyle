@@ -15,7 +15,7 @@
 
 namespace doujin::explicit_job {
 
-enum class Action { download, repair };
+enum class Action { download, repair, republish };
 struct Options {
     std::string db;
     std::string output;
@@ -262,5 +262,9 @@ template<class Submit, class ReadListing, class Emit>
 void repair(const Options& option, Submit submit, ReadListing read_listing, Emit emit) {
     repair(option, submit, read_listing, emit, [](std::int64_t, const std::string&) {});
 }
+
+// A release's references written again from what the catalog holds.
+template<class Submit, class ReadListing, class Emit>
+void republish(const Options&, Submit, ReadListing, Emit) {}
 
 } // namespace doujin::explicit_job
