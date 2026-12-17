@@ -967,8 +967,12 @@ OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
 // and first audio then arrive together and the archive's directory is not read first.
 OpeningWindow member_opening(const doujin::Descriptor& descriptor) {
     if (descriptor.member_data) return member_opening(descriptor.member_data);
-    if (!descriptor.container.empty() || !descriptor.zip_locator || !open_at_member_header.get()) return std::nullopt;
-    return std::pair{descriptor.zip_locator->local_header, static_cast<std::size_t>(doujin::start_window)};
+    if (!descriptor.container.empty() || !open_at_member_header.get()) return std::nullopt;
+    if (descriptor.zip_locator)
+        return std::pair{descriptor.zip_locator->local_header, static_cast<std::size_t>(doujin::start_window)};
+    if (descriptor.member_at)
+        return std::pair{descriptor.member_at->local_header, static_cast<std::size_t>(doujin::start_window)};
+    return std::nullopt;
 }
 
 // `keep`: a playback open; the session is kept between tracks and becomes the active one. Other
@@ -1077,8 +1081,9 @@ private:
 #include "component__range_cursor.hpp"
 
 std::optional<doujin::ZipMember> locate_member(RangeObject& resource, std::string_view member, abort_callback& abort,
-                                              const std::optional<doujin::ZipLocator>& locator = {}) {
-    return as_io([&] { return resource.locate_member(member, locator, abort); });
+                                              const std::optional<doujin::ZipLocator>& locator = {},
+                                              const std::optional<doujin::MemberAt>& at = {}) {
+    return as_io([&] { return resource.locate_member(member, locator, abort, at); });
 }
 
 const doujin::DeflateApi* host_deflate_api() {

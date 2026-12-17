@@ -154,7 +154,7 @@ public:
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data
                     ? doujin::member_from_data(*descriptor_.member_data, resource->size())
-                    : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator);
+                    : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator, descriptor_.member_at);
                 if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
                     throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
                 const bool streaming = entry && (entry->method == 0 || host_deflate_api());

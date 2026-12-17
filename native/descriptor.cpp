@@ -226,8 +226,15 @@ std::string format_zip_locator(const ZipLocator& locator) {
     return encode_hex(locator.raw_name) + ":" + std::to_string(locator.local_header) + ":" + std::to_string(locator.crc);
 }
 
-MemberAt parse_member_at(std::string_view) { return {}; }
-std::string format_member_at(const MemberAt&) { return {}; }
+MemberAt parse_member_at(std::string_view text) {
+    const auto colon = text.find(':');
+    if (colon == text.npos) throw std::runtime_error("invalid member position");
+    const auto header = number(text.substr(0, colon)), crc = number(text.substr(colon + 1));
+    if (crc > UINT32_MAX) throw std::runtime_error("invalid member position");
+    return {header, static_cast<std::uint32_t>(crc)};
+}
+
+std::string format_member_at(const MemberAt& at) { return std::to_string(at.local_header) + ":" + std::to_string(at.crc); }
 
 MemberData parse_member_data(std::string_view text) {
     std::array<std::uint64_t, 4> fields{};
@@ -638,6 +645,10 @@ Descriptor parse_descriptor(std::string_view text) {
             if (result.zip_locator) throw std::runtime_error("duplicate ZIP member locator");
             result.zip_locator = parse_zip_locator(value);
         }
+        else if (key == "MEMBER_AT") {
+            if (result.member_at) throw std::runtime_error("duplicate member position");
+            result.member_at = parse_member_at(value);
+        }
         else if (key == "ARCHIVE_CONTAINER") {
             if (!result.container.empty() || value != "rar") throw std::runtime_error("unsupported archive container");
             result.container = value;
@@ -666,6 +677,8 @@ Descriptor parse_descriptor(std::string_view text) {
         else if (is_field(key, tech_text)) result.technical_text[std::string(key)] = value;
     }
     if (result.zip_locator && result.member.empty()) throw std::runtime_error("ZIP locator requires a member");
+    if (result.member_at && (result.member.empty() || result.zip_locator || result.member_data))
+        throw std::runtime_error("a member position belongs to a ZIP member found by name");
     if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
         (result.member_data && result.zip_locator))
         throw std::runtime_error("archive container requires member data and a member");

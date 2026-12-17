@@ -455,6 +455,13 @@ public:
                 throw std::runtime_error("Invalid archive member CRC for publication");
             add_text("MEMBER_LOCATOR", std::string(raw) + ":" + item.at("zip_header_offset").dump() + ":" +
                                         std::to_string(crc));
+        } else if ((method == 0 || method == 8) && item.contains("zip_header_offset") &&
+                   item.at("zip_header_offset").is_number_unsigned()) {
+            const auto crc_text = text(get(item, "crc32"));
+            std::uint32_t crc = 0;
+            const auto parsed = std::from_chars(crc_text.data(), crc_text.data() + crc_text.size(), crc, 16);
+            if (!crc_text.empty() && parsed.ec == std::errc{} && parsed.ptr == crc_text.data() + crc_text.size())
+                add_text("MEMBER_AT", format_member_at({item.at("zip_header_offset").get<std::uint64_t>(), crc}));
         }
         if (cue) add_text("CUE_FRAMES", format_track_frames({cue->start, cue->end}));
         add_text("FILENAME", name);
