@@ -3,6 +3,7 @@
 // knowledge; slice by host, archive storage, audio format, kind of start; session vs recent).
 #include "start_stats.hpp"
 #include <cassert>
+#include <string>
 
 int main() {
     using namespace doujin::stats;
@@ -380,5 +381,36 @@ int main() {
                           Outcome::completed, track});
         assert(costs.memory_bytes() - hundred < 100 * sizeof(Start) + 4096);  // the path is not stored again
         assert(costs.samples() == 200 && costs.cap() == 65536);
+    }
+
+    // A format is an open set of labels: the decoder's codec name when the catalog has it, else the member's
+    // extension; a named file is never "Other". Labels are listed after the fixed four, in the order met.
+    {
+        using doujin::stats::format_list;
+        using doujin::stats::format_name;
+        using doujin::stats::format_of;
+        assert(format_of("FLAC", "a.mp3") == Format::flac);
+        assert(format_of("PCM", "a.bin") == Format::wav);
+        assert(format_of("", "disc 1/01 Track.MP3") == Format::mp3);
+        assert(format_of("", "x.wav") == Format::wav && format_of("", "x.flac") == Format::flac);
+        const auto opus = format_of("Opus", "a.opus");
+        assert(opus != Format::other && format_name(opus) == "Opus");
+        assert(format_of("Opus", "b.ogg") == opus);
+        const auto tak = format_of("", "a.TAK");
+        assert(tak != Format::other && tak != opus && format_name(tak) == ".tak");
+        assert(format_of("", "b.tak") == tak);
+        assert(format_of("", "no extension") == Format::other);
+        assert(format_of("", "odd.ex t") == Format::other && format_of("", "long.extension") == Format::other);
+        assert(format_of("", "folder.d/name") == Format::other);
+        assert(format_name(Format::other) == "Other" && format_name(Format::mp3) == "MP3");
+        assert(format_name(format_of("AAC	LC", "a.m4a")) == "AAC??LC");
+        const auto listed = format_list();
+        assert(listed.size() >= 7 && listed[0] == "FLAC" && listed[3] == "Other");
+        assert(listed[static_cast<std::size_t>(opus)] == "Opus" && listed[static_cast<std::size_t>(tak)] == ".tak");
+        // The set is bounded: past its room a new label is "Other", and those already met keep their place.
+        for (int i = 0; i < 400; ++i) (void)format_of("codec " + std::to_string(i), "");
+        assert(format_list().size() <= 256);
+        assert(format_of("one label too many", "") == Format::other);
+        assert(format_of("Opus", "") == opus && format_name(tak) == ".tak");
     }
 }

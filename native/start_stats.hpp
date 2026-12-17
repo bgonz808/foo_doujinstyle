@@ -306,6 +306,12 @@ inline Format format_of(std::string_view codec) {
     if (codec == "PCM" || codec == "IEEE float PCM") return Format::wav;
     return Format::other;
 }
+inline Format format_of(std::string_view codec, std::string_view) { return format_of(codec); }
+inline std::string format_name(Format format) {
+    const auto index = static_cast<std::size_t>(format);
+    return index < format_names.size() ? format_names[index] : "";
+}
+inline std::vector<std::string> format_list() { return {format_names.begin(), format_names.end()}; }
 
 // One listed start as a tab-separated line (UTF-8) for the clipboard: time, prior, host, storage,
 // format, kind, "album > title" (as the list looked them up), requests, bytes, reference path.
