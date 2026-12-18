@@ -275,6 +275,7 @@ private:
                 range_error("credential policy",error);
             }
         }
+        const CloseOnAbort cancelling(abort, response.request);  // a cancel ends a call blocked on this request
         if(response.live) response.live->failure_stage="request_send";
         const auto send_at = PlaybackClock::now();
         const auto body_size = static_cast<DWORD>(body.size());
@@ -376,6 +377,7 @@ private:
         PlaybackClock::time_point first;
         char block[8192];
         constexpr std::size_t limit = units::mebi{1};
+        const CloseOnAbort cancelling(abort, response.request);  // a cancel ends a call blocked on this request
         while (page.size() < limit) {
             abort.check();
             DWORD got = 0;
@@ -412,6 +414,7 @@ private:
                                                             std::to_string(response.status)).c_str());
         std::string metadata;
         std::array<char, 4096> buffer{};
+        const CloseOnAbort cancelling(abort, response.request);  // a cancel ends a call blocked on this request
         while (metadata.size() < units::kibi{64}) {
             abort.check();
             DWORD count = 0;
