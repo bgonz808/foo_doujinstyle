@@ -377,9 +377,20 @@ struct HttpHandle {
     HttpHandle& operator=(const HttpHandle&) = delete;
 
     void reset() {
-        if (value) WinHttpCloseHandle(value);
+        if (value && !closed_.exchange(true)) WinHttpCloseHandle(value);
         value = nullptr;
+        closed_ = false;
     }
+    // From another thread, while the owner is blocked in a call on this handle: the call returns, and the owner's
+    // own reset closes nothing further.
+    void close_under_caller() noexcept {
+        if (value && !closed_.exchange(true)) WinHttpCloseHandle(value);
+    }
+
+private:
+    std::atomic<bool> closed_{false};
+
+public:
 };
 
 // A connection slot for one host (host_gate.hpp), held while a response is open. When let go it
@@ -1413,6 +1424,7 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
         // The bound is for hostile responses only, not an allocation size.
         Bytes data(expected ? expected + 1 : std::min<std::size_t>(limit + 1, units::kibi{256}));
         std::size_t size = 0;
+        const CloseOnAbort cancelling(abort, response.request);  // a cancel ends a call blocked on this request
         for (;;) {
             abort.check();
             if (size == data.size()) {

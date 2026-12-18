@@ -705,6 +705,7 @@ private:
                 for (;;) {
                     // Paced by the slowest reader; with none, it waits for one to take over.
                     bool stop = false;
+                    const CloseOnAbort cancelling(stream.abort, response.request);  // a cancel ends a call blocked on this request
                     for (;;) {
                         bool pause = false;
                         {
@@ -1064,6 +1065,7 @@ private:
             }
             account_fetched(range.first, offset);
         };
+        const CloseOnAbort cancelling(abort, response.request);  // a cancel ends a call blocked on this request
         while (offset < bytes.size()) {
             if (abort.is_aborting()) {
                 keep_received();

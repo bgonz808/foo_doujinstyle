@@ -56,8 +56,14 @@ class Probes:
 
 
 def play_sequence(tracks: list[Path], gap: float, tail: float = 25.0) -> Probes:
-    """Starts each track `gap` seconds after the last in a new sandbox player, probing its main window ten times a
-    second, then asks the player to exit. Only processes under the sandbox's folder are started or ended."""
+    """Starts each track `gap` seconds after the last in a new sandbox player; see `drive`."""
+    return drive([(f'"{track}"', gap) for track in tracks], tail)
+
+
+def drive(steps: list[tuple[str, float]], tail: float = 25.0) -> Probes:
+    """Hands a new sandbox player each step's command line, waiting the step's seconds after it, probing the main
+    window ten times a second throughout, then asks the player to exit. Only processes under the sandbox's folder
+    are started or ended."""
     if sys.platform != "win32":
         raise RuntimeError("the sandbox player needs Windows")
     winreads = paths.winreads()
@@ -115,10 +121,10 @@ def play_sequence(tracks: list[Path], gap: float, tail: float = 25.0) -> Probes:
         thread = threading.Thread(target=probing, daemon=True)
         thread.start()
         began = time.perf_counter()
-        for track in tracks:
-            hand_over(desk, f'"{track}"')
-            time.sleep(gap)
-        while time.perf_counter() - began < len(tracks) * gap + tail:
+        for arguments, wait in steps:
+            hand_over(desk, arguments)
+            time.sleep(wait)
+        while time.perf_counter() - began < sum(wait for _, wait in steps) + tail:
             time.sleep(0.5)
         stop.set()
         thread.join(timeout=130)
