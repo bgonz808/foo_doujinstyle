@@ -156,6 +156,18 @@ int main() {
             (void)search_job(db.get(), 7000, nlohmann::ordered_json{{"query", "https://doujinstyle.com/?p=home&page=1514"}, {"pages", 2}}, serve);
             assert((urls == std::vector<std::string>{listing_url(1514), listing_url(1515)}));
         }
+        // Page events count from one wherever the address starts: the reader of them checks they arrive in order.
+        {
+            int served = 0;
+            const auto serve = [&](const std::string&, const std::string&, const std::string&) {
+                return std::pair{results(9500 + 20 * ++served, 20, -1), std::string{}};
+            };
+            std::vector<int> told;
+            (void)search_job(db.get(), 7500, nlohmann::ordered_json{{"query", "https://doujinstyle.com/?p=home&page=700"},
+                {"pages", 2}, {"stream_events", true}, {"refresh", true}}, serve,
+                [&](const nlohmann::ordered_json& event) { told.push_back(event.at("page").get<int>()); });
+            assert((told == std::vector<int>{1, 2}));
+        }
         // One release's page is a list of that one release, read from its own page.
         {
             std::vector<std::string> urls;
