@@ -32,6 +32,7 @@ struct Options {
     int workers = 3;
     bool refresh = false;
     bool result_rows = true;
+    bool queue = false;  // lookups and archive reads side by side, in the queue's order
 };
 
 struct Totals {
@@ -182,6 +183,120 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
              std::to_string(totals.references_written) + " written).");
     auto offered = nlohmann::ordered_json::array();
     std::set<std::int64_t> offers_seen;
+    std::set<std::int64_t> archive_seen;
+    auto streamed_archives = nlohmann::ordered_json::array();
+    const auto archive_done = [&](const nlohmann::ordered_json& event) {
+        if (!event.is_object() || !event.contains("id") ||
+            !event.at("id").is_number_integer() ||
+            !archive_seen.insert(event.at("id").template get<std::int64_t>()).second ||
+            !event.contains("ids") || !event.at("ids").is_array() ||
+            event.at("ids").empty() || !event.contains("ok") ||
+            !event.at("ok").is_boolean())
+            throw std::runtime_error("Malformed archive completion");
+        std::string labels;
+        for (const auto& id : event.at("ids")) {
+            if (!id.is_number_integer() || !found.contains(id.template get<std::int64_t>()))
+                throw std::runtime_error("Invalid archive release association");
+            if (!labels.empty()) labels += ", ";
+            labels += id.dump();
+        }
+        ++totals.archives_attempted;
+        if (event.at("ok") == true) {
+            if (!event.contains("archive_http") || !event.at("archive_http").is_object() ||
+                !event.at("archive_http").contains("body_bytes") ||
+                !event.at("archive_http").at("body_bytes").is_number_integer() ||
+                event.at("archive_http").at("body_bytes") < 0)
+                throw std::runtime_error("Missing archive HTTP accounting");
+            const auto bytes = event.at("archive_http").at("body_bytes").template get<std::uint64_t>();
+            totals.archive_body_bytes += bytes;
+            ++totals.archives_indexed;
+            const auto format = event.at("format").template get<std::string>();
+            if (event.value("audio_members", nlohmann::ordered_json()).is_number_integer()) {
+                const auto members = event.at("audio_members").template get<std::int64_t>();
+                if (members < 0) throw std::runtime_error("Invalid archive member count");
+                emit("  " + labels + "   archive committed  •  " +
+                     std::to_string(members) + " audio members  •  " +
+                     printable_size(bytes) + " read");
+            } else {
+                emit("  " + labels + "   " + safe_text(format, 24) + " archive  •  " +
+                     printable_size(bytes) + " read");
+            }
+            if (!options.artwork.empty() && event.value("cover_payload", nlohmann::ordered_json()).is_string())
+                for (const auto& id : event.at("ids"))
+                    write_archive_art(id.template get<std::int64_t>(), event.at("cover_payload").template get<std::string>());
+        } else {
+            if (!event.value("error", nlohmann::ordered_json()).is_string())
+                throw std::runtime_error("Missing archive error");
+            emit("  " + labels + "   Archive unavailable (" +
+                 safe_text(event.at("error").template get_ref<const std::string&>(), 200) + ")");
+        }
+        // The archive step published these releases as it committed the archive.
+        if (const auto published = event.find("published"); published != event.end()) {
+            if (!published->is_array()) throw std::runtime_error("Malformed archive publication");
+            for (const auto& notice : *published)
+                if (notify(notice)) ++totals.references_written;
+        }
+        auto compact = event;
+        compact.erase("cover_payload");
+        compact.erase("published");
+        streamed_archives.push_back(std::move(compact));
+    };
+    // What a lookup's event says, as far as it can be said without asking the catalog.
+    const auto offer_lines = [&](const nlohmann::ordered_json& event) {
+        const auto id = event.at("id").template get<std::int64_t>();
+        for (const auto& status : event.at("statuses")) {
+            if (!status.is_string()) throw std::runtime_error("Malformed offer status");
+            emit("  " + std::to_string(id) + "   " + safe_text(status.template get_ref<const std::string&>(), 256));
+        }
+        if (event.at("offers").empty() && event.value("error", nlohmann::ordered_json()).is_string())
+            emit("  " + std::to_string(id) + "   Offer unavailable (" +
+                 safe_text(event.at("error").template get_ref<const std::string&>(), 200) + ")");
+    };
+    const auto offer_checked = [&](const nlohmann::ordered_json& event) {
+        if (!event.is_object() || !event.contains("id") ||
+            !event.at("id").is_number_integer() ||
+            !found.contains(event.at("id").template get<std::int64_t>()) ||
+            !offers_seen.insert(event.at("id").template get<std::int64_t>()).second ||
+            !event.contains("offers") || !event.at("offers").is_array() ||
+            !event.contains("statuses") || !event.at("statuses").is_array() ||
+            event.at("offers").size() != event.at("statuses").size() ||
+            !event.contains("had_observation") || !event.at("had_observation").is_boolean())
+            throw std::runtime_error("Malformed committed offer event");
+    };
+    if (options.queue) {
+        // Lookups and archive reads side by side, in the queue's order (catalog_queue_dispatch.hpp).
+        nlohmann::ordered_json wanted{{"operation", "catalog_queue_dispatch"}, {"ids", ids},
+            {"site_slots", options.workers}, {"host_slots", options.workers}, {"cover", !options.artwork.empty()},
+            {"host_zlib", options.host_zlib}, {"publish", {{"output", options.output}, {"root", options.root}}},
+            {"stream_events", true}};
+        if (!options.artwork.empty()) wanted["artwork"] = options.artwork;
+        emit("Indexing " + std::to_string(found.size()) + " releases.");
+        const auto batch = request(wanted, [&](const nlohmann::ordered_json& told) {
+            if (!told.is_object() || !told.contains("kind") || !told.contains("event"))
+                throw std::runtime_error("Malformed queue event");
+            const auto& event = told.at("event");
+            if (told.at("kind") == "archive") return archive_done(event);
+            offer_checked(event);
+            offered.push_back(event);
+            if (!options.artwork.empty()) emit("\x1d" + event.at("id").dump());
+            offer_lines(event);
+        });
+        if (!batch.is_object() || batch.value("cancelled", true) || !batch.contains("offers") ||
+            batch.at("offers") != offered || !batch.contains("archives") || batch.at("archives") != streamed_archives)
+            throw std::runtime_error("Incomplete queue dispatch");
+        if (options.result_rows)
+            for (const auto& event : offered) {
+                if (event.at("had_observation") != true) continue;
+                const auto row = read_listing(event.at("id").template get<std::int64_t>());
+                if (!row.is_object()) throw std::runtime_error("Missing committed listing");
+                emit(record(row));
+            }
+        if (batch.value("rate_limited", false))
+            throw std::runtime_error("DoujinStyle HTTP 429: stopped new offer requests");
+        (void)publish();
+        totals.releases_with_tracks = published_ids.size();
+        return totals;
+    }
     nlohmann::ordered_json dispatch_request{{"operation", "catalog_index_dispatch"},
           {"ids", ids}, {"workers", options.workers}, {"stream_events", true}};
     if (!options.artwork.empty()) dispatch_request["artwork"] = options.artwork;
@@ -235,69 +350,11 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
         throw std::runtime_error("DoujinStyle HTTP 429: stopped new offer requests");
 
     if (!dispatch.at("archives").empty()) {
-        std::set<std::int64_t> archive_seen;
-        auto streamed_archives = nlohmann::ordered_json::array();
         const auto complete = request({{"operation", "catalog_archive_dispatch"},
              {"jobs", dispatch.at("archives")}, {"ids", ids}, {"cover", !options.artwork.empty()},
              {"workers", options.workers}, {"host_zlib", options.host_zlib},
              {"publish", {{"output", options.output}, {"root", options.root}}},
-             {"stream_events", true}},
-            [&](const nlohmann::ordered_json& event) {
-                if (!event.is_object() || !event.contains("id") ||
-                    !event.at("id").is_number_integer() ||
-                    !archive_seen.insert(event.at("id").template get<std::int64_t>()).second ||
-                    !event.contains("ids") || !event.at("ids").is_array() ||
-                    event.at("ids").empty() || !event.contains("ok") ||
-                    !event.at("ok").is_boolean())
-                    throw std::runtime_error("Malformed archive completion");
-                std::string labels;
-                for (const auto& id : event.at("ids")) {
-                    if (!id.is_number_integer() || !found.contains(id.template get<std::int64_t>()))
-                        throw std::runtime_error("Invalid archive release association");
-                    if (!labels.empty()) labels += ", ";
-                    labels += id.dump();
-                }
-                ++totals.archives_attempted;
-                if (event.at("ok") == true) {
-                    if (!event.contains("archive_http") || !event.at("archive_http").is_object() ||
-                        !event.at("archive_http").contains("body_bytes") ||
-                        !event.at("archive_http").at("body_bytes").is_number_integer() ||
-                        event.at("archive_http").at("body_bytes") < 0)
-                        throw std::runtime_error("Missing archive HTTP accounting");
-                    const auto bytes = event.at("archive_http").at("body_bytes").template get<std::uint64_t>();
-                    totals.archive_body_bytes += bytes;
-                    ++totals.archives_indexed;
-                    const auto format = event.at("format").template get<std::string>();
-                    if (event.value("audio_members", nlohmann::ordered_json()).is_number_integer()) {
-                        const auto members = event.at("audio_members").template get<std::int64_t>();
-                        if (members < 0) throw std::runtime_error("Invalid archive member count");
-                        emit("  " + labels + "   archive committed  •  " +
-                             std::to_string(members) + " audio members  •  " +
-                             printable_size(bytes) + " read");
-                    } else {
-                        emit("  " + labels + "   " + safe_text(format, 24) + " archive  •  " +
-                             printable_size(bytes) + " read");
-                    }
-                    if (!options.artwork.empty() && event.value("cover_payload", nlohmann::ordered_json()).is_string())
-                        for (const auto& id : event.at("ids"))
-                            write_archive_art(id.template get<std::int64_t>(), event.at("cover_payload").template get<std::string>());
-                } else {
-                    if (!event.value("error", nlohmann::ordered_json()).is_string())
-                        throw std::runtime_error("Missing archive error");
-                    emit("  " + labels + "   Archive unavailable (" +
-                         safe_text(event.at("error").template get_ref<const std::string&>(), 200) + ")");
-                }
-                // The archive step published these releases as it committed the archive.
-                if (const auto published = event.find("published"); published != event.end()) {
-                    if (!published->is_array()) throw std::runtime_error("Malformed archive publication");
-                    for (const auto& notice : *published)
-                        if (notify(notice)) ++totals.references_written;
-                }
-                auto compact = event;
-                compact.erase("cover_payload");
-                compact.erase("published");
-                streamed_archives.push_back(std::move(compact));
-            });
+             {"stream_events", true}}, archive_done);
         if (!complete.is_object() || complete.value("cancelled", true) ||
             complete.value("rate_limited", false) ||
             complete.at("events") != streamed_archives ||

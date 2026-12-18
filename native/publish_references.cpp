@@ -26,6 +26,7 @@
 #include "catalog_index_dispatch.hpp"
 #include "archive_progress.hpp"
 #include "catalog_archive_dispatch.hpp"
+#include "catalog_queue_dispatch.hpp"
 #include "publication_lock.hpp"
 #include "site_catalog.hpp"
 #include "zip_catalog.hpp"
@@ -458,7 +459,7 @@ public:
                                                request.at("file_size").get<std::uint64_t>());
         }
 #ifdef _WIN32
-        if (operation == "catalog_offer_batch" || operation == "catalog_index_dispatch") {
+        if (operation == "catalog_offer_batch" || operation == "catalog_index_dispatch" || operation == "catalog_queue_dispatch") {
             const auto db_path = request.at("db").get<std::string>();
             auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
@@ -542,6 +543,7 @@ public:
                         {"diagnostics",{{"stage",stage},{"http",trace}}}};
                 }
             };
+            if (operation == "catalog_queue_dispatch") return queue_dispatch(request, db_path, db.get(), now, fetch, on_event);
             if (operation == "catalog_index_dispatch")
                 return doujin::index_dispatch::run(db.get(), request.at("ids"),
                     request.value("workers", 3), now, fetch,
@@ -749,55 +751,12 @@ public:
 #endif
             const auto fetch = [&, idle](const doujin::archive_dispatch::Task& task,
                                          const std::stop_token& stop) -> nlohmann::ordered_json {
-                if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
-                const doujin::RequestStopScope stopping(stop);
-#ifdef _WIN32
-                // Every archive probe has its OWN transport/ZIP reader; the
-                // publisher's IPC frontend remains on the coordinator thread.
-                if (idle) (void)run({{"operation", "idle_wait"}});
-                if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
-                nlohmann::ordered_json trace = nlohmann::ordered_json::array();
-                doujin::CatalogHttpTraceScope trace_scope(trace);
-                try {
-                Publisher peer;
-                auto archive = peer.run({{"operation", "archive_inspect_job"}, {"progress_db", db_path},
-                    {"url", task.url}, {"referrer", task.referrer},
-                    {"host_zlib", request.at("host_zlib")},
-                    {"headers", task.headers}, {"cover", task.cover},
-                    {"budget", 2 * 1024 * 1024}, {"requests", 12}, {"suffix", 65557}});
-                const auto payload = archive.value("cover_payload", nlohmann::ordered_json());
-                archive.erase("cover_payload");
-                return {{"archive", std::move(archive)}, {"cover_payload", payload},
-                        {"error", nullptr}, {"diagnostics", {{"stage","archive-probe"},{"http",trace}}}};
-                } catch (const std::exception& error) {
-                    const std::string message(error.what());
-                    return {{"archive",nullptr},{"error",message.substr(0,2048)},
-                        {"rate_limited",message.find("HTTP 429") != std::string::npos},
-                        {"diagnostics",{{"stage","archive-probe"},{"http",trace}}}};
-                }
-#else
-                (void)task;
-                (void)idle;
-                throw std::runtime_error("WinHTTP archive probing requires Windows");
-#endif
+                return archive_reply(task, stop, idle, request.at("host_zlib"), db_path);
             };
             // Asked where to publish, each archive's releases are published as it is committed, and the event
             // carries what was published. A publication that fails here is left to the batch's closing one.
             const auto report = [&](const nlohmann::ordered_json& event) {
-                const bool streamed = request.value("stream_events", false) && on_event;
-                if (!request.contains("publish") || event.value("ok", false) != true || !event.contains("ids")) {
-                    if (streamed) on_event(event);
-                    return;
-                }
-                auto told = event;
-                try {
-                    const auto& where = request.at("publish");
-                    told["published"] = publish_many(db_path, {{"ids", event.at("ids")}, {"output", where.at("output")},
-                        {"root", where.at("root")}, {"copy_id", nullptr}}).at("notifications");
-                } catch (const std::exception&) {
-                    told.erase("published");
-                }
-                if (streamed) on_event(told);
+                if (request.value("stream_events", false) && on_event) on_event(with_published(event, request, db_path));
             };
             return doujin::archive_dispatch::run(db.get(), jobs, ids,
                 idle ? 1 : request.value("workers", 3), now, fetch, report,
@@ -1085,6 +1044,39 @@ private:
     std::unique_ptr<doujin::MediaFireHttp> site_http_;
     CatalogZlib zlib_;
     enum class ZipProvider { none, mediafire, mega };
+    // A batch under the queue (catalog_queue_dispatch.hpp): lookups and archive reads side by side.
+    template <class OfferFetch>
+    nlohmann::ordered_json queue_dispatch(const nlohmann::ordered_json& request, const std::string& db_path, sqlite3* db,
+                                          std::int64_t now, const OfferFetch& offer_fetch,
+                                          const std::function<void(const nlohmann::ordered_json&)>& on_event) {
+        doujin::queue_dispatch::Options options;
+        options.queue.site_slots = request.value("site_slots", 3);
+        options.queue.host_slots = request.value("host_slots", 3);
+        options.headers = request.value("headers", true);
+        options.cover = request.value("cover", false);
+        if (options.queue.site_slots < 1 || options.queue.site_slots > 4 || options.queue.host_slots < 1 || options.queue.host_slots > 3)
+            throw std::runtime_error("Invalid queue slots");
+        auto first = request.value("ranks", nlohmann::ordered_json::array());
+        const bool streamed = request.value("stream_events", false) && on_event;
+        return doujin::queue_dispatch::run(db, request.at("ids"), now, options, offer_fetch,
+            [&](const doujin::archive_dispatch::Task& task, const std::stop_token& stop) {
+                return archive_reply(task, stop, false, request.at("host_zlib"), db_path);
+            },
+            [&](const nlohmann::ordered_json& told) {
+                if (!streamed) return;
+                if (told.at("kind") != "archive") return on_event(told);
+                on_event({{"kind", "archive"}, {"event", with_published(told.at("event"), request, db_path)}});
+            },
+            [&] {
+                std::vector<doujin::queue_dispatch::Raise> raised;
+                for (const auto& item : first)
+                    raised.emplace_back(item.at(0).get<std::int64_t>(),
+                                        static_cast<doujin::index_queue::Rank>(std::clamp(item.at(1).get<int>(), 0, 4)));
+                first = nlohmann::ordered_json::array();
+                return raised;
+            }, doujin::worker_stop().get_token());
+    }
+
     // The pass over the open ZIP's tracks. Given a catalog to keep progress in, the headers an interrupted pass
     // read are taken up again while the archive is in the same state, saved every few seconds and when the pass
     // ends early, and dropped once it completes.
@@ -1416,6 +1408,61 @@ private:
         return {{"references", std::move(references)}};
     }
 
+    // One archive read on the calling thread, with its own transport and ZIP reader; requests end when `stop` is
+    // requested. Never throws for a failed read: the reply says what happened.
+    nlohmann::ordered_json archive_reply(const doujin::archive_dispatch::Task& task, const std::stop_token& stop, bool idle,
+                                         const nlohmann::ordered_json& host_zlib, const std::string& db_path) {
+        if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
+        const doujin::RequestStopScope stopping(stop);
+#ifdef _WIN32
+        // Every archive probe has its OWN transport/ZIP reader; the
+        // publisher's IPC frontend remains on the coordinator thread.
+        if (idle) (void)run({{"operation", "idle_wait"}});
+        if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
+        nlohmann::ordered_json trace = nlohmann::ordered_json::array();
+        doujin::CatalogHttpTraceScope trace_scope(trace);
+        try {
+            Publisher peer;
+            auto archive = peer.run({{"operation", "archive_inspect_job"}, {"progress_db", db_path},
+                {"url", task.url}, {"referrer", task.referrer},
+                {"host_zlib", host_zlib},
+                {"headers", task.headers}, {"cover", task.cover},
+                {"budget", 2 * 1024 * 1024}, {"requests", 12}, {"suffix", 65557}});
+            const auto payload = archive.value("cover_payload", nlohmann::ordered_json());
+            archive.erase("cover_payload");
+            return {{"archive", std::move(archive)}, {"cover_payload", payload},
+                    {"error", nullptr}, {"diagnostics", {{"stage","archive-probe"},{"http",trace}}}};
+        } catch (const std::exception& error) {
+            const std::string message(error.what());
+            return {{"archive",nullptr},{"error",message.substr(0,2048)},
+                {"rate_limited",message.find("HTTP 429") != std::string::npos},
+                {"diagnostics",{{"stage","archive-probe"},{"http",trace}}}};
+        }
+#else
+        (void)task;
+        (void)idle;
+        (void)host_zlib;
+        (void)db_path;
+        throw std::runtime_error("WinHTTP archive probing requires Windows");
+#endif
+    }
+
+    // Asked where to publish, an indexed archive's releases are published as it is committed, and its event carries
+    // what was published. A publication that fails here is left to the batch's closing one.
+    static nlohmann::ordered_json with_published(const nlohmann::ordered_json& event, const nlohmann::ordered_json& request,
+                                                 const std::string& db_path) {
+        if (!request.contains("publish") || event.value("ok", false) != true || !event.contains("ids")) return event;
+        auto told = event;
+        try {
+            const auto& where = request.at("publish");
+            told["published"] = publish_many(db_path, {{"ids", event.at("ids")}, {"output", where.at("output")},
+                {"root", where.at("root")}, {"copy_id", nullptr}}).at("notifications");
+        } catch (const std::exception&) {
+            told.erase("published");
+        }
+        return told;
+    }
+
     static nlohmann::ordered_json publish_many(const std::string& db_path, const nlohmann::ordered_json& request) {
         // A single publication lock covers every release in this batch. Keep the
         // existing per-release snapshot and stable filename contracts unchanged.
@@ -1709,6 +1756,7 @@ std::string failure_line(std::string_view what, std::string_view job, const std:
 int native_foreground(const std::vector<std::string>& args) {
     try {
         doujin::search_frontend::Options options;
+        options.queue = true;
         std::string chart_period;
         bool cached_only = false;
         std::set<std::string> keys;
@@ -1721,6 +1769,7 @@ int native_foreground(const std::vector<std::string>& args) {
             }
             if (!keys.insert(name).second) throw std::runtime_error("Duplicate search argument");
             if (name == "--refresh") { options.refresh = true; continue; }
+            if (name == "--lookups-first") { options.queue = false; continue; }  // the order before the queue, for comparison
             if (name == "--cached-only") { cached_only = true; continue; }
             if (name == "--result-rows") { options.result_rows = true; continue; }
             if (name == "--prefetch-charts") {
@@ -1834,6 +1883,12 @@ int native_foreground(const std::vector<std::string>& args) {
             write_archive_cover(options.artwork, id, hex);
             serialized_emit("\x1d" + std::to_string(id));
         };
+        // The queue is for a search, where the network code it needs exists; charts keep the older order.
+#ifdef _WIN32
+        if (!chart_period.empty()) options.queue = false;
+#else
+        options.queue = false;
+#endif
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,
                   read_listing, schedule_artwork, write_archive_art)

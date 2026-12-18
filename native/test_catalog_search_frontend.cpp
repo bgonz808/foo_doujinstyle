@@ -132,6 +132,55 @@ int main() {
         assert(std::count_if(lines.begin(), lines.end(), [](const auto& line) { return line.starts_with("\x19"); }) == 1);
     }
 
+    // Under the queue one operation does the lookups and the archive reads side by side; each event is passed on as
+    // it arrives, and a release's references are reported with its archive.
+    {
+        Options queued = options;
+        queued.queue = true;
+        std::vector<std::string> lines;
+        int published = 0;
+        const nlohmann::ordered_json offer{{"id", 52}, {"had_observation", false},
+            {"offers", nlohmann::ordered_json::array({nlohmann::ordered_json::array()})},
+            {"statuses", nlohmann::ordered_json::array({"Found www.mediafire.com offer"})}, {"error", nullptr}};
+        const nlohmann::ordered_json archive{{"id", 7}, {"ids", nlohmann::ordered_json::array({52})}, {"ok", true},
+            {"format", "zip"}, {"audio_members", 1}, {"archive_http", {{"body_bytes", 100}}}};
+        const nlohmann::ordered_json unchanged = nlohmann::ordered_json::array({52, "52-012345678901234567890123.djt", false});
+        std::vector<std::string> operations;
+        auto indexing = [&](nlohmann::ordered_json cmd, const std::function<void(const nlohmann::ordered_json&)>& event) -> nlohmann::ordered_json {
+            const auto op = cmd.at("operation").get<std::string>();
+            operations.push_back(op);
+            if (op == "site_search_job") {
+                event(page);
+                return {{"pages", nlohmann::ordered_json::array({batch})}, {"late_error", ""}};
+            }
+            if (op == "publish_many") {
+                const bool first = !published++;
+                return {{"references", first ? 0 : 1}, {"written", 0},
+                        {"notifications", first ? nlohmann::ordered_json::array() : nlohmann::ordered_json::array({unchanged})}};
+            }
+            if (op == "catalog_queue_dispatch") {
+                assert(cmd.at("ids") == nlohmann::ordered_json::array({52}));
+                assert((cmd.at("publish") == nlohmann::ordered_json{{"output", "/tmp/fixture"}, {"root", "fixture-key"}}));
+                event({{"kind", "offer"}, {"event", offer}});
+                assert(std::count(lines.begin(), lines.end(), "  52   Found www.mediafire.com offer") == 1);
+                auto streamed = archive;
+                streamed["published"] = nlohmann::ordered_json::array({ref});
+                event({{"kind", "archive"}, {"event", streamed}});
+                assert(std::count(lines.begin(), lines.end(), "\x1c" "52\t52-012345678901234567890123.djt") == 1);
+                return {{"offers", nlohmann::ordered_json::array({offer})}, {"archives", nlohmann::ordered_json::array({archive})},
+                        {"cancelled", false}, {"rate_limited", false}, {"moved_aside", 0}, {"unfinished", 0}};
+            }
+            throw std::runtime_error("Unexpected operation");
+        };
+        const auto indexed = run(queued, indexing, [&](std::string text) { lines.push_back(std::move(text)); },
+            [&](std::int64_t) -> nlohmann::ordered_json { return row; },  // NOLINT(performance-no-automatic-move): lambdas don't move captures
+            [&](std::int64_t, const std::string&) {},
+            [&](std::int64_t, const std::string&) {});
+        assert((operations == std::vector<std::string>{"site_search_job", "publish_many", "catalog_queue_dispatch", "publish_many"}));
+        assert(indexed.archives_indexed == 1 && indexed.references_written == 1 && indexed.releases_with_tracks == 1);
+        assert(std::count_if(lines.begin(), lines.end(), [](const auto& line) { return line.starts_with("\x1c"); }) == 1);
+    }
+
     auto broken = submit;
     bool rejected = false;
     try {
