@@ -51,7 +51,8 @@ inline std::optional<std::int64_t> integer(std::string_view value) {
     return read.ec == std::errc{} && read.ptr == value.data() + value.size() ? std::optional(result) : std::nullopt;
 }
 
-inline std::string percent_encode(std::string_view value, std::string_view reserved = {}, bool form = false) {
+// Percent-encoding; `reserved` passes through, and `form` writes a space as "+".
+inline std::string url_encode(std::string_view value, std::string_view reserved = {}, bool form = false) {
     constexpr std::string_view hex = "0123456789ABCDEF";
     std::string result;
     for (const unsigned char ch : value) {
@@ -104,7 +105,7 @@ inline bool search_kind(std::string_view kind) { return kind == "blanket" || kin
 // `page` counts from zero, as the site does.
 inline std::string search_url(std::string_view kind, std::string_view query, std::int64_t page) {
     return std::string(origin) + "/?p=search&source=1&type=" + std::string(kind) + "&result=" +
-           percent_encode(query, {}, true) + "&page=" + std::to_string(page);
+           url_encode(query, {}, true) + "&page=" + std::to_string(page);
 }
 
 inline std::string listing_url(std::int64_t page) {

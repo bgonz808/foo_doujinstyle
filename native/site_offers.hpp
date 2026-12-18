@@ -19,6 +19,10 @@ struct OfferResponse {
     std::string location;
 };
 
+inline std::string percent_encode(std::string_view value, std::string_view reserved = {}, bool form = false) {
+    return url_encode(value, reserved, form);
+}
+
 // Preserve the wire spelling of URI path/query data. Do not run decoded
 // filenames, Unicode normalization or form decoding over an HTTP target.
 inline std::string wire_http_url(std::string_view url) {
