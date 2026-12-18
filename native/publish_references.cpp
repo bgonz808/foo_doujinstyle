@@ -1044,61 +1044,6 @@ private:
     std::unique_ptr<doujin::MediaFireHttp> site_http_;
     CatalogZlib zlib_;
     enum class ZipProvider { none, mediafire, mega };
-    // One archive read on the calling thread, with its own transport and ZIP reader; requests end when `stop` is
-    // requested. Never throws for a failed read: the reply says what happened.
-    nlohmann::ordered_json archive_reply(const doujin::archive_dispatch::Task& task, const std::stop_token& stop, bool idle,
-                                         const nlohmann::ordered_json& host_zlib, const std::string& db_path) {
-        if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
-        const doujin::RequestStopScope stopping(stop);
-#ifdef _WIN32
-        // Every archive probe has its OWN transport/ZIP reader; the
-        // publisher's IPC frontend remains on the coordinator thread.
-        if (idle) (void)run({{"operation", "idle_wait"}});
-        if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
-        nlohmann::ordered_json trace = nlohmann::ordered_json::array();
-        doujin::CatalogHttpTraceScope trace_scope(trace);
-        try {
-            Publisher peer;
-            auto archive = peer.run({{"operation", "archive_inspect_job"}, {"progress_db", db_path},
-                {"url", task.url}, {"referrer", task.referrer},
-                {"host_zlib", host_zlib},
-                {"headers", task.headers}, {"cover", task.cover},
-                {"budget", 2 * 1024 * 1024}, {"requests", 12}, {"suffix", 65557}});
-            const auto payload = archive.value("cover_payload", nlohmann::ordered_json());
-            archive.erase("cover_payload");
-            return {{"archive", std::move(archive)}, {"cover_payload", payload},
-                    {"error", nullptr}, {"diagnostics", {{"stage","archive-probe"},{"http",trace}}}};
-        } catch (const std::exception& error) {
-            const std::string message(error.what());
-            return {{"archive",nullptr},{"error",message.substr(0,2048)},
-                {"rate_limited",message.find("HTTP 429") != std::string::npos},
-                {"diagnostics",{{"stage","archive-probe"},{"http",trace}}}};
-        }
-#else
-        (void)task;
-        (void)idle;
-        (void)host_zlib;
-        (void)db_path;
-        throw std::runtime_error("WinHTTP archive probing requires Windows");
-#endif
-    }
-
-    // Asked where to publish, an indexed archive's releases are published as it is committed, and its event carries
-    // what was published. A publication that fails here is left to the batch's closing one.
-    static nlohmann::ordered_json with_published(const nlohmann::ordered_json& event, const nlohmann::ordered_json& request,
-                                                 const std::string& db_path) {
-        if (!request.contains("publish") || event.value("ok", false) != true || !event.contains("ids")) return event;
-        auto told = event;
-        try {
-            const auto& where = request.at("publish");
-            told["published"] = publish_many(db_path, {{"ids", event.at("ids")}, {"output", where.at("output")},
-                {"root", where.at("root")}, {"copy_id", nullptr}}).at("notifications");
-        } catch (const std::exception&) {
-            told.erase("published");
-        }
-        return told;
-    }
-
     // A batch under the queue (catalog_queue_dispatch.hpp): lookups and archive reads side by side.
     template <class OfferFetch>
     nlohmann::ordered_json queue_dispatch(const nlohmann::ordered_json& request, const std::string& db_path, sqlite3* db,
@@ -1461,6 +1406,61 @@ private:
             for (const auto& entry : published)
                 if (entry.at(1) == true) references.push_back(nlohmann::ordered_json::array({id, entry.at(0)}));
         return {{"references", std::move(references)}};
+    }
+
+    // One archive read on the calling thread, with its own transport and ZIP reader; requests end when `stop` is
+    // requested. Never throws for a failed read: the reply says what happened.
+    nlohmann::ordered_json archive_reply(const doujin::archive_dispatch::Task& task, const std::stop_token& stop, bool idle,
+                                         const nlohmann::ordered_json& host_zlib, const std::string& db_path) {
+        if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
+        const doujin::RequestStopScope stopping(stop);
+#ifdef _WIN32
+        // Every archive probe has its OWN transport/ZIP reader; the
+        // publisher's IPC frontend remains on the coordinator thread.
+        if (idle) (void)run({{"operation", "idle_wait"}});
+        if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
+        nlohmann::ordered_json trace = nlohmann::ordered_json::array();
+        doujin::CatalogHttpTraceScope trace_scope(trace);
+        try {
+            Publisher peer;
+            auto archive = peer.run({{"operation", "archive_inspect_job"}, {"progress_db", db_path},
+                {"url", task.url}, {"referrer", task.referrer},
+                {"host_zlib", host_zlib},
+                {"headers", task.headers}, {"cover", task.cover},
+                {"budget", 2 * 1024 * 1024}, {"requests", 12}, {"suffix", 65557}});
+            const auto payload = archive.value("cover_payload", nlohmann::ordered_json());
+            archive.erase("cover_payload");
+            return {{"archive", std::move(archive)}, {"cover_payload", payload},
+                    {"error", nullptr}, {"diagnostics", {{"stage","archive-probe"},{"http",trace}}}};
+        } catch (const std::exception& error) {
+            const std::string message(error.what());
+            return {{"archive",nullptr},{"error",message.substr(0,2048)},
+                {"rate_limited",message.find("HTTP 429") != std::string::npos},
+                {"diagnostics",{{"stage","archive-probe"},{"http",trace}}}};
+        }
+#else
+        (void)task;
+        (void)idle;
+        (void)host_zlib;
+        (void)db_path;
+        throw std::runtime_error("WinHTTP archive probing requires Windows");
+#endif
+    }
+
+    // Asked where to publish, an indexed archive's releases are published as it is committed, and its event carries
+    // what was published. A publication that fails here is left to the batch's closing one.
+    static nlohmann::ordered_json with_published(const nlohmann::ordered_json& event, const nlohmann::ordered_json& request,
+                                                 const std::string& db_path) {
+        if (!request.contains("publish") || event.value("ok", false) != true || !event.contains("ids")) return event;
+        auto told = event;
+        try {
+            const auto& where = request.at("publish");
+            told["published"] = publish_many(db_path, {{"ids", event.at("ids")}, {"output", where.at("output")},
+                {"root", where.at("root")}, {"copy_id", nullptr}}).at("notifications");
+        } catch (const std::exception&) {
+            told.erase("published");
+        }
+        return told;
     }
 
     static nlohmann::ordered_json publish_many(const std::string& db_path, const nlohmann::ordered_json& request) {
