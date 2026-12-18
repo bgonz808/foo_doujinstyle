@@ -40,7 +40,7 @@ int main() {
         queue.add(10, Rank::idle, Lane::site, 0);
         queue.add(11, Rank::listed, Lane::site, 1);
         queue.add(12, Rank::listed, Lane::site, 2);
-        queue.add(13, Rank::near, Lane::site, 3);
+        queue.add(13, Rank::nearby, Lane::site, 3);
         assert(!queue.add(11, Rank::idle, Lane::site, 4));    // already wanted, and not lowered
         assert(!queue.add(12, Rank::play, Lane::site, 4));    // already wanted: raised
         assert(queue.take(Lane::site, 5) == 12);
@@ -80,7 +80,7 @@ int main() {
         queue.add(32, Rank::play, Lane::host, 1);
         assert(queue.move_aside(Lane::host, 1) == none);      // a slot is free
         assert(queue.take(Lane::host, 1) == 32);
-        queue.add(33, Rank::near, Lane::host, 2);
+        queue.add(33, Rank::nearby, Lane::host, 2);
         assert(queue.move_aside(Lane::host, 2) == none);      // not play
         queue.add(34, Rank::play, Lane::host, 3);
         assert(queue.move_aside(Lane::host, 3) == 30);        // the listed one, not the playing one

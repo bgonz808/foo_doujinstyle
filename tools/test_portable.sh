@@ -260,6 +260,10 @@ timed archive_resume_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" 
 timed archive_resume_run build-linux/test_archive_resume
 timed archive_progress_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_archive_progress.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_archive_progress
 timed archive_progress_run build-linux/test_archive_progress
+timed index_queue_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_index_queue.cpp -o build-linux/test_index_queue
+timed index_queue_run build-linux/test_index_queue
+timed catalog_queue_dispatch_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_queue_dispatch.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_queue_dispatch
+timed catalog_queue_dispatch_run build-linux/test_catalog_queue_dispatch
 # Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
 timed measured_seek_maps_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_measured_seek_maps.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_measured_seek_maps
 timed measured_seek_maps_run build-linux/test_measured_seek_maps

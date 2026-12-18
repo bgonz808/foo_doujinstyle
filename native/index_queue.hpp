@@ -12,9 +12,9 @@
 namespace doujin::index_queue {
 
 enum class Lane { site, host };
-// idle: background work. listed: a result or a dropped entry. near: close to what is playing or selected.
-// queued: put in the playback queue. play: the listener asked for it now.
-enum class Rank { idle, listed, near, queued, play };
+// idle: background work. listed: a result or a dropped entry. nearby: close to what is playing or selected.
+// (`nearby`, not `near`: windows.h defines that word.) queued: put in the playback queue. play: the listener asked for it now.
+enum class Rank { idle, listed, nearby, queued, play };
 
 struct Settings {
     int site_slots = 3;
