@@ -12,6 +12,7 @@ inline constexpr sqlite3_int64 listing_ttl = 600;
 inline constexpr int listing_parser = 1;
 inline constexpr sqlite3_int64 page_keep_seconds = std::chrono::seconds{std::chrono::days{30}}.count();
 inline constexpr std::size_t listing_limit = 20;
+inline constexpr std::int64_t listing_page_limit = 100000;  // a listing page's number, as an address may name it
 
 struct Snapshot {
     nlohmann::ordered_json page;
@@ -57,7 +58,8 @@ inline void prune_search_pages(sqlite3* db, sqlite3_int64 now) {
 template<typename Fetch>
 nlohmann::ordered_json search_page(sqlite3* db, const std::string& url, sqlite3_int64 now, bool refresh, Fetch fetch,
                  const std::function<void()>& with_page = {}) {
-    if (!site_url(url) || parameter(url, "p") != "search")
+    const auto what = parameter(url, "p");
+    if (!site_url(url) || (what != "search" && what != "random" && what != "home"))
         throw std::runtime_error("Unexpected DoujinStyle search URL");
     if (!refresh) {
         auto saved = snapshot(db, url);
@@ -78,9 +80,11 @@ nlohmann::ordered_json search_job_page(sqlite3* db, sqlite3_int64 now, const nlo
     const auto& number = request.at("page");
     const auto& seen = request.at("seen");
     const auto& kind = request.at("kind").get_ref<const std::string&>();
-    if (!number.is_number_integer() || number < 1 || number > search_page_limit || !seen.is_array() ||
-        seen.size() > search_page_limit * listing_limit ||
-        (kind != "blanket" && kind != "tags"))
+    // A search's pages are capped; a listing page is whichever the site has.
+    const bool search = search_kind(kind);
+    if (!number.is_number_integer() || number < 1 || (search && number > search_page_limit) || number > listing_page_limit ||
+        !seen.is_array() || seen.size() > search_page_limit * listing_limit ||
+        (!search && kind != "random" && kind != "home"))
         throw std::runtime_error("Invalid DoujinStyle search page request");
     const auto page = number.get<std::size_t>();
     std::set<std::int64_t> ids;
@@ -90,13 +94,16 @@ nlohmann::ordered_json search_job_page(sqlite3* db, sqlite3_int64 now, const nlo
         ids.insert(id.get<std::int64_t>());
     }
     const auto& query = request.at("query").get_ref<const std::string&>();
-    const auto url = search_url(kind, query, static_cast<std::int64_t>(page) - 1);
+    const auto url = kind == "random" ? random_url()
+                   : kind == "home"   ? listing_url(static_cast<std::int64_t>(page) - 1)
+                                      : search_url(kind, query, static_cast<std::int64_t>(page) - 1);
     const auto referrer = request.value("referrer", std::string(origin) + "/");
     const auto referrer_policy = request.value("policy", std::string{});
     std::string policy;
     nlohmann::ordered_json measured;
     std::size_t body_bytes = 0;
-    nlohmann::ordered_json response = search_page(db, url, now, request.value("refresh", false), [&](const std::string& target) {
+    // The random page is a new draw each time: never answered from the catalog.
+    nlohmann::ordered_json response = search_page(db, url, now, kind == "random" || request.value("refresh", false), [&](const std::string& target) {
         auto fetched = as_page_fetch(fetch(target, referrer, referrer_policy));
         policy = std::move(fetched.policy);
         measured = std::move(fetched.provenance);
@@ -135,7 +142,15 @@ nlohmann::ordered_json search_job(sqlite3* db, sqlite3_int64 now, const nlohmann
         throw std::runtime_error("Invalid foreground search request");
     auto query = original;
     std::string kind = "blanket";
-    if (query.size() >= 4 && lower_ascii(query.substr(0, 4)) == "tag:") {
+    int first_page = 1;
+    // One of the site's own addresses in place of a query: the search, listing page or random draw it names.
+    if (const auto link = read_link(original)) {
+        if (link->kind == SiteLink::Kind::release) throw std::runtime_error("A release's page is not a search");
+        kind = link->kind == SiteLink::Kind::search ? link->search : link->kind == SiteLink::Kind::random ? "random" : "home";
+        query = link->query;
+        if (link->page >= listing_page_limit) throw std::runtime_error("Invalid foreground search request");
+        first_page = static_cast<int>(link->page) + 1;
+    } else if (query.size() >= 4 && lower_ascii(query.substr(0, 4)) == "tag:") {
         kind = "tags";
         query.erase(0, 4);
         const auto first = query.find_first_not_of(" \t\r\n");
@@ -148,7 +163,7 @@ nlohmann::ordered_json search_job(sqlite3* db, sqlite3_int64 now, const nlohmann
     auto steps = nlohmann::ordered_json::array();
     std::string late_error;
     std::string referrer = std::string(origin) + "/", policy;
-    for (int page = 1; page <= pages; ++page) {
+    for (int page = first_page; page < first_page + pages; ++page) {
         auto ids = nlohmann::ordered_json::array();
         for (const auto id : seen) ids.push_back(id);
         auto page_request = nlohmann::ordered_json{{"query", query}, {"kind", kind}, {"page", page},
@@ -158,7 +173,7 @@ nlohmann::ordered_json search_job(sqlite3* db, sqlite3_int64 now, const nlohmann
         try {
             batch = search_job_page(db, now, page_request, fetch);
         } catch (const std::exception& error) {
-            if (page == 1) throw;
+            if (page == first_page) throw;
             late_error = error.what();
             break;
         }
