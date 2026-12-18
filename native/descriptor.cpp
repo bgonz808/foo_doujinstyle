@@ -192,6 +192,24 @@ std::optional<ZipMember> find_zip_member(std::uint64_t size, const ZipLocator& l
                      found->crc, found->method};
 }
 
+std::optional<ZipMember> zip_member_at_header(std::uint64_t size, const ZipLocator& locator, const ZipReadAt& read) {
+    constexpr std::uint64_t fixed = 30, end_record = 22;
+    const auto& name = locator.raw_name;
+    if (name.empty() || name.size() > 4096 || size < end_record || locator.local_header > size - end_record ||
+        fixed + name.size() > size - end_record - locator.local_header) return {};
+    std::string local(fixed + name.size(), 0);
+    read(locator.local_header, {reinterpret_cast<unsigned char*>(local.data()), local.size()});
+    const auto flags = static_cast<std::uint16_t>(zip_catalog_le(local, 6, 2));
+    const auto method = static_cast<std::uint16_t>(zip_catalog_le(local, 8, 2));
+    const auto packed = zip_catalog_le(local, 18, 4), unpacked = zip_catalog_le(local, 22, 4);
+    // Sizes kept after the data, or in 64-bit fields, are the directory's to give.
+    if ((flags & 8) || packed == UINT32_MAX || unpacked == UINT32_MAX) return {};
+    const auto payload = zip_catalog_payload(local, name, locator.local_header, size - end_record, packed, unpacked,
+                                             locator.crc, method, flags);
+    if (!payload) return {};
+    return ZipMember{*payload, static_cast<std::uint32_t>(packed), static_cast<std::uint32_t>(unpacked), locator.crc, method};
+}
+
 ZipLocator parse_zip_locator(std::string_view text) {
     const auto first = text.find(':');
     const auto second = first == text.npos ? text.npos : text.find(':', first + 1);
@@ -207,6 +225,16 @@ ZipLocator parse_zip_locator(std::string_view text) {
 std::string format_zip_locator(const ZipLocator& locator) {
     return encode_hex(locator.raw_name) + ":" + std::to_string(locator.local_header) + ":" + std::to_string(locator.crc);
 }
+
+MemberAt parse_member_at(std::string_view text) {
+    const auto colon = text.find(':');
+    if (colon == text.npos) throw std::runtime_error("invalid member position");
+    const auto header = number(text.substr(0, colon)), crc = number(text.substr(colon + 1));
+    if (crc > UINT32_MAX) throw std::runtime_error("invalid member position");
+    return {header, static_cast<std::uint32_t>(crc)};
+}
+
+std::string format_member_at(const MemberAt& at) { return std::to_string(at.local_header) + ":" + std::to_string(at.crc); }
 
 MemberData parse_member_data(std::string_view text) {
     std::array<std::uint64_t, 4> fields{};
@@ -617,6 +645,10 @@ Descriptor parse_descriptor(std::string_view text) {
             if (result.zip_locator) throw std::runtime_error("duplicate ZIP member locator");
             result.zip_locator = parse_zip_locator(value);
         }
+        else if (key == "MEMBER_AT") {
+            if (result.member_at) throw std::runtime_error("duplicate member position");
+            result.member_at = parse_member_at(value);
+        }
         else if (key == "ARCHIVE_CONTAINER") {
             if (!result.container.empty() || value != "rar") throw std::runtime_error("unsupported archive container");
             result.container = value;
@@ -645,6 +677,8 @@ Descriptor parse_descriptor(std::string_view text) {
         else if (is_field(key, tech_text)) result.technical_text[std::string(key)] = value;
     }
     if (result.zip_locator && result.member.empty()) throw std::runtime_error("ZIP locator requires a member");
+    if (result.member_at && (result.member.empty() || result.zip_locator || result.member_data))
+        throw std::runtime_error("a member position belongs to a ZIP member found by name");
     if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
         (result.member_data && result.zip_locator))
         throw std::runtime_error("archive container requires member data and a member");

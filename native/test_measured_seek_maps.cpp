@@ -94,6 +94,17 @@ int main() {
     const std::string member = "a/Disc.flac";
     auto* db = open_memory();
 
+    // A ZIP member found by name is published with its header position and checksum; one found by a locator
+    // (a name that is not its raw bytes) already carries them there.
+    for (const auto& at : projected({}, "MEMBER_AT")) assert(at == "0:305441741");
+    {
+        auto renamed = archive;
+        renamed["inventory"][1]["zip_name"] = {{"raw", "815c"}};
+        doujin::projection::ReleaseProjection projection(release, renamed, no_tracklists);
+        const auto text = projection.descriptor(renamed.at("inventory").at(1), share, nullptr);
+        assert(!field(text, "MEMBER_LOCATOR").empty() && field(text, "MEMBER_AT").empty());
+    }
+
     // Reading never creates the table; nothing measured yet.
     assert(for_url(db, url).empty() && !has_table(db));
 

@@ -10,17 +10,24 @@ public:
                 std::optional<std::pair<std::uint64_t, std::size_t>> opening = std::nullopt) :
         stats_host_(host_of(url)), transport_(url, referrer, abort, cached),
         archive_key_(url + "\n" + referrer + "\n") {
-        if (opening && opening->second) {
+        // A first window the host will not serve (a position the archive no longer has) leaves the session to open
+        // at the archive's end, as one without a position does.
+        if (opening && opening->second) try {
             const auto [offset, length] = *opening;
             auto [head, bytes] = playback_stage("archive directory", [&] {
                 return fetch("bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1), abort, length);
             });
-            if (head.first != offset || head.last != offset + length - 1)
+            // A window that reaches past the archive's end comes back short, ending at its last byte.
+            if (head.first != offset || (head.last != offset + length - 1 && head.last != size_ - 1))
                 throw exception_io_data("Archive host returned a mismatched member range");
             if (cached && (size_ != cached->size || (!cached->etag.empty() && etag_ != cached->etag)))
                 throw exception_io_data("MediaFire archive no longer matches the recent download link");
             store_span(head.first, std::move(bytes), doujin::SpanCache::Retention::start);
+            opened_at_member_ = true;
             return;
+        } catch (const exception_aborted&) {
+            throw;
+        } catch (const exception_io&) {
         }
         auto [head, bytes] = playback_stage("archive directory", [&] {
             return fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
@@ -57,7 +64,8 @@ public:
 
     std::optional<doujin::ZipMember> locate_member(std::string_view name,
                                                    const std::optional<doujin::ZipLocator>& locator,
-                                                   abort_callback& abort) {
+                                                   abort_callback& abort,
+                                                   const std::optional<doujin::MemberAt>& at = std::nullopt) {
         std::unique_lock<std::timed_mutex> lock(member_mutex_, std::defer_lock);
         wait_for_lock(lock, abort, "waited for another read of the archive directory");
         abort.check();
@@ -66,6 +74,19 @@ public:
                 if (read_at(offset, data.data(), data.size(), abort) != data.size())
                     throw exception_io_data("Short read from ZIP directory");
             };
+            // A session opened at a member's header has no directory in hand: the header decides when it can.
+            if (opened_at_member_ && !directory_read_) {
+                if (locator) {
+                    if (auto member = doujin::zip_member_at_header(size(), *locator, read)) return member;
+                } else if (at) {
+                    const doujin::ZipLocator named{std::string(name), at->local_header, at->crc};
+                    if (auto member = doujin::zip_member_at_header(size(), named, read)) return member;
+                }
+                // Otherwise the directory, in the one request a session opened at its end makes.
+                auto [range, bytes] = fetch("bytes=-" + std::to_string(zip_tail_bytes), abort, zip_tail_bytes);
+                store_span(range.first, std::move(bytes), doujin::SpanCache::Retention::start);
+                directory_read_ = true;
+            }
             return locator ? doujin::find_zip_member(size(), *locator, read) : doujin::find_zip_member(size(), name, read);
         });
     }
@@ -1175,6 +1196,8 @@ private:
         return true;
     }
     Span tail_{};
+    bool opened_at_member_ = false;  // set while opening
+    bool directory_read_ = false;    // under member_mutex_
     // Shared by every reader of this archive: 16 MiB in blocks (more with many readers), 2 MiB of it for run starts.
     static constexpr std::size_t span_floor = units::mebi{16}, span_starts = units::mebi{2};
     doujin::SpanCache spans_{block_size, span_floor, span_starts};

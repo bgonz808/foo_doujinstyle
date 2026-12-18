@@ -145,7 +145,7 @@ public:
             if (!descriptor_.referrer.empty()) locator += "." + doujin::encode_hex(descriptor_.referrer);
             playback_stage("ZIP member open", [&] {
                 archive_resource_ = shared_range_object(descriptor_.url, descriptor_.referrer, abort,
-                                                        member_opening(descriptor_.member_data), playback_,
+                                                        member_opening(descriptor_), playback_,
                                                         &session_reused_, &link_remembered_);
                 ranges_at_open_ = static_cast<unsigned>(
                     doujin::stats::counted_from(session_reused_, archive_resource_->range_count()));
@@ -154,7 +154,7 @@ public:
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data
                     ? doujin::member_from_data(*descriptor_.member_data, resource->size())
-                    : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator);
+                    : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator, descriptor_.member_at);
                 if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
                     throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
                 const bool streaming = entry && (entry->method == 0 || host_deflate_api());
@@ -788,7 +788,10 @@ private:
         doujin::start_log.record(start);
         if (outcome == doujin::stats::Outcome::completed && playback_ && !descriptor_.release_id.empty() &&
             (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
-            doujin_heal_release(descriptor_.release_id);
+            fb2k::inMainThread([id = descriptor_.release_id, repair = repair_played_release.get()] {
+                if (repair) doujin_heal_release(id);
+                else doujin_republish_release(id);
+            });
         if (outcome == doujin::stats::Outcome::completed &&
             (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track))
             check_golden_path(start.stages);

@@ -17,6 +17,14 @@ struct ZipLocator {
     bool operator==(const ZipLocator&) const = default;
 };
 
+// Where a ZIP member's header sits, and the member's checksum: a hint for reading the header and the first audio
+// in one request. A header that does not match leaves the member to be found by name.
+struct MemberAt {
+    std::uint64_t local_header;
+    std::uint32_t crc;
+    bool operator==(const MemberAt&) const = default;
+};
+
 // Stored member of a container without a central directory (RAR): the published
 // reference carries the exact data location; playback never re-walks headers.
 struct MemberData {
@@ -37,6 +45,7 @@ struct Descriptor {
     std::string referrer;
     std::string member;
     std::optional<ZipLocator> zip_locator;
+    std::optional<MemberAt> member_at;
     std::string container;  // empty = ZIP (located by name or ZIP locator); "rar" requires member_data
     std::optional<MemberData> member_data;
     std::optional<TrackFrames> track_frames;
@@ -77,8 +86,12 @@ struct ZipMember {
 using ZipReadAt = std::function<void(std::uint64_t, std::span<unsigned char>)>;
 std::optional<ZipMember> find_zip_member(std::uint64_t size, std::string_view member, const ZipReadAt& read);
 std::optional<ZipMember> find_zip_member(std::uint64_t size, const ZipLocator& locator, const ZipReadAt& read);
+// The member a locator names, from its own header alone (no directory read); nothing when the header cannot decide.
+std::optional<ZipMember> zip_member_at_header(std::uint64_t size, const ZipLocator& locator, const ZipReadAt& read);
 ZipLocator parse_zip_locator(std::string_view text);
 std::string format_zip_locator(const ZipLocator& locator);
+MemberAt parse_member_at(std::string_view text);
+std::string format_member_at(const MemberAt& at);
 MemberData parse_member_data(std::string_view text);
 std::string format_member_data(const MemberData& data);
 TrackFrames parse_track_frames(std::string_view text);
