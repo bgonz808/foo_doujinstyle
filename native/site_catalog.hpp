@@ -205,7 +205,7 @@ nlohmann::ordered_json search_job(sqlite3* db, sqlite3_int64 now, const nlohmann
                 if (!stored.is_object()) throw std::runtime_error("Committed search listing missing");
                 dates[std::to_string(id)] = ui_date::choose(stored).at("date");
             }
-            report(nlohmann::ordered_json{{"kind", "search_page"}, {"page", page}, {"batch", batch},
+            report(nlohmann::ordered_json{{"kind", "search_page"}, {"page", page - first_page + 1}, {"batch", batch},
                         {"ui_dates", std::move(dates)}});
         }
         steps.push_back(std::move(batch));

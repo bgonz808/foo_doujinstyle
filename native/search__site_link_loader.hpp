@@ -18,9 +18,11 @@ public:
         std::vector<fs::path> references;
         if (link->kind == doujin::discovery::SiteLink::Kind::release)
             references = release_references(places.tracks, std::to_string(link->release), abort);
-        if (references.empty()) references = indexed(places, doujin::discovery::link_url(*link), abort);
+        const auto address = doujin::discovery::link_url(*link);
+        if (references.empty()) references = indexed(places, address, abort);
         if (references.empty()) {
-            say("Nothing playable was found at this DoujinStyle address.");
+            say("No tracks could be added from this address:\n\n" + address +
+                "\n\nNothing playable was found there. DoujinStyle Search shows what it lists and why a release has no tracks.");
             return;
         }
         for (const auto& reference : references) {
