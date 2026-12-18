@@ -210,6 +210,17 @@ std::optional<ZipMember> zip_member_at_header(std::uint64_t size, const ZipLocat
     return ZipMember{*payload, static_cast<std::uint32_t>(packed), static_cast<std::uint32_t>(unpacked), locator.crc, method};
 }
 
+std::pair<unsigned, unsigned> disc_and_track(const Descriptor& reference) {
+    const auto leading = [&](const char* key) {
+        const auto found = reference.metadata.find(key);
+        unsigned value = 0;
+        if (found != reference.metadata.end())
+            std::from_chars(found->second.data(), found->second.data() + found->second.size(), value);
+        return value;
+    };
+    return {leading("DISCNUMBER"), leading("TRACKNUMBER")};
+}
+
 ZipLocator parse_zip_locator(std::string_view text) {
     const auto first = text.find(':');
     const auto second = first == text.npos ? text.npos : text.find(':', first + 1);

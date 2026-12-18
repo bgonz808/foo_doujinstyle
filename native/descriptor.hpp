@@ -110,6 +110,8 @@ struct SingleMemberZip {
 SingleMemberZip make_single_member_zip(const ZipMember& entry, std::string_view name);
 
 Descriptor parse_descriptor(std::string_view text);
+// A reference's place in its release: disc, then track; zero where a number is not given ("3/12" is track 3).
+std::pair<unsigned, unsigned> disc_and_track(const Descriptor& reference);
 std::string release_id_from_filename(std::string_view path);
 std::string release_id_from_reference_path(std::string_view path);
 std::string_view referrer_policy(std::string_view value);
