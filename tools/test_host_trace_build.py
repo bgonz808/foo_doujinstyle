@@ -48,7 +48,7 @@ class HostTraceBuildContracts(unittest.TestCase):
         script = (ROOT / ".github/workflows/host-etw-build.yml").read_text(encoding="utf-8")
         for token in ("host-trace-build:", "runs-on: windows-2022",
                       "contents: read", "persist-credentials: false",
-                      "d4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26",
+                      "76c028ca824ef3ffd8f1339ea98c9cceebfce7f47aa5416ae0cdee7277e26150",
                       "tools/install_msvc_spectre.ps1", "./native/build.ps1",
                       "-Platform x64", "-E2ETrace",
                       "foo_doujinstyle-x64-e2e-unqualified",

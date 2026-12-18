@@ -76,7 +76,7 @@ exist in the current execution workspace.
 
 | Dependency | Historically used / validated | Recovery route |
 |---|---|---|
-| foobar2000 SDK | **2026-10-01** | https://www.foobar2000.org/downloads/SDK-2026-10-01.7z (official SDK download) |
+| foobar2000 SDK | **2026-12-03** | https://www.foobar2000.org/downloads/SDK-2026-12-03.7z (official SDK download) |
 | Windows SDK | **10.0.26100** family | Visual Studio Installer / Windows 11 SDK, record exact full version |
 | MSVC CRT | **14.44** family | Visual Studio 2022 v143 toolchain; retain actual CRT manifest and file hashes |
 | LLVM clang-cl/lld-link/tidy | **23.1.6** | https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.6 ; official binaries may lag the source release; verify provenance |

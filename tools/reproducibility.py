@@ -21,7 +21,7 @@ from tools.reproducibility_detail import archive_detail, pdb_detail, coff_detail
 FILES = ("foo_doujinstyle.dll", "foo_doujinstyle_worker.exe",
          "foo_doujinstyle.pdb", "foo_doujinstyle_worker.pdb", "component")
 HEX = re.compile(r"[0-9a-f]{64}")
-SDK = "d4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26"
+SDK = "76c028ca824ef3ffd8f1339ea98c9cceebfce7f47aa5416ae0cdee7277e26150"
 
 
 def require(condition, message):
