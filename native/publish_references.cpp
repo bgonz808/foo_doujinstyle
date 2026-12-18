@@ -778,10 +778,26 @@ public:
                 throw std::runtime_error("WinHTTP archive probing requires Windows");
 #endif
             };
+            // Asked where to publish, each archive's releases are published as it is committed, and the event
+            // carries what was published. A publication that fails here is left to the batch's closing one.
+            const auto report = [&](const nlohmann::ordered_json& event) {
+                const bool streamed = request.value("stream_events", false) && on_event;
+                if (!request.contains("publish") || event.value("ok", false) != true || !event.contains("ids")) {
+                    if (streamed) on_event(event);
+                    return;
+                }
+                auto told = event;
+                try {
+                    const auto& where = request.at("publish");
+                    told["published"] = publish_many(db_path, {{"ids", event.at("ids")}, {"output", where.at("output")},
+                        {"root", where.at("root")}, {"copy_id", nullptr}}).at("notifications");
+                } catch (const std::exception&) {
+                    told.erase("published");
+                }
+                if (streamed) on_event(told);
+            };
             return doujin::archive_dispatch::run(db.get(), jobs, ids,
-                idle ? 1 : request.value("workers", 3), now, fetch,
-                request.value("stream_events", false) ? on_event :
-                    std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}},
+                idle ? 1 : request.value("workers", 3), now, fetch, report,
                 {}, request.value("headers", true), cover);
         }
         if (operation == "catalog_idle_detail_job") {

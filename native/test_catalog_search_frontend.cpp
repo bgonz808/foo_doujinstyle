@@ -94,6 +94,7 @@ int main() {
         int published = 0;
         bool reported_early = false;
         const nlohmann::ordered_json job{{"release_id", 52}};
+        const nlohmann::ordered_json unchanged = nlohmann::ordered_json::array({52, "52-012345678901234567890123.djt", false});
         auto indexing = [&](nlohmann::ordered_json cmd, const std::function<void(const nlohmann::ordered_json&)>& event) -> nlohmann::ordered_json {
             const auto op = cmd.at("operation").get<std::string>();
             if (op == "site_search_job") {
@@ -103,7 +104,7 @@ int main() {
             if (op == "publish_many") {
                 const bool first = !published++;
                 return {{"references", first ? 0 : 1}, {"written", 0},
-                        {"notifications", first ? nlohmann::ordered_json::array() : nlohmann::ordered_json::array({ref})}};
+                        {"notifications", first ? nlohmann::ordered_json::array() : nlohmann::ordered_json::array({unchanged})}};
             }
             if (op == "catalog_index_dispatch")
                 return {{"events", nlohmann::ordered_json::array()}, {"archives", nlohmann::ordered_json::array({job})},

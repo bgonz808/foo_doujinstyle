@@ -142,6 +142,25 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
     for (const auto& [id, value] : found) { (void)value; ids.push_back(id); }
     std::set<std::int64_t> published_ids;
     std::set<std::string> reported_refs;
+    // One published reference: [release, file name, written just now].
+    auto notify = [&](const nlohmann::ordered_json& notice) {
+        if (!notice.is_array() || notice.size() != 3 ||
+            !notice.at(0).is_number_integer() || !notice.at(1).is_string() ||
+            !notice.at(2).is_boolean() ||
+            !found.contains(notice.at(0).template get<std::int64_t>()))
+            throw std::runtime_error("Invalid publication identity");
+        const auto id = notice.at(0).template get<std::int64_t>();
+        const auto& filename = notice.at(1).template get_ref<const std::string&>();
+        if (filename.empty() || filename.find_first_of("\n\r\t") != filename.npos ||
+            filename.size() > 1024)
+            throw std::runtime_error("Invalid publication filename");
+        published_ids.insert(id);
+        if (options.result_rows && reported_refs.insert(filename).second)
+            emit("\x1c" + std::to_string(id) + "\t" + filename);
+        if (options.result_rows && notice.at(2) == true)
+            emit("\x19" + std::to_string(id) + "\t" + filename);
+        return notice.at(2) == true;
+    };
     auto publish = [&] {
         const auto result = request({{"operation", "publish_many"}, {"ids", ids},
             {"output", options.output}, {"root", options.root}, {"copy_id", nullptr}});
@@ -152,23 +171,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             !result.contains("written") || !result.at("written").is_number_integer() ||
             result.at("written") < 0)
             throw std::runtime_error("Incomplete batch publication");
-        for (const auto& notice : result.at("notifications")) {
-            if (!notice.is_array() || notice.size() != 3 ||
-                !notice.at(0).is_number_integer() || !notice.at(1).is_string() ||
-                !notice.at(2).is_boolean() ||
-                !found.contains(notice.at(0).template get<std::int64_t>()))
-                throw std::runtime_error("Invalid publication identity");
-            const auto id = notice.at(0).template get<std::int64_t>();
-            const auto& filename = notice.at(1).template get_ref<const std::string&>();
-            if (filename.empty() || filename.find_first_of("\n\r\t") != filename.npos ||
-                filename.size() > 1024)
-                throw std::runtime_error("Invalid publication filename");
-            published_ids.insert(id);
-            if (options.result_rows && reported_refs.insert(filename).second)
-                emit("\x1c" + std::to_string(id) + "\t" + filename);
-            if (options.result_rows && notice.at(2) == true)
-                emit("\x19" + std::to_string(id) + "\t" + filename);
-        }
+        for (const auto& notice : result.at("notifications")) (void)notify(notice);
         totals.references_written += result.at("written").template get<std::size_t>();
         return result.at("references").template get<std::size_t>();
     };
@@ -237,6 +240,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
         const auto complete = request({{"operation", "catalog_archive_dispatch"},
              {"jobs", dispatch.at("archives")}, {"ids", ids}, {"cover", !options.artwork.empty()},
              {"workers", options.workers}, {"host_zlib", options.host_zlib},
+             {"publish", {{"output", options.output}, {"root", options.root}}},
              {"stream_events", true}},
             [&](const nlohmann::ordered_json& event) {
                 if (!event.is_object() || !event.contains("id") ||
@@ -283,8 +287,15 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                     emit("  " + labels + "   Archive unavailable (" +
                          safe_text(event.at("error").template get_ref<const std::string&>(), 200) + ")");
                 }
+                // The archive step published these releases as it committed the archive.
+                if (const auto published = event.find("published"); published != event.end()) {
+                    if (!published->is_array()) throw std::runtime_error("Malformed archive publication");
+                    for (const auto& notice : *published)
+                        if (notify(notice)) ++totals.references_written;
+                }
                 auto compact = event;
                 compact.erase("cover_payload");
+                compact.erase("published");
                 streamed_archives.push_back(std::move(compact));
             });
         if (!complete.is_object() || complete.value("cancelled", true) ||
