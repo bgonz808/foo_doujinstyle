@@ -20,21 +20,7 @@ struct OfferResponse {
 };
 
 inline std::string percent_encode(std::string_view value, std::string_view reserved = {}, bool form = false) {
-    constexpr std::string_view hex = "0123456789ABCDEF";
-    std::string result;
-    for (const unsigned char ch : value) {
-        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-            std::string_view("-._~").find(ch) != reserved.npos || reserved.find(ch) != reserved.npos) {  // NOLINT(bugprone-narrowing-conversions): ASCII
-            result += static_cast<char>(ch);
-        } else if (form && ch == ' ') {
-            result += '+';
-        } else {
-            result += '%';
-            result += hex[ch >> 4];
-            result += hex[ch & 15];
-        }
-    }
-    return result;
+    return url_encode(value, reserved, form);
 }
 
 // Preserve the wire spelling of URI path/query data. Do not run decoded

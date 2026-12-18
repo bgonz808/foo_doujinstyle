@@ -347,7 +347,7 @@ private:
             status(L"No release page for this track");
             return;
         }
-        const auto url = L"https://doujinstyle.com/?p=page&type=1&id=" + wide(id);
+        const auto url = wide(doujin::discovery::release_url(std::string_view(id)));
         if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
             status(L"Could not open the release page");
     }
