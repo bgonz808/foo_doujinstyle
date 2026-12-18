@@ -90,8 +90,7 @@ nlohmann::ordered_json search_job_page(sqlite3* db, sqlite3_int64 now, const nlo
         ids.insert(id.get<std::int64_t>());
     }
     const auto& query = request.at("query").get_ref<const std::string&>();
-    const auto url = std::string(origin) + "/?p=search&source=1&type=" + kind +
-        "&result=" + percent_encode(query, {}, true) + "&page=" + std::to_string(page - 1);
+    const auto url = search_url(kind, query, static_cast<std::int64_t>(page) - 1);
     const auto referrer = request.value("referrer", std::string(origin) + "/");
     const auto referrer_policy = request.value("policy", std::string{});
     std::string policy;

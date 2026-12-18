@@ -91,9 +91,12 @@ inline std::optional<std::string> form_decode(std::string_view value) {
     return result;
 }
 
-inline std::string release_url(std::int64_t id) {
-    return std::string(origin) + "/?p=page&type=1&id=" + std::to_string(id);
+// `id` as a reference carries it.
+inline std::string release_url(std::string_view id) {
+    return std::string(origin) + "/?p=page&type=1&id=" + std::string(id);
 }
+
+inline std::string release_url(std::int64_t id) { return release_url(std::string_view(std::to_string(id))); }
 
 // The site's own search kinds: every field, or tags.
 inline bool search_kind(std::string_view kind) { return kind == "blanket" || kind == "tags"; }

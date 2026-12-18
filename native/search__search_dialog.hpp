@@ -1040,7 +1040,7 @@ private:
     }
 
     void open_release_url(const std::wstring& id) {
-        const auto url = L"https://doujinstyle.com/?p=page&type=1&id=" + id;
+        const auto url = wide(doujin::discovery::release_url(std::string_view(utf8(id))));
         if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
             append(L"Could not open the release in your browser.");
     }

@@ -40,8 +40,7 @@ inline nlohmann::ordered_json chart_listing(const nlohmann::ordered_json& row) {
     auto listing = nlohmann::ordered_json::object();
     for (auto it = row.begin(); it != row.end(); ++it)
         if (!it.key().starts_with("chart_")) listing[it.key()] = it.value();
-    listing["url"] = std::string("https://doujinstyle.com/?p=page&type=1&id=") +
-        std::to_string(row["id"].get<std::int64_t>());
+    listing["url"] = doujin::discovery::release_url(row["id"].get<std::int64_t>());
     return listing;
 }
 inline nlohmann::ordered_json stage(sqlite3* db, const nlohmann::ordered_json& snapshot, const std::string& period,
