@@ -81,17 +81,17 @@ static void site_links() {
     assert(search_url("tags", "J-Core", 2) == "https://doujinstyle.com/?p=search&source=1&type=tags&result=J-Core&page=2");
     assert(listing_url(0) == "https://doujinstyle.com/?p=home&page=0" && random_url() == "https://doujinstyle.com/?p=random");
     // Read, however the listener has it: with or without the scheme or "www.", with stray spaces.
-    assert(read_link("https://doujinstyle.com/?p=page&type=1&id=17024") == SiteLink{Kind::release, 17024, {}, {}, 0});
-    assert(read_link("  www.doujinstyle.com/?p=page&type=1&id=5 \r\n") == SiteLink{Kind::release, 5, {}, {}, 0});
-    assert(read_link("http://doujinstyle.com/?p=page&id=5&type=1") == SiteLink{Kind::release, 5, {}, {}, 0});
-    assert(read_link("https://doujinstyle.com/?p=search&source=1&type=blanket&result=C89+best%20of&page=3") ==
-           (SiteLink{Kind::search, 0, "blanket", "C89 best of", 3}));
-    assert(read_link("doujinstyle.com/?p=search&type=tags&result=%E6%9D%B1%E6%96%B9") ==
-           (SiteLink{Kind::search, 0, "tags", "\xe6\x9d\xb1\xe6\x96\xb9", 0}));
-    assert(read_link("https://doujinstyle.com/?p=random") == SiteLink{Kind::random, 0, {}, {}, 0});
-    assert(read_link("https://doujinstyle.com/?p=home&page=1514") == SiteLink{Kind::listing, 0, {}, {}, 1514});
-    assert(read_link("https://doujinstyle.com/") == SiteLink{Kind::listing, 0, {}, {}, 0});
-    assert(read_link("doujinstyle.com") == SiteLink{Kind::listing, 0, {}, {}, 0});
+    assert((read_link("https://doujinstyle.com/?p=page&type=1&id=17024") == SiteLink{Kind::release, 17024, {}, {}, 0}));
+    assert((read_link("  www.doujinstyle.com/?p=page&type=1&id=5 \r\n") == SiteLink{Kind::release, 5, {}, {}, 0}));
+    assert((read_link("http://doujinstyle.com/?p=page&id=5&type=1") == SiteLink{Kind::release, 5, {}, {}, 0}));
+    assert((read_link("https://doujinstyle.com/?p=search&source=1&type=blanket&result=C89+best%20of&page=3") ==
+           (SiteLink{Kind::search, 0, "blanket", "C89 best of", 3})));
+    assert((read_link("doujinstyle.com/?p=search&type=tags&result=%E6%9D%B1%E6%96%B9") ==
+           (SiteLink{Kind::search, 0, "tags", "\xe6\x9d\xb1\xe6\x96\xb9", 0})));
+    assert((read_link("https://doujinstyle.com/?p=random") == SiteLink{Kind::random, 0, {}, {}, 0}));
+    assert((read_link("https://doujinstyle.com/?p=home&page=1514") == SiteLink{Kind::listing, 0, {}, {}, 1514}));
+    assert((read_link("https://doujinstyle.com/") == SiteLink{Kind::listing, 0, {}, {}, 0}));
+    assert((read_link("doujinstyle.com") == SiteLink{Kind::listing, 0, {}, {}, 0}));
     // Not the site's, or naming no releases.
     for (const auto* other : {"", "https://example.com/?p=page&type=1&id=5", "https://doujinstyle.com.evil.example/?p=random",
                               "https://doujinstyle.com/?p=guides", "https://doujinstyle.com/?p=page&type=2&id=5",
