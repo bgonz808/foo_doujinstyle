@@ -49,6 +49,7 @@
 #include <string>
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -836,6 +837,7 @@ struct SeekHeal {
 #include "search__seek_heal_queue.hpp"
 
 #include "search__release_heal_queue.hpp"
+#include "search__site_link_loader.hpp"
 
 class CatalogPlaylistObserver : public playlist_callback_impl_base {
 public:
@@ -905,6 +907,7 @@ class SearchMenu : public mainmenu_commands {
 };
 
 mainmenu_commands_factory_t<SearchMenu> search_menu;
+playlist_loader_factory_t<SiteLinkLoader> site_link_loader;
 }
 
 void doujin_lookup_on_playback(std::string id) {
