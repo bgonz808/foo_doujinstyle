@@ -12,7 +12,8 @@ import time
 from e2e.sandbox import paths
 
 MAIN_WINDOW_CLASS = "{97E27FAA-C0B3-4b8e-A693-ED7881E99FC1}"
-WASAPI = "D41D2423-FBB0-4635-B233-7054F79814AB"
+# foobar2000's identifier of its shared-mode output (a fixed, public value).
+SHARED_OUTPUT = "D41D2423-FBB0-4635-B233-7054F79814AB"
 DEFAULT_DEVICE = "00000000-0000-0000-0000-000000000000"
 SYNCHRONIZE = 0x00100000
 WM_NULL = 0
@@ -31,10 +32,10 @@ def silence() -> None:
     """An ordinary output at no volume, so nothing is heard and the player still plays in real time."""
     config = sqlite3.connect(paths.profile() / "config.sqlite")
     with config:
-        for name, text in {"core.output.mode": WASAPI, "core.output.device": DEFAULT_DEVICE}.items():
+        for name, text in {"core.output.mode": SHARED_OUTPUT, "core.output.device": DEFAULT_DEVICE}.items():
             config.execute("insert or replace into configStrings(name,value) values(?,?)", (name, text))
         config.execute("insert or replace into configReals(name,value) values(?,?)",
-                       (f"core.output.{WASAPI}.{DEFAULT_DEVICE}.volume", -100.0))
+                       (f"core.output.{SHARED_OUTPUT}.{DEFAULT_DEVICE}.volume", -100.0))
     config.close()
 
 
