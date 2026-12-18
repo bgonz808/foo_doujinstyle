@@ -242,6 +242,19 @@ int main(int argc, char** argv) {
     expect_error([] {
         doujin::parse_descriptor("DOUJIN-TRACK 1\nURL=https://download.example/a.flac\nMEMBER_AT=1:2\nFILENAME=a.flac\n");
     });
+    // Where a reference sits in its release, for listing a release's tracks in playing order.
+    {
+        const auto placed = [](const std::string& fields) {
+            return doujin::disc_and_track(doujin::parse_descriptor(
+                "DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=a.flac\n" + fields));
+        };
+        assert((placed("DISCNUMBER=2\nTRACKNUMBER=11\n") == std::pair<unsigned, unsigned>{2, 11}));
+        assert((placed("TRACKNUMBER=3/12\n") == std::pair<unsigned, unsigned>{0, 3}));
+        assert((placed("") == std::pair<unsigned, unsigned>{0, 0}));
+        assert((placed("TRACKNUMBER=A1\n") == std::pair<unsigned, unsigned>{0, 0}));
+        assert(placed("DISCNUMBER=1\nTRACKNUMBER=10\n") > placed("DISCNUMBER=1\nTRACKNUMBER=9\n"));
+        assert(placed("DISCNUMBER=2\nTRACKNUMBER=1\n") > placed("DISCNUMBER=1\nTRACKNUMBER=10\n"));
+    }
     // RAR stored member data and CUE track ranges (CD frames, 1/75 s; open end = to member end).
     const auto rar_track = doujin::parse_descriptor(
         "DOUJIN-TRACK 1\nURL=https://download.example/a.rar\nMEMBER=Disc-1.flac\n"
