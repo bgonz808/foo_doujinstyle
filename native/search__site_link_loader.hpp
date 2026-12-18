@@ -19,7 +19,7 @@ public:
         if (link->kind == doujin::discovery::SiteLink::Kind::release)
             references = release_references(places.tracks, std::to_string(link->release), abort);
         const auto address = doujin::discovery::link_url(*link);
-        if (references.empty()) references = indexed(places, address, abort);
+        if (references.empty()) references = indexed(places, address, callback, abort);
         if (references.empty()) {
             say("No tracks could be added from this address:\n\n" + address +
                 "\n\nNothing playable was found there. DoujinStyle Search shows what it lists and why a release has no tracks.");
@@ -108,7 +108,8 @@ private:
 
     // The worker searches for the address, indexes what it lists and publishes; the references it reports, release
     // by release in the order listed, each in playing order. Cancelling ends the worker.
-    static std::vector<fs::path> indexed(const Folders& places, const std::string& address, abort_callback& abort) {
+    static std::vector<fs::path> indexed(const Folders& places, const std::string& address,
+                                         const playlist_loader_callback::ptr& callback, abort_callback& abort) {
         if (!places.catalog.is_absolute() || !places.tracks.is_absolute()) return {};
         Handle job, process, reader;
         fs::path worker;
@@ -117,9 +118,14 @@ private:
                          quote_command_arg((profile_directory() / L"Artwork").wstring()) + L" --result-rows " +
                          quote_command_arg(L"--query=" + wide(address)) + L" --pages 1",
                      job, process, reader, worker);
-        std::string output;
+        std::string output, shown;
         for (;;) {
             output += read_child_output(reader.value);
+            // The progress window shows the address and how far along it is.
+            if (auto now = doujin::link_progress(address, output); now != shown) {
+                shown = std::move(now);
+                callback->on_progress(shown.c_str());
+            }
             if (WaitForSingleObject(process.value, 100) == WAIT_OBJECT_0) break;
             if (abort.is_aborting()) {
                 job.reset();  // ends the worker and anything it started

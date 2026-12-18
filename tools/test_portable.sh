@@ -200,6 +200,8 @@ timed link_estimate_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -
 timed link_estimate_run build-linux/test_link_estimate
 timed stream_policy_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_stream_policy.cpp -o build-linux/test_stream_policy
 timed stream_policy_run build-linux/test_stream_policy
+timed link_progress_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_link_progress.cpp -o build-linux/test_link_progress
+timed link_progress_run build-linux/test_link_progress
 timed http3_policy_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_http3_policy.cpp -o build-linux/test_http3_policy
 timed http3_policy_run build-linux/test_http3_policy
 timed fetched_ranges_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_fetched_ranges.cpp -o build-linux/test_fetched_ranges
