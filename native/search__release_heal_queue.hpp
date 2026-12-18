@@ -14,12 +14,16 @@ public:
     }
 
     void signal(std::string release, Depth depth) {
+        // A repair runs once a session for a release; a republication costs little and may be asked for again
+        // (a reference in use the first time is free later).
         if (closed_ || release.empty() || release.size() > 16 ||
             release.find_first_not_of("0123456789") != release.npos ||
-            !asked_.insert(release + (depth == Depth::repair ? "!" : "")).second)
+            (depth == Depth::repair && !asked_.insert(release).second))
             return;
         auto key = release + (depth == Depth::repair ? "!" : "");
-        settle_.signal(std::move(key), Ask{std::move(release), depth}, std::chrono::steady_clock::now());
+        // A repair waits for its release to go quiet; a republication asks nothing of the network and goes soon.
+        (depth == Depth::repair ? settle_ : soon_).signal(std::move(key), Ask{std::move(release), depth},
+                                                           std::chrono::steady_clock::now());
         arm();
     }
 
@@ -27,6 +31,7 @@ public:
         closed_ = true;
         disarm();
         settle_.clear();
+        soon_.clear();
         clear_child();
         abort_.abort();
         {
@@ -76,11 +81,13 @@ private:
             finish(code == 0);
             clear_child();
         }
-        if (settle_.empty()) {
+        if (settle_.empty() && soon_.empty()) {
             disarm();
             return;
         }
-        auto ask = settle_.take(std::chrono::steady_clock::now());
+        const auto now = std::chrono::steady_clock::now();
+        auto ask = soon_.take(now);
+        if (!ask) ask = settle_.take(now);
         if (!ask) return;
         const auto cache = configured_path(cache_path, default_catalog);
         output_ = configured_path(export_path, default_output);
@@ -188,6 +195,7 @@ private:
     }
 
     doujin::heal::Settle<Ask> settle_{std::chrono::seconds(8)};
+    doujin::heal::Settle<Ask> soon_{std::chrono::seconds(2)};
     std::set<std::string> asked_;
     std::mutex mutex_;
     std::deque<Batch> batches_;

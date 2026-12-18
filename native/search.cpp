@@ -919,6 +919,11 @@ void doujin_heal_release(std::string release) {
 // Main thread only: a played track's release has its references written again from the catalog.
 void doujin_republish_release(std::string release) {
     if (doujin::live_smoke_enabled()) return;
+    // The release played before this one too: its playing track's reference was in use then and is free now.
+    static std::string previous;
+    if (!previous.empty() && previous != release)
+        ReleaseHealQueue::get().signal(previous, ReleaseHealQueue::Depth::republish);
+    previous = release;
     ReleaseHealQueue::get().signal(std::move(release), ReleaseHealQueue::Depth::republish);
 }
 
