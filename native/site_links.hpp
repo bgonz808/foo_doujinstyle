@@ -124,7 +124,36 @@ struct SiteLink {
 // Reads an address as typed, pasted or dropped: with or without the scheme or "www."; nothing for an address that
 // is not the site's or names no releases.
 inline std::optional<SiteLink> read_link(std::string_view text) {
-    (void)text;
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n'))
+        text.remove_suffix(1);
+    std::string url(text);
+    if (url.starts_with("http://")) url.replace(0, 7, "https://");
+    else if (!url.starts_with("https://")) url.insert(0, "https://");
+    if (!site_url(url)) return {};
+    const auto page_of = [&]() -> std::optional<std::int64_t> {
+        const auto given = parameter(url, "page");
+        return given.empty() ? std::optional<std::int64_t>(0) : integer(given);
+    };
+    const auto p = parameter(url, "p");
+    if (p == "page") {
+        const auto id = integer(parameter(url, "id"));
+        if (parameter(url, "type") != "1" || !id) return {};
+        return SiteLink{SiteLink::Kind::release, *id, {}, {}, 0};
+    }
+    if (p == "search") {
+        const auto kind = parameter(url, "type");
+        const auto query = form_decode(parameter(url, "result"));
+        const auto page = page_of();
+        if (!search_kind(kind) || !query || query->empty() || !page) return {};
+        return SiteLink{SiteLink::Kind::search, 0, std::string(kind), *query, *page};
+    }
+    if (p == "random") return SiteLink{SiteLink::Kind::random, 0, {}, {}, 0};
+    if (p == "home" || (p.empty() && url.find('?') == url.npos)) {
+        const auto page = page_of();
+        if (!page) return {};
+        return SiteLink{SiteLink::Kind::listing, 0, {}, {}, *page};
+    }
     return {};
 }
 
