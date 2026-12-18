@@ -87,6 +87,50 @@ int main() {
         return line.starts_with("\x1c" "52\t");
     }) == 1);
 
+    // A release is published when its archive is indexed, not when the whole batch is: the archive step is told
+    // where to publish, and the references it reports are passed on at once.
+    {
+        std::vector<std::string> lines;
+        int published = 0;
+        bool reported_early = false;
+        const nlohmann::ordered_json job{{"release_id", 52}};
+        auto indexing = [&](nlohmann::ordered_json cmd, const std::function<void(const nlohmann::ordered_json&)>& event) -> nlohmann::ordered_json {
+            const auto op = cmd.at("operation").get<std::string>();
+            if (op == "site_search_job") {
+                event(page);
+                return {{"pages", nlohmann::ordered_json::array({batch})}, {"late_error", ""}};
+            }
+            if (op == "publish_many") {
+                const bool first = !published++;
+                return {{"references", first ? 0 : 1}, {"written", 0},
+                        {"notifications", first ? nlohmann::ordered_json::array() : nlohmann::ordered_json::array({ref})}};
+            }
+            if (op == "catalog_index_dispatch")
+                return {{"events", nlohmann::ordered_json::array()}, {"archives", nlohmann::ordered_json::array({job})},
+                        {"offers_count", 0}, {"initial_archives_count", 1}, {"cancelled", false}, {"rate_limited", false}};
+            if (op == "catalog_archive_dispatch") {
+                assert((cmd.at("publish") == nlohmann::ordered_json{{"output", "/tmp/fixture"}, {"root", "fixture-key"}}));
+                nlohmann::ordered_json done{{"id", 7}, {"ids", nlohmann::ordered_json::array({52})}, {"ok", true},
+                    {"format", "zip"}, {"audio_members", 1}, {"archive_http", {{"body_bytes", 100}}}};
+                auto streamed = done;
+                streamed["published"] = nlohmann::ordered_json::array({ref});
+                event(streamed);
+                reported_early = std::count(lines.begin(), lines.end(), "\x1c" "52\t52-012345678901234567890123.djt") == 1;
+                return {{"events", nlohmann::ordered_json::array({done})}, {"attempted", 1}, {"selected", 1},
+                        {"cancelled", false}, {"rate_limited", false}};
+            }
+            throw std::runtime_error("Unexpected operation");
+        };
+        const auto indexed = run(options, indexing, [&](std::string text) { lines.push_back(std::move(text)); },
+            [&](std::int64_t) -> nlohmann::ordered_json { return row; },  // NOLINT(performance-no-automatic-move): lambdas don't move captures
+            [&](std::int64_t, const std::string&) {},
+            [&](std::int64_t, const std::string&) {});
+        assert(reported_early);
+        assert(indexed.archives_indexed == 1 && indexed.references_written == 1 && indexed.releases_with_tracks == 1);
+        assert(std::count_if(lines.begin(), lines.end(), [](const auto& line) { return line.starts_with("\x1c"); }) == 1);
+        assert(std::count_if(lines.begin(), lines.end(), [](const auto& line) { return line.starts_with("\x19"); }) == 1);
+    }
+
     auto broken = submit;
     bool rejected = false;
     try {
