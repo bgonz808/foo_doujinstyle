@@ -9,8 +9,9 @@
 
 namespace fs = std::filesystem;
 
+// `total` below zero: a page that states no total (the random page).
 static std::string results(int first_id, int count, int total) {
-    std::string html = "<mainbar>Total Results Found: " + std::to_string(total) + "</mainbar>";
+    std::string html = total < 0 ? std::string() : "<mainbar>Total Results Found: " + std::to_string(total) + "</mainbar>";
     for (int i = 0; i < count; ++i)
         html += "<div class='gridBox'><div class='gridDetails'><a href='/?p=page&amp;type=1&amp;id=" +
                 std::to_string(first_id + i) + "'>Release " + std::to_string(first_id + i) + "</a></div></div>";
@@ -109,6 +110,58 @@ int main() {
             bool refused = false;
             try {
                 (void)search_job(db.get(), 400, nlohmann::ordered_json{{"query", "touhou"}, {"pages", pages}}, fetch);
+            } catch (const std::runtime_error&) {
+                refused = true;
+            }
+            assert(refused);
+        }
+        // The query may be one of the site's own addresses (site_links.hpp). A search's address is that search,
+        // from the page it names.
+        {
+            std::vector<std::string> urls;
+            const auto serve = [&](const std::string& url, const std::string&, const std::string&) {
+                urls.push_back(url);
+                return std::pair{results(3000, 20, 45), std::string{}};
+            };
+            const auto found = search_job(db.get(), 5000, nlohmann::ordered_json{
+                {"query", "https://doujinstyle.com/?p=search&source=1&type=tags&result=J-Core&page=1"}, {"pages", 1}}, serve);
+            assert(urls == std::vector<std::string>{search_url("tags", "J-Core", 1)});
+            assert(found.at("pages").size() == 1 && found.at("pages").at(0).at("releases").size() == 20);
+        }
+        // The page of random releases: a new draw every time, never answered from the catalog; more pages are
+        // more draws, and a release drawn twice is listed once.
+        {
+            std::vector<std::pair<std::string, std::string>> draws_asked;  // url, referrer
+            int draws = 0;
+            const auto serve = [&](const std::string& url, const std::string& referrer, const std::string&) {
+                draws_asked.emplace_back(url, referrer);
+                return std::pair{results(draws++ % 2 == 0 ? 7000 : 7010, 20, -1), std::string{}};
+            };
+            const auto drawn = search_job(db.get(), 6000, nlohmann::ordered_json{{"query", " doujinstyle.com/?p=random "}, {"pages", 2}}, serve);
+            assert(draws_asked.size() == 2 && draws_asked[0].first == random_url() && draws_asked[1].first == random_url());
+            assert(draws_asked[0].second == std::string(origin) + "/" && draws_asked[1].second == random_url());
+            assert(drawn.at("pages").size() == 2);
+            assert(drawn.at("pages").at(0).at("releases").size() == 20 && drawn.at("pages").at(1).at("releases").size() == 10);
+            draws_asked.clear();
+            (void)search_job(db.get(), 6001, nlohmann::ordered_json{{"query", "https://doujinstyle.com/?p=random"}, {"pages", 1}}, serve);
+            assert(draws_asked.size() == 1);
+        }
+        // A page of the listing by its address, and the pages after it.
+        {
+            std::vector<std::string> urls;
+            const auto serve = [&](const std::string& url, const std::string&, const std::string&) {
+                urls.push_back(url);
+                return std::pair{results(9000 + 20 * static_cast<int>(urls.size()), 20, -1), std::string{}};
+            };
+            (void)search_job(db.get(), 7000, nlohmann::ordered_json{{"query", "https://doujinstyle.com/?p=home&page=1514"}, {"pages", 2}}, serve);
+            assert((urls == std::vector<std::string>{listing_url(1514), listing_url(1515)}));
+        }
+        // One release's page is not a list of results.
+        {
+            bool refused = false;
+            try {
+                (void)search_job(db.get(), 8000, nlohmann::ordered_json{{"query", "https://doujinstyle.com/?p=page&type=1&id=5"}, {"pages", 1}},
+                                 [](const std::string&, const std::string&, const std::string&) { return std::pair{std::string(), std::string()}; });
             } catch (const std::runtime_error&) {
                 refused = true;
             }
