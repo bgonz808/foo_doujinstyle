@@ -37,11 +37,11 @@ jobs:
       - name: Fetch and verify pinned foobar2000 SDK
         run: |
           $ErrorActionPreference = 'Stop'
-          $url = 'https://www.foobar2000.org/downloads/SDK-2026-10-01.7z'
-          $archive = Join-Path $env:RUNNER_TEMP 'SDK-2026-10-01.7z'
+          $url = 'https://www.foobar2000.org/downloads/SDK-2026-12-03.7z'
+          $archive = Join-Path $env:RUNNER_TEMP 'SDK-2026-12-03.7z'
           Invoke-WebRequest -Uri $url -OutFile $archive
           $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          $expected = 'd4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26'
+          $expected = '76c028ca824ef3ffd8f1339ea98c9cceebfce7f47aa5416ae0cdee7277e26150'
           if ($actual -ne $expected) { throw "foobar SDK digest mismatch: $actual" }
           $dest = Join-Path $env:RUNNER_TEMP 'foobar-sdk'
           New-Item -ItemType Directory $dest -Force | Out-Null
