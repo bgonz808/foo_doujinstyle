@@ -1,8 +1,8 @@
 # Third-party source inventory (pre-release review)
 
 - foobar2000 SDK: **not vendored**. Build uses an official SDK source archive
-  supplied separately, pinned to the 2026-10-01 baseline with SHA-256
-  `d4c55077336fae81bf8df0259b5b2748fa45ea84132c656ead93eb123cbcdc26`.
+  supplied separately, pinned to the 2026-12-03 baseline with SHA-256
+  `76c028ca824ef3ffd8f1339ea98c9cceebfce7f47aa5416ae0cdee7277e26150`.
   Its original license applies to SDK headers and compilation units.
 - SQLite 3.54.1: `native/sqlite-amalgamation-3540100.zip` is the pinned
   upstream source archive for offline compilation. SQLite is public domain;
