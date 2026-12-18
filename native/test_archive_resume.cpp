@@ -97,15 +97,33 @@ int main() {
     assert(finished.at("audio_probes") == complete.at("audio_probes"));
     assert(finished.at("header_probe_pass_complete") == complete.at("header_probe_pass_complete"));
 
-    // A header that could not be read is not kept: it is read again.
-    auto with_failure = kept;
-    with_failure["04.mp3"] = {{"prefix_status", "Archive inspection byte/request budget exhausted"}};
-    std::vector<std::string> retried;
-    Progress again;
-    again.known = &with_failure;
-    again.learned = [&](const std::string& name, const nlohmann::ordered_json&) { retried.push_back(name); };
-    doujin::CatalogZipRange third(fetch, z, units::mebi{2}, 64);
-    assert(third.open(65557));
-    (void)inspect(third, options, again);
-    assert((retried == std::vector<std::string>{"04.mp3", "05.mp3", "06.mp3"}));
+    // A header that could not be read is not handed over as read, so the next pass reads it.
+    {
+        bool failing = true;
+        const auto flaky = [&](std::optional<std::uint64_t> start, std::size_t length, const std::string& validator) {
+            // The fourth track lies between 600 kB and 800 kB.
+            if (failing && start && *start >= 600000 && *start < 800000) throw std::runtime_error("connection lost");
+            return fetch(start, length, validator);
+        };
+        auto read = nlohmann::ordered_json::object();
+        Progress partial;
+        partial.learned = [&](const std::string& name, const nlohmann::ordered_json& probe) { read[name] = probe; };
+        doujin::CatalogZipRange third(flaky, z, units::mebi{2}, 64);
+        assert(third.open(65557));
+        const auto patchy = inspect(third, options, partial);
+        assert(read.size() == 5 && !read.contains("04.mp3"));
+        assert(patchy.at("audio_probes").at("04.mp3").at("prefix_status") == "connection lost");
+        assert(patchy.at("header_probe_pass_complete") == false);
+
+        failing = false;
+        std::vector<std::string> retried;
+        Progress again;
+        again.known = &read;
+        again.learned = [&](const std::string& name, const nlohmann::ordered_json&) { retried.push_back(name); };
+        doujin::CatalogZipRange fourth(flaky, z, units::mebi{2}, 64);
+        assert(fourth.open(65557));
+        const auto mended = inspect(fourth, options, again);
+        assert((retried == std::vector<std::string>{"04.mp3"}));
+        assert(mended.at("audio_probes") == complete.at("audio_probes"));
+    }
 }
