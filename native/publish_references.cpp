@@ -467,6 +467,7 @@ public:
             if (!artwork.empty() && !fs::path(std::u8string(artwork.begin(), artwork.end())).is_absolute())
                 throw std::runtime_error("Invalid artwork folder");
             const auto fetch = [all_forms, db_path, artwork](const doujin::offer_executor::Task& task, std::stop_token stop) -> nlohmann::ordered_json {
+                const doujin::RequestStopScope stopping(stop);
                 nlohmann::ordered_json trace = nlohmann::ordered_json::array();
                 doujin::CatalogHttpTraceScope trace_scope(trace);
                 std::string stage = "post-ledger";
@@ -544,9 +545,10 @@ public:
                 return doujin::index_dispatch::run(db.get(), request.at("ids"),
                     request.value("workers", 3), now, fetch,
                     request.value("stream_events", false) ? on_event :
-                        std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}});
+                        std::function<void(const nlohmann::ordered_json&)>{[](const nlohmann::ordered_json&) {}},
+                    doujin::worker_stop().get_token());
             return doujin::offer_executor::run(db.get(), request.at("ids"), request.value("workers", 3), now,
-                fetch, [](const nlohmann::ordered_json&) {});
+                fetch, [](const nlohmann::ordered_json&) {}, doujin::worker_stop().get_token());
         }
         if (operation == "site_release") {
             const auto url = request.at("url").get<std::string>();
@@ -748,6 +750,7 @@ public:
             const auto fetch = [&, idle](const doujin::archive_dispatch::Task& task,
                                          const std::stop_token& stop) -> nlohmann::ordered_json {
                 if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
+                const doujin::RequestStopScope stopping(stop);
 #ifdef _WIN32
                 // Every archive probe has its OWN transport/ZIP reader; the
                 // publisher's IPC frontend remains on the coordinator thread.
@@ -798,7 +801,7 @@ public:
             };
             return doujin::archive_dispatch::run(db.get(), jobs, ids,
                 idle ? 1 : request.value("workers", 3), now, fetch, report,
-                {}, request.value("headers", true), cover);
+                doujin::worker_stop().get_token(), request.value("headers", true), cover);
         }
         if (operation == "catalog_idle_detail_job") {
             auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
@@ -1799,6 +1802,11 @@ int native_foreground(const std::vector<std::string>& args) {
             std::to_string(result.listings) + " releases have published tracks.");
         return 0;
     } catch (const std::exception& exc) {
+        if (doujin::worker_stop().stop_requested()) {
+            // Asked to stop: what was finished is committed and published; nothing went wrong.
+            std::fputs("Stopped on request.\n", stdout);
+            return 0;
+        }
         std::fputs(failure_line("Search stopped", "search", args, exc).c_str(), stdout);
         return 2;
     }
@@ -2078,7 +2086,21 @@ int worker_main(const std::vector<std::string>& args) {
 }
 
 #ifdef _WIN32
+// A named event in DOUJINSTYLE_STOP_EVENT, when signalled, asks everything this worker is doing to stop.
+static void watch_for_stop() {
+    std::wstring name(260, L'\0');
+    const auto length = GetEnvironmentVariableW(L"DOUJINSTYLE_STOP_EVENT", name.data(), static_cast<DWORD>(name.size()));
+    if (!length || length >= name.size()) return;
+    name.resize(length);
+    const HANDLE asked = OpenEventW(SYNCHRONIZE, FALSE, name.c_str());
+    if (!asked) return;
+    std::thread([asked] {
+        if (WaitForSingleObject(asked, INFINITE) == WAIT_OBJECT_0) doujin::worker_stop().request_stop();
+    }).detach();
+}
+
 int wmain(int argc, wchar_t** argv) {
+    watch_for_stop();
     std::vector<std::string> args;
     for (int i = 0; i < argc; ++i) {
         const auto count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[i], -1, nullptr, 0, nullptr, nullptr);
