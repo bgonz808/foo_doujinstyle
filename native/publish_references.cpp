@@ -1883,6 +1883,12 @@ int native_foreground(const std::vector<std::string>& args) {
             write_archive_cover(options.artwork, id, hex);
             serialized_emit("\x1d" + std::to_string(id));
         };
+        // The queue is for a search, where the network code it needs exists; charts keep the older order.
+#ifdef _WIN32
+        if (!chart_period.empty()) options.queue = false;
+#else
+        options.queue = false;
+#endif
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,
                   read_listing, schedule_artwork, write_archive_art)
