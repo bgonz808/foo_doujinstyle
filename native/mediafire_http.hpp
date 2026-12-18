@@ -7,6 +7,7 @@
 #include "mega_public.hpp"
 #include "mediafire_download_policy.hpp"
 #include "site_offers.hpp"
+#include "request_cancel.hpp"
 #include "request_pacer.hpp"
 
 #include <cstdint>
@@ -83,6 +84,7 @@ class MediaFireHttp {
     };
 
     [[noreturn]] static void fail(const char* stage, DWORD error = GetLastError()) {
+        if (request_stop().stop_requested()) throw std::runtime_error("Request stopped");
         if(auto* observed=live_smoke::current) observed->failed("worker_winhttp",error);
         if (catalog_http_trace && !catalog_http_trace->empty()) {
             auto& row = catalog_http_trace->back();
@@ -161,10 +163,13 @@ class MediaFireHttp {
         const auto referer = wide(navigation_referrer(referring_url, url, policy));
         DWORD flags = WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY;
         if (parts.nScheme == INTERNET_SCHEME_HTTPS) flags |= WINHTTP_FLAG_SECURE;
-        const Handle request(WinHttpOpenRequest(connection.value, method, path.c_str(), nullptr,
+        const struct { HINTERNET value; } request{WinHttpOpenRequest(connection.value, method, path.c_str(), nullptr,
             referer.empty() ? WINHTTP_NO_REFERER : referer.c_str(), WINHTTP_DEFAULT_ACCEPT_TYPES,
-            flags));
+            flags)};
         if (!request.value) fail("request");
+        // Closed when this exchange ends, or at once when this thread's job is asked to stop, which ends a call
+        // blocked on it.
+        const RequestCancel closing(request_stop(), [opened = request.value] { WinHttpCloseHandle(opened); });
         if (const auto limit = limits().limit(utf8(host)); limit && *limit < session_highest_) {
             DWORD lowered = *limit >= http3::Version::http2 ? WINHTTP_PROTOCOL_FLAG_HTTP2 : 0;
             WinHttpSetOption(request.value, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, &lowered, sizeof lowered);
