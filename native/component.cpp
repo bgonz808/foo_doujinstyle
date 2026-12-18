@@ -92,6 +92,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+#include "site_links.hpp"
 #include "units.hpp"
 
 void doujin_lookup_on_playback(std::string id);
@@ -254,9 +255,7 @@ doujin::stats::Host host_of(std::string_view url) {
                                 : doujin::stats::Host::direct;
 }
 
-std::string release_url(std::string_view id) {
-    return "https://doujinstyle.com/?p=page&type=1&id=" + std::string(id);
-}
+std::string release_url(std::string_view id) { return doujin::discovery::release_url(id); }
 
 bool is_release_site(std::string_view url) {
     if (!url.starts_with("https://")) return false;

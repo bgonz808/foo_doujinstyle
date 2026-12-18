@@ -3,6 +3,7 @@
 #include <foobar2000/SDK/message_loop.h>
 #include <foobar2000/SDK/ole_interaction.h>
 #include "cache_usage.hpp"
+#include "site_links.hpp"
 #include "menu_label.hpp"
 #include "live_view.hpp"
 #include "http_settings.hpp"

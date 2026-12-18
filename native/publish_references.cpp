@@ -789,7 +789,7 @@ public:
             const auto now = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const auto fetch = [&](std::int64_t id) -> nlohmann::ordered_json {
-                const std::string url = "https://doujinstyle.com/?p=page&type=1&id=" + std::to_string(id);
+                const std::string url = doujin::discovery::release_url(id);
                 if (request.contains("fixture_pages")) {
                     const auto& pages = request.at("fixture_pages");
                     if (!pages.is_object() || pages.size() > doujin::idle_plan::max_jobs ||

@@ -1,26 +1,13 @@
 #pragma once
 
 #include "catalog_html.hpp"
+#include "site_links.hpp"
 #include "third_party/json.hpp"
 #include <array>
 #include <optional>
 #include <set>
 
 namespace doujin::discovery {
-inline constexpr std::string_view origin = "https://doujinstyle.com";
-inline constexpr std::string_view guides = "https://doujinstyle.com/?p=guides";
-
-inline bool site_url(std::string_view url) {
-    for (const auto host : {"https://doujinstyle.com", "https://www.doujinstyle.com"}) {
-        const auto length = std::string_view(host).size();
-        if (!url.starts_with(host)) continue;
-        auto tail = url.substr(length);
-        if (tail.starts_with(":443")) tail.remove_prefix(4);
-        if (tail.empty() || tail.starts_with('/') || tail.starts_with('?'))
-            return url.find_first_of("\\\r\n\t") == url.npos && url.find('\0') == url.npos;
-    }
-    return false;
-}
 
 inline std::string resolve_url(std::string_view base, std::string_view target) {
     if (target.empty()) return std::string(base);
@@ -62,41 +49,10 @@ inline std::string resolve_url(std::string_view base, std::string_view target) {
     return output;
 }
 
-inline std::string_view parameter(std::string_view url, std::string_view name) {
-    const auto start = url.find('?');
-    if (start == url.npos) return {};
-    url.remove_prefix(start + 1);
-    url = url.substr(0, url.find('#'));
-    std::optional<std::string_view> result;
-    while (!url.empty()) {
-        const auto end = url.find('&');
-        const auto pair = url.substr(0, end);
-        const auto equals = pair.find('=');
-        if (equals != pair.npos && pair.substr(0, equals) == name) {
-            if (result) return {};
-            result = pair.substr(equals + 1);
-        }
-        if (end == url.npos) break;
-        url.remove_prefix(end + 1);
-    }
-    return result.value_or(std::string_view{});
-}
-
-inline std::optional<std::int64_t> integer(std::string_view value) {
-    if (value.empty() || value.find_first_not_of("0123456789") != value.npos) return {};
-    std::int64_t result = 0;
-    const auto read = std::from_chars(value.data(), value.data() + value.size(), result);
-    return read.ec == std::errc{} && read.ptr == value.data() + value.size() ? std::optional(result) : std::nullopt;
-}
-
 inline std::optional<std::int64_t> release_id(std::string_view href) {
     if (parameter(href, "p") != "page" || parameter(href, "type") != "1") return {};
     if (!site_url(resolve_url(origin, href))) return {};
     return integer(parameter(href, "id"));
-}
-
-inline std::string release_url(std::int64_t id) {
-    return std::string(origin) + "/?p=page&type=1&id=" + std::to_string(id);
 }
 
 inline nlohmann::ordered_json text_or_null(std::string value) { return value.empty() ? nlohmann::ordered_json() : nlohmann::ordered_json(std::move(value)); }
