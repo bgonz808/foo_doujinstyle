@@ -156,16 +156,28 @@ int main() {
             (void)search_job(db.get(), 7000, nlohmann::ordered_json{{"query", "https://doujinstyle.com/?p=home&page=1514"}, {"pages", 2}}, serve);
             assert((urls == std::vector<std::string>{listing_url(1514), listing_url(1515)}));
         }
-        // One release's page is not a list of results.
+        // One release's page is a list of that one release, read from its own page.
         {
-            bool refused = false;
-            try {
-                (void)search_job(db.get(), 8000, nlohmann::ordered_json{{"query", "https://doujinstyle.com/?p=page&type=1&id=5"}, {"pages", 1}},
-                                 [](const std::string&, const std::string&, const std::string&) { return std::pair{std::string(), std::string()}; });
-            } catch (const std::runtime_error&) {
-                refused = true;
-            }
-            assert(refused);
+            std::vector<std::string> urls;
+            const auto serve = [&](const std::string& url, const std::string&, const std::string&) {
+                urls.push_back(url);
+                return std::pair{std::string("<mainbar><h2>Album Five</h2><span class='pageSpan1'>Artist:</span>"
+                                             "<span class='pageSpan2'>Someone</span></mainbar>"), std::string{}};
+            };
+            const nlohmann::ordered_json ask{{"query", "https://doujinstyle.com/?p=page&type=1&id=5"}, {"pages", 3}};
+            const auto one = search_job(db.get(), 8000, ask, serve);
+            assert(urls == std::vector<std::string>{release_url(5)});
+            assert(one.at("pages").size() == 1 && one.at("pages").at(0).at("releases").size() == 1);
+            const auto& row = one.at("pages").at(0).at("releases").at(0);
+            assert(row.at("id") == 5 && row.at("album") == "Album Five" && row.at("artist") == "Someone");
+            assert(doujin::document(db.get(), "SELECT listing FROM releases WHERE id=?", 5).at("album") == "Album Five");
+            // Soon after, the catalog answers; asked to refresh, the page is read again.
+            (void)search_job(db.get(), 8001, ask, serve);
+            assert(urls.size() == 1);
+            auto refreshed = ask;
+            refreshed["refresh"] = true;
+            (void)search_job(db.get(), 8002, refreshed, serve);
+            assert(urls.size() == 2);
         }
     } catch (...) {
         fs::remove(filename);
