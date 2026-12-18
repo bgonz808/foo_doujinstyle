@@ -35,6 +35,19 @@ struct Options {
     std::size_t cover_limit = units::kibi{96};
 };
 
+// A pass over an archive's tracks that can be interrupted and taken up again.
+struct Progress {
+    const nlohmann::ordered_json* known = nullptr;  // track headers kept from an earlier pass, by member name
+    std::function<void(const std::string&, const nlohmann::ordered_json&)> learned;  // each header as it is read
+    std::stop_token stop;
+};
+
+// The pass was asked to stop; what it had read was handed to `learned`.
+class Stopped : public std::runtime_error {
+public:
+    Stopped() : std::runtime_error("Archive job cancelled") {}
+};
+
 // Legacy catalog vocabulary for non-ZIP heads, derived from the content registry.
 inline std::string format(std::string_view magic) {
     switch (content::sniff(magic, {}).kind) {
@@ -404,7 +417,7 @@ inline nlohmann::ordered_json stats(const CatalogZipRange& reader) {
 
 // The caller owns the reader and can invoke this for a fixture or a remote
 // provider. No SQLite transactions may remain open during this operation.
-inline nlohmann::ordered_json inspect(CatalogZipRange& reader, Options options = {}) {
+inline nlohmann::ordered_json inspect(CatalogZipRange& reader, Options options = {}, const Progress& progress = {}) {
     if (options.member_requests < 1 || options.member_requests > 64 || options.cover_limit > units::kibi{96})
         throw std::runtime_error("Invalid ZIP inspection limits");
     nlohmann::ordered_json result{{"archive_bytes", reader.size}, {"format", "zip"}};
@@ -435,11 +448,20 @@ inline nlohmann::ordered_json inspect(CatalogZipRange& reader, Options options =
             const auto& row = reader.rows.at(at);
             const auto& name = source.at(at).at("filename").get_ref<const std::string&>();
             if ((row.flags & 1) || (row.method != 0 && row.method != 8)) continue;
+            // A header an earlier pass read is kept. Only headers that were read are ever handed to `learned`.
+            if (progress.known && progress.known->is_object()) {
+                if (const auto kept = progress.known->find(name); kept != progress.known->end() && kept->is_object()) {
+                    result["audio_probes"][name] = *kept;
+                    continue;
+                }
+            }
+            if (progress.stop.stop_requested()) throw Stopped();
             reader.begin_probe(4096 + 128 * 1024, options.member_requests);
             try {
                 const auto prefix = reader.member(row.header, 4096);
                 const auto extension = zip_inventory::suffix(zip_inventory::path_slashes(name));
                 result["audio_probes"][name] = catalog_audio_prefix(prefix, extension, row.size);
+                if (progress.learned) progress.learned(name, result["audio_probes"][name]);
             } catch (const CatalogRangeChanged&) {
                 throw;
             } catch (const std::runtime_error& error) {

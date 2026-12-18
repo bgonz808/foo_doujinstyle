@@ -24,6 +24,7 @@
 #include "catalog_browse_step.hpp"
 #include "catalog_offer_executor.hpp"
 #include "catalog_index_dispatch.hpp"
+#include "archive_progress.hpp"
 #include "catalog_archive_dispatch.hpp"
 #include "publication_lock.hpp"
 #include "site_catalog.hpp"
@@ -629,8 +630,7 @@ public:
                 report["sidecars"] = nlohmann::ordered_json::array();
                 report["catalog_id_candidate_evidence"] = nlohmann::ordered_json::object();
             } else {
-                report = doujin::archive_inspection::inspect(*zip_,
-                    {request.value("headers", false), request.value("cover", false), ranges, units::kibi{96}});
+                report = inspect_resumably(request, url, ranges);
             }
             report["response_filename"] = opened.value("filename", "");
             const auto filename = opened.value("filename", std::string{});
@@ -760,7 +760,7 @@ public:
                 doujin::CatalogHttpTraceScope trace_scope(trace);
                 try {
                 Publisher peer;
-                auto archive = peer.run({{"operation", "archive_inspect_job"},
+                auto archive = peer.run({{"operation", "archive_inspect_job"}, {"progress_db", db_path},
                     {"url", task.url}, {"referrer", task.referrer},
                     {"host_zlib", request.at("host_zlib")},
                     {"headers", task.headers}, {"cover", task.cover},
@@ -1085,6 +1085,52 @@ private:
     std::unique_ptr<doujin::MediaFireHttp> site_http_;
     CatalogZlib zlib_;
     enum class ZipProvider { none, mediafire, mega };
+    // The pass over the open ZIP's tracks. Given a catalog to keep progress in, the headers an interrupted pass
+    // read are taken up again while the archive is in the same state, saved every few seconds and when the pass
+    // ends early, and dropped once it completes.
+    nlohmann::ordered_json inspect_resumably(const nlohmann::ordered_json& request, const std::string& url, unsigned ranges) {
+        namespace progress = doujin::archive_progress;
+        const doujin::archive_inspection::Options options{request.value("headers", false), request.value("cover", false),
+                                                          ranges, units::kibi{96}};
+        const auto catalog = request.value("progress_db", std::string{});
+        if (catalog.empty() || !options.headers) {
+            doujin::archive_inspection::Progress plain;
+            plain.stop = doujin::request_stop();
+            return doujin::archive_inspection::inspect(*zip_, options, plain);
+        }
+        const auto db = doujin::connect(catalog, SQLITE_OPEN_READWRITE);
+        const auto state = progress::version(zip_->size, zip_->etag, zip_->modified);
+        const auto known = progress::load(db.get(), url, state);
+        auto kept = known;
+        std::size_t saved = known.size();
+        auto last = std::chrono::steady_clock::now();
+        const auto save = [&] {
+            if (kept.size() == saved) return;
+            const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            progress::save(db.get(), url, state, kept, now);
+            saved = kept.size();
+            last = std::chrono::steady_clock::now();
+        };
+        doujin::archive_inspection::Progress pass;
+        pass.known = &known;
+        pass.stop = doujin::request_stop();
+        pass.learned = [&](const std::string& name, const nlohmann::ordered_json& probe) {
+            kept[name] = probe;
+            if (std::chrono::steady_clock::now() - last >= std::chrono::seconds(2)) save();
+        };
+        try {
+            auto report = doujin::archive_inspection::inspect(*zip_, options, pass);
+            report["archive_http"]["headers_kept_from_earlier"] = known.size();
+            if (report.value("header_probe_pass_complete", false)) progress::clear(db.get(), url);
+            else save();
+            return report;
+        } catch (...) {
+            try { save(); } catch (const std::exception&) {}
+            throw;
+        }
+    }
+
     ZipProvider active_zip_ = ZipProvider::none;
     std::unique_ptr<doujin::CatalogZipRange> zip_;
     std::unique_ptr<doujin::mega::WindowsCipher> mega_cipher_;
