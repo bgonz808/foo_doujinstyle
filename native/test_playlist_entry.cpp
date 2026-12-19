@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <string>
+#include <vector>
 
 int main() {
     namespace entry = doujin::entry;
@@ -32,6 +33,42 @@ int main() {
     assert(!entry::read(entry::make("https://example.com/album")));
     assert(!entry::read("foo_doujinstyle:"));
     assert(!entry::read(""));
+
+    // A list address with more pages: its first page's releases land now, the next pages as one entry each up to a
+    // limit, and one last entry for every page after those. Nothing past the first page is fetched until asked.
+    {
+        const auto first = doujin::discovery::read_link("https://doujinstyle.com/?p=home&page=3");
+        assert(first);
+        const auto few = entry::pages_after(*first, 6, 10);          // six pages in all: 0..5; pages 4 and 5 remain
+        assert((few.pages == std::vector<std::string>{entry::make("https://doujinstyle.com/?p=home&page=4"),
+                                                      entry::make("https://doujinstyle.com/?p=home&page=5")}));
+        assert(few.onward.empty());
+        const auto many = entry::pages_after(*first, 1516, 10);
+        assert(many.pages.size() == 10 && many.pages.front() == entry::make("https://doujinstyle.com/?p=home&page=4") &&
+               many.pages.back() == entry::make("https://doujinstyle.com/?p=home&page=13"));
+        assert(many.onward == entry::make_onward("https://doujinstyle.com/?p=home&page=14"));
+        // How many pages there are is not known, only that there are more: one entry for all of them.
+        const auto unknown = entry::pages_after(*first, std::nullopt, 10);
+        assert(unknown.pages.empty() && unknown.onward == entry::make_onward("https://doujinstyle.com/?p=home&page=4"));
+        // The last page, or a kind of address without pages: nothing more.
+        assert(entry::pages_after(*first, 4, 10).pages.empty() && entry::pages_after(*first, 4, 10).onward.empty());
+        const auto random = doujin::discovery::read_link("https://doujinstyle.com/?p=random");
+        assert(random && entry::pages_after(*random, 50, 10).pages.empty() && entry::pages_after(*random, std::nullopt, 10).onward.empty());
+        // A search keeps its query.
+        const auto search = doujin::discovery::read_link("https://doujinstyle.com/?p=search&source=1&type=blanket&result=C89&page=0");
+        assert(search && entry::pages_after(*search, 3, 10).pages.back() ==
+                             entry::make("https://doujinstyle.com/?p=search&source=1&type=blanket&result=C89&page=2"));
+    }
+    // An entry for a page and every page after it is told apart from an entry for that page alone.
+    {
+        const std::string page = "https://doujinstyle.com/?p=home&page=14";
+        const auto onward = entry::make_onward(page);
+        assert(onward == "foo_doujinstyle:from:" + page);
+        assert(entry::onward(onward) && !entry::onward(entry::make(page)) && !entry::onward(page));
+        assert(entry::address(onward) == page);
+        const auto link = entry::read(onward);
+        assert(link && link->kind == SiteLink::Kind::listing && link->page == 14);
+    }
 
     // What the row says: a mark for the state, then the album; the address while nothing is known of it yet.
     assert(entry::symbol(entry::State::waiting) != entry::symbol(entry::State::indexing));

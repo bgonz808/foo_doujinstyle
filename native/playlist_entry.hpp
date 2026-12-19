@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace doujin::entry {
 
@@ -28,6 +29,14 @@ inline std::optional<discovery::SiteLink> read(std::string_view path) {
     const auto target = address(path);
     return target.empty() ? std::nullopt : discovery::read_link(target);
 }
+
+struct Pages {
+    std::vector<std::string> pages;
+    std::string onward;
+};
+inline std::string make_onward(std::string_view) { return {}; }
+inline bool onward(std::string_view) { return false; }
+inline Pages pages_after(const discovery::SiteLink&, std::optional<std::int64_t>, int) { return {}; }
 
 enum class State { waiting, indexing, retry };
 
