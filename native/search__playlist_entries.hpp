@@ -111,6 +111,7 @@ private:
         std::string address, page;
         std::vector<std::int64_t> releases;
         SiteLinkLoader::Folders places;
+        std::wstring allowance = doujin_site_allowance_arguments();  // the listener's settings when it was asked for
     };
 
     void set(std::int64_t release, State state) {
@@ -239,7 +240,7 @@ private:
         } removed{page_file};
         auto arguments = L" --output " + quote_command_arg(batch.places.tracks.wstring()) + L" --art-cache " +
                          quote_command_arg((profile_directory() / L"Artwork").wstring()) + L" --result-rows " +
-                         quote_command_arg(L"--query=" + wide(batch.address)) + L" --pages 1";
+                         quote_command_arg(L"--query=" + wide(batch.address)) + L" --pages 1" + batch.allowance;
         if (!batch.page.empty()) {
             page_file = profile_directory() / (L"dropped-page-" + std::to_wstring(GetTickCount64()) + L".html");
             std::ofstream out(page_file, std::ios::binary | std::ios::trunc);

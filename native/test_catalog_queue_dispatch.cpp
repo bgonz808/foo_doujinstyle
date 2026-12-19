@@ -154,6 +154,62 @@ int main() {
         assert(result.at("cancelled") == true && looked_up <= 3);
     }
 
+    // Lookups start only as the allowance grants them, however many site slots are free.
+    {
+        auto db = database(4);
+        std::mutex guard;
+        std::vector<std::chrono::steady_clock::time_point> started;
+        auto options = slots(3, 2);
+        auto next_grant = std::chrono::steady_clock::now();
+        options.lookup_wait = [&] {
+            const auto now = std::chrono::steady_clock::now();
+            if (now < next_grant) return std::chrono::duration<double>(next_grant - now).count();
+            next_grant = now + 40ms;
+            return 0.0;
+        };
+        const auto result = doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3,4}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) {
+                { const std::lock_guard lock(guard); started.push_back(std::chrono::steady_clock::now()); }
+                return found(task);
+            },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) {}, nothing_raised);
+        assert(started.size() == 4 && result.at("unfinished") == 0 && result.at("paused") == false);
+        for (std::size_t at = 1; at < started.size(); ++at) assert(started[at] - started[at - 1] >= 35ms);
+    }
+
+    // The site is not to be asked anything: no lookups are made, and the batch says so.
+    {
+        auto db = database(3);
+        std::atomic<int> looked_up{0};
+        auto options = slots(2, 2);
+        options.site_paused = [] { return true; };
+        const auto result = doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) { ++looked_up; return found(task); },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) {}, nothing_raised);
+        assert(looked_up == 0 && result.at("paused") == true && result.at("unfinished") == 3);
+    }
+
+    // The site drops three lookups in a row: that is reported once, and nothing more is asked of it.
+    {
+        auto db = database(8);
+        std::atomic<int> looked_up{0};
+        int reported = 0;
+        auto options = slots(1, 1);
+        options.site_refused = [&] { ++reported; };
+        const auto result = doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3,4,5,6,7,8}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) {
+                if (++looked_up == 1) return found(task);   // one answer, then nothing but dropped connections
+                return nlohmann::ordered_json{{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
+                                              {"error", "connection - WinHTTP response failed (12030)"}};
+            },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) {}, nothing_raised);
+        assert(looked_up == 4 && reported == 1 && result.at("paused") == true && result.at("unfinished") == 4);
+        assert(result.at("archives").size() == 1);
+    }
+
     // The site says slow down: no more lookups, while archives already known are still read.
     {
         auto db = database(4);

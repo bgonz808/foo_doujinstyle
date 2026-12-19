@@ -33,6 +33,8 @@ struct Options {
     bool refresh = false;
     bool result_rows = true;
     std::string page_body;  // a file holding the query's first page as already fetched
+    std::string allowance;  // site_allowance.hpp settings as text; empty for the usual
+    double site_pause_seconds = 3 * 3600;  // how long the site is left alone after it refuses
     bool queue = false;  // lookups and archive reads side by side, in the queue's order
 };
 
@@ -271,6 +273,8 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             {"host_zlib", options.host_zlib}, {"publish", {{"output", options.output}, {"root", options.root}}},
             {"stream_events", true}};
         if (!options.artwork.empty()) wanted["artwork"] = options.artwork;
+        if (!options.allowance.empty()) wanted["allowance"] = options.allowance;
+        wanted["site_pause_seconds"] = options.site_pause_seconds;
         emit("Indexing " + std::to_string(found.size()) + " releases.");
         const auto batch = request(wanted, [&](const nlohmann::ordered_json& told) {
             if (!told.is_object() || !told.contains("kind") || !told.contains("event"))
@@ -294,6 +298,8 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             }
         if (batch.value("rate_limited", false))
             throw std::runtime_error("DoujinStyle HTTP 429: stopped new offer requests");
+        if (batch.value("paused", false))
+            emit("DoujinStyle stopped answering, so it is being left alone for a while; what is already known was still indexed.");
         (void)publish();
         totals.releases_with_tracks = published_ids.size();
         return totals;
@@ -388,6 +394,7 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
             {"query", options.query}, {"pages", options.pages},
             {"refresh", options.refresh}, {"stream_events", true}};
     if (!options.page_body.empty()) listing["given_page"] = options.page_body;
+    if (!options.allowance.empty()) listing["allowance"] = options.allowance;
     const auto search = request(listing,
         [&](const nlohmann::ordered_json& event) {
             if (!event.is_object() || event.value("kind", "") != "search_page" ||

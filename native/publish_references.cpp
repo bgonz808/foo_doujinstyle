@@ -27,6 +27,7 @@
 #include "archive_progress.hpp"
 #include "catalog_archive_dispatch.hpp"
 #include "catalog_queue_dispatch.hpp"
+#include "site_allowance.hpp"
 #include "worker_control.hpp"
 #include "publication_lock.hpp"
 #include "site_catalog.hpp"
@@ -945,6 +946,14 @@ public:
             // releases indexed are the ones the listener was shown.
             const auto given = request.value("given_page", std::string{});
             bool given_used = false;
+            // A site that stopped answering is left alone until its pause ends; a page already in hand needs nothing.
+            if (given.empty() && (operation == "site_search_job" || operation == "site_search_job_page")) {
+                const auto at = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+                (void)doujin::site_allowance::configure(db.get(), doujin::site_allowance::parse(request.value("allowance", std::string{})));
+                if (const auto until = doujin::site_allowance::paused_until(db.get(), at); until > 0)
+                    throw std::runtime_error("DoujinStyle stopped answering, so it is being left alone for another " +
+                                             std::to_string(static_cast<int>((until - at) / 60) + 1) + " minutes.");
+            }
             const auto browse = [&](const std::string& url, const std::string& referrer, const std::string& policy) {
                 if (!given.empty() && !given_used) {
                     given_used = true;
@@ -1069,6 +1078,21 @@ private:
         options.cover = request.value("cover", false);
         if (options.queue.site_slots < 1 || options.queue.site_slots > 4 || options.queue.host_slots < 1 || options.queue.host_slots > 3)
             throw std::runtime_error("Invalid queue slots");
+        // What may be asked of the site: counted in the catalog, shared by every worker, reset by changed settings.
+        const auto allowed = doujin::site_allowance::parse(request.value("allowance", std::string{}));
+        const auto leave_alone = std::clamp(request.value("site_pause_seconds", 3 * 3600.0), 300.0, 86400.0);
+        const auto wall = [] {
+            return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+        };
+        (void)doujin::site_allowance::configure(db, allowed);
+        options.lookup_wait = [&, db] {
+            const auto at = wall();
+            const auto wait = doujin::site_allowance::wait(db, "lookup", allowed, at);
+            if (wait <= 0) doujin::site_allowance::spend(db, "lookup", allowed, at);
+            return wait;
+        };
+        options.site_paused = [&, db] { return doujin::site_allowance::paused_until(db, wall()) > 0; };
+        options.site_refused = [&, db] { doujin::site_allowance::pause(db, wall(), leave_alone); };
         auto first = request.value("ranks", nlohmann::ordered_json::array());
         const bool streamed = request.value("stream_events", false) && on_event;
         return doujin::queue_dispatch::run(db, request.at("ids"), now, options, offer_fetch,
@@ -1784,6 +1808,14 @@ int native_foreground(const std::vector<std::string>& args) {
             if (!keys.insert(name).second) throw std::runtime_error("Duplicate search argument");
             if (name == "--refresh") { options.refresh = true; continue; }
             if (name.starts_with("--page-body=")) { options.page_body = name.substr(12); options.refresh = true; continue; }
+            if (name.starts_with("--site-allowance=")) { options.allowance = name.substr(17); continue; }
+            if (name.starts_with("--site-pause-minutes=")) {
+                int minutes = 0;
+                const auto text = name.substr(21);
+                std::from_chars(text.data(), text.data() + text.size(), minutes);
+                options.site_pause_seconds = 60.0 * std::clamp(minutes, 5, 1440);
+                continue;
+            }
             if (name == "--lookups-first") { options.queue = false; continue; }  // the order before the queue, for comparison
             if (name == "--cached-only") { cached_only = true; continue; }
             if (name == "--result-rows") { options.result_rows = true; continue; }

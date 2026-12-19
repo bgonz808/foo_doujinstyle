@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -27,6 +28,11 @@ struct Options {
     index_queue::Settings queue;
     bool headers = true;
     bool cover = false;
+    // What may be asked of the site (site_allowance.hpp), as the coordinator sees it. Each is optional.
+    std::function<double()> lookup_wait;   // seconds until a lookup may start; zero means it may, and it is counted
+    std::function<bool()> site_paused;     // the site is not to be asked anything for now
+    std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
+    int refusals = 3;
 };
 
 using Raise = std::pair<std::int64_t, index_queue::Rank>;
@@ -110,8 +116,17 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
     };
 
     auto offer_events = nlohmann::ordered_json::array(), archive_events = nlohmann::ordered_json::array();
-    bool site_halted = false, host_halted = false, rate_limited = false;
+    bool site_halted = false, host_halted = false, rate_limited = false, paused = false;
     std::size_t moved_aside = 0;
+    int refused_in_a_row = 0;
+    // A connection the site dropped or never answered, as the lookup reports it.
+    const auto refused = [](const nlohmann::ordered_json& reply) {
+        if (!reply.is_object() || !reply.value("error", nlohmann::ordered_json()).is_string()) return false;
+        const auto& reason = reply.at("error").template get_ref<const std::string&>();
+        for (const auto* code : {"(12029)", "(12030)", "(12031)", "(12002)", "(12152)"})
+            if (reason.find(code) != reason.npos) return true;
+        return false;
+    };
     const auto join_all = [&] {
         for (auto& [key, job] : running) {
             (void)key;
@@ -134,7 +149,16 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
                     if (releases.contains(release)) queue.raise(host_key(copy), kept);
             }
             const auto at = clock();
-            while (!site_halted) {
+            bool awaiting_allowance = false;
+            while (!site_halted && queue.can_take(Lane::site, at)) {
+                if (options.site_paused && options.site_paused()) {
+                    site_halted = paused = true;
+                    break;
+                }
+                if (options.lookup_wait && options.lookup_wait() > 0) {
+                    awaiting_allowance = true;
+                    break;
+                }
                 const auto key = queue.take(Lane::site, at);
                 if (!key) break;
                 auto& job = running[*key];
@@ -180,7 +204,12 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
                 (void)job;
                 if (key % 2 == 1 && queue.over_time(key, at)) ask(key);
             }
-            if (running.empty()) break;  // nothing running and nothing could be started
+            if (running.empty()) {
+                if (!awaiting_allowance) break;  // nothing running and nothing could be started
+                std::unique_lock lock(mutex);    // a lookup is waiting for its turn under the allowance
+                changed.wait_for(lock, std::chrono::milliseconds(20), [&] { return stop.stop_requested(); });
+                continue;
+            }
 
             Done item{};
             {
@@ -195,11 +224,17 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
             job.thread.join();
             const bool limited = item.reply.is_object() && item.reply.value("rate_limited", false);
             if (item.key % 2 == 0) {
+                const bool was_refused = refused(item.reply);
                 auto event = offer_executor::commit(db, {job.release, std::move(item.reply)}, now);
                 queue.finish(item.key);
                 report(nlohmann::ordered_json{{"kind", "offer"}, {"event", event}});
                 offer_events.push_back(std::move(event));
                 if (limited) site_halted = rate_limited = true;
+                refused_in_a_row = was_refused ? refused_in_a_row + 1 : 0;
+                if (refused_in_a_row >= options.refusals && !site_halted) {
+                    site_halted = paused = true;
+                    if (options.site_refused) options.site_refused();
+                }
                 const auto one = nlohmann::ordered_json::array({job.release});
                 plan_archives(index_plan::select(db, one, now, false).at("archives"), one);
             } else if (job.asked && (!item.reply.is_object() || item.reply.value("archive", nlohmann::ordered_json()).is_null()) && !limited) {
@@ -221,6 +256,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
     join_all();
     return {{"offers", std::move(offer_events)}, {"archives", std::move(archive_events)},
             {"rate_limited", rate_limited}, {"cancelled", stop.stop_requested()}, {"moved_aside", moved_aside},
+            {"paused", paused},
             {"unfinished", queue.waiting(index_queue::Lane::site) + queue.waiting(index_queue::Lane::host)}};
 }
 
