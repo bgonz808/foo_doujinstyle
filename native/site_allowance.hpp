@@ -110,4 +110,23 @@ inline void reset(sqlite3* db) {
     execute(db, "DELETE FROM site_allowance");
 }
 
+// The settings in force. Changing any of them gives everything back and ends any pause: that is how the listener
+// resets the allowance without a new build. False when they were already in force.
+inline bool configure(sqlite3* db, const Settings& settings) {
+    detail::ensure(db);
+    constexpr const char* row_kind = "(settings)";
+    const std::int64_t wanted[3]{settings.at_once, detail::ms(settings.refill_seconds), detail::ms(settings.apart_seconds)};
+    auto row = query(db, "SELECT credit, stamp, last FROM site_allowance WHERE kind=?", {row_kind});
+    const bool known = next(row.get());
+    const bool same = known && sqlite3_column_int64(row.get(), 0) == wanted[0] && sqlite3_column_int64(row.get(), 1) == wanted[1] &&
+                      sqlite3_column_int64(row.get(), 2) == wanted[2];
+    row.reset();
+    if (same) return false;
+    Transaction transaction(db);
+    if (known) execute(db, "DELETE FROM site_allowance");
+    write(db, "INSERT OR REPLACE INTO site_allowance VALUES (?,?,?,?)", {row_kind, wanted[0], wanted[1], wanted[2]});
+    transaction.commit();
+    return true;
+}
+
 }  // namespace doujin::site_allowance

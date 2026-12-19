@@ -67,6 +67,20 @@ int main(int argc, char** argv) {
     allowance::reset(db.get());
     assert(allowance::paused_until(db.get(), now + 60) == 0);
 
+    // The settings in force are remembered; other settings start the allowance afresh, and end a pause.
+    {
+        assert(allowance::configure(db.get(), usual));          // first seen
+        assert(!allowance::configure(db.get(), usual));         // already in force: nothing is given back
+        for (int lookup = 0; lookup < 20; ++lookup) allowance::spend(db.get(), "lookup", usual, now);
+        allowance::pause(db.get(), now, 3600);
+        assert(!allowance::configure(db.get(), usual));
+        assert(allowance::left(db.get(), "lookup", usual, now) == 0 && allowance::paused_until(db.get(), now) > 0);
+        assert(allowance::configure(db.get(), smaller));        // changed
+        assert(allowance::left(db.get(), "lookup", smaller, now) == 5 && allowance::paused_until(db.get(), now) == 0);
+        assert(allowance::configure(db.get(), usual));
+        assert(allowance::left(db.get(), "lookup", usual, now) == 20);
+    }
+
     // Settings as the player hands them to the worker: three numbers; anything else is the usual.
     assert((allowance::parse("20,45,1") == usual));
     assert((allowance::parse("5,10,0") == smaller));

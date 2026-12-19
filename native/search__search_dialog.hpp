@@ -1670,7 +1670,7 @@ private:
         append(chart ? L"Reading DoujinStyle's popular downloads…" : L"Searching DoujinStyle…");
         art_folder_ = profile_directory() / L"Artwork";
         auto arguments = L" --output " + quote_command_arg(output.wstring()) +
-            L" --art-cache " + quote_command_arg(art_folder_.wstring()) + L" --result-rows";
+            L" --art-cache " + quote_command_arg(art_folder_.wstring()) + L" --result-rows" + doujin_site_allowance_arguments();
         if (chart) arguments += source_ == SearchSource::month ? L" --popular month" : L" --popular all";
         else arguments += L" " + quote_command_arg(L"--query=" + query) + L" --pages " + std::wstring(std::array{L"all", L"1", L"5", L"20"}[std::clamp<std::size_t>(static_cast<std::size_t>(pages), 0, 3)]);
         if (IsDlgButtonChecked(window_, id_refresh) == BST_CHECKED) arguments += L" --refresh";
