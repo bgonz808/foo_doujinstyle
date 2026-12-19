@@ -54,6 +54,9 @@ public:
         return best;
     }
 
+    // True when take() would hand out a job for the lane.
+    bool can_take(Lane lane, double now) const { return running(lane) < slots(lane) && first_waiting(lane, now).has_value(); }
+
     // Its site step is done: it leaves its site slot and waits for a host slot.
     void advance(std::int64_t release, double now) {
         if (const auto at = jobs_.find(release); at != jobs_.end()) at->second = {at->second.rank, Lane::host, false, now, 0};
