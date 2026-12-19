@@ -27,6 +27,7 @@
 #include "archive_progress.hpp"
 #include "catalog_archive_dispatch.hpp"
 #include "catalog_queue_dispatch.hpp"
+#include "worker_control.hpp"
 #include "publication_lock.hpp"
 #include "site_catalog.hpp"
 #include "zip_catalog.hpp"
@@ -1073,6 +1074,7 @@ private:
                     raised.emplace_back(item.at(0).get<std::int64_t>(),
                                         static_cast<doujin::index_queue::Rank>(std::clamp(item.at(1).get<int>(), 0, 4)));
                 first = nlohmann::ordered_json::array();
+                for (const auto& asked : doujin::worker_control::mailbox().take()) raised.push_back(asked);
                 return raised;
             }, doujin::worker_stop().get_token());
     }
@@ -2200,8 +2202,32 @@ static void watch_for_stop() {
     }).detach();
 }
 
+// With DOUJINSTYLE_CONTROL=stdin, lines on standard input ask for releases sooner (worker_control.hpp). Only a
+// search reads them: other modes use standard input for their own requests.
+static void watch_control() {
+    wchar_t value[8]{};
+    if (GetEnvironmentVariableW(L"DOUJINSTYLE_CONTROL", value, 8) != 5 || std::wstring_view(value) != L"stdin") return;
+    std::thread([] {
+        const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        constexpr char chr_newline = 10;
+        std::string pending;
+        char block[512];
+        DWORD got = 0;
+        while (ReadFile(input, block, sizeof block, &got, nullptr) && got) {
+            pending.append(block, got);
+            for (auto end = pending.find(chr_newline); end != pending.npos; end = pending.find(chr_newline)) {
+                if (const auto asked = doujin::worker_control::parse(std::string_view(pending).substr(0, end)))
+                    doujin::worker_control::mailbox().post(*asked);
+                pending.erase(0, end + 1);
+            }
+            if (pending.size() > 4096) pending.clear();  // not a request line
+        }
+    }).detach();
+}
+
 int wmain(int argc, wchar_t** argv) {
     watch_for_stop();
+    watch_control();
     std::vector<std::string> args;
     for (int i = 0; i < argc; ++i) {
         const auto count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[i], -1, nullptr, 0, nullptr, nullptr);
