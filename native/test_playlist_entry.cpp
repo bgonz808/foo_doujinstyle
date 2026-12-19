@@ -68,6 +68,9 @@ int main() {
         assert(entry::address(onward) == page);
         const auto link = entry::read(onward);
         assert(link && link->kind == SiteLink::Kind::listing && link->page == 14);
+        const std::string mark(entry::symbol(entry::State::waiting));
+        assert(entry::page_title(*link, false, page) == mark + " page 15: " + page);
+        assert(entry::page_title(*link, true, page) == mark + " pages 15 and after: " + page);
     }
 
     // What the row says: a mark for the state, then the album; the address while nothing is known of it yet.

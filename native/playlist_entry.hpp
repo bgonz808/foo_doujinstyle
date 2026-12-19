@@ -96,4 +96,10 @@ inline std::string title(State state, std::string_view album, std::string_view t
     return text;
 }
 
+// The row's title for a page entry: which page, counted from one as the site shows it, and its address.
+inline std::string page_title(const discovery::SiteLink& link, bool and_after, std::string_view target) {
+    return std::string(symbol(State::waiting)) + (and_after ? " pages " : " page ") + std::to_string(link.page + 1) +
+           (and_after ? " and after: " : ": ") + std::string(target);
+}
+
 }  // namespace doujin::entry
