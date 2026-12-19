@@ -85,6 +85,19 @@ public:
         wake_.notify_all();
     }
 
+    // The listener asked for a page entry: its releases take its place, and are indexed.
+    void open_page(const std::string& path) {
+        {
+            const std::lock_guard lock(guard_);
+            if (std::chrono::steady_clock::now() - asked_at_ > std::chrono::seconds(2)) return;
+            asked_at_ = {};
+            if (places_.tracks.empty() || !opening_.insert(path).second) return;
+            batches_.push_front({doujin::entry::address(path), {}, {}, places_, path});
+            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+        }
+        wake_.notify_all();
+    }
+
     std::optional<Row> row(std::int64_t release) {
         const std::lock_guard lock(guard_);
         const auto at = rows_.find(release);
@@ -111,6 +124,7 @@ private:
         std::string address, page;
         std::vector<std::int64_t> releases;
         SiteLinkLoader::Folders places;
+        std::string page_entry;  // the page entry this batch opens: its releases are learned from the worker
     };
 
     void set(std::int64_t release, State state) {
@@ -145,7 +159,22 @@ private:
         }
     }
 
-    // Main thread: every entry of the release, in every playlist, becomes the release's tracks where it stands.
+    // Main thread: every entry `ours` picks, in every playlist, becomes `rows` where it stands.
+    template <class Ours>
+    static void swap(const Ours& ours, const metadb_handle_list& rows) {
+        const auto playlists = playlist_manager::get();
+        for (t_size list = 0; list < playlists->get_playlist_count(); ++list) {
+            metadb_handle_list items;
+            playlists->playlist_get_all_items(list, items);
+            for (t_size at = items.get_count(); at-- > 0;) {
+                if (!ours(items[at]->get_path())) continue;
+                if (!playlists->playlist_insert_items(list, at + 1, rows, pfc::bit_array_false())) continue;  // a playlist that takes no changes
+                playlists->playlist_remove_items(list, pfc::bit_array_one(at));
+            }
+        }
+    }
+
+    // Main thread: every entry of the release becomes the release's tracks.
     static void expand(std::int64_t release, const std::vector<fs::path>& references) {
         metadb_handle_list tracks;
         for (const auto& reference : references) {
@@ -155,16 +184,18 @@ private:
             metadb::get()->handle_create(track, make_playable_location(location, 0));
             tracks.add_item(track);
         }
-        const auto playlists = playlist_manager::get();
-        for (t_size list = 0; list < playlists->get_playlist_count(); ++list) {
-            metadb_handle_list items;
-            playlists->playlist_get_all_items(list, items);
-            for (t_size at = items.get_count(); at-- > 0;) {
-                if (release_of(items[at]->get_path()) != release) continue;
-                if (!playlists->playlist_insert_items(list, at + 1, tracks, pfc::bit_array_false())) continue;  // a playlist that takes no changes
-                playlists->playlist_remove_items(list, pfc::bit_array_one(at));
-            }
+        swap([release](const char* path) { return release_of(path) == release; }, tracks);
+    }
+
+    // Main thread: a page entry becomes what its page lists.
+    static void replace(const std::string& page_entry, const std::vector<std::string>& locations) {
+        metadb_handle_list rows;
+        for (const auto& location : locations) {
+            metadb_handle_ptr row;
+            metadb::get()->handle_create(row, make_playable_location(location.c_str(), 0));
+            rows.add_item(row);
         }
+        swap([&](const char* path) { return page_entry == path; }, rows);
     }
 
     void run() {
@@ -267,8 +298,45 @@ private:
             }
             reported.clear();
         };
+        auto releases = batch.releases;
         const auto wanted = [&](std::int64_t release) {
-            return std::find(batch.releases.begin(), batch.releases.end(), release) != batch.releases.end();
+            return std::find(releases.begin(), releases.end(), release) != releases.end();
+        };
+        // A page entry: what the page lists is learned from the worker's rows, and takes the entry's place.
+        std::vector<Wanted> listed;
+        std::optional<std::int64_t> matches;
+        bool placed_page = batch.page_entry.empty();
+        const auto place_page = [&] {
+            placed_page = true;
+            std::vector<std::string> locations;
+            for (const auto& release : listed) {
+                const auto references = SiteLinkLoader::release_references(batch.places.tracks, std::to_string(release.release), quiet_);
+                if (references.empty()) {
+                    locations.push_back(doujin::entry::make(doujin::discovery::release_url(release.release)));
+                    releases.push_back(release.release);
+                    const std::lock_guard lock(guard_);
+                    rows_[release.release] = {State::waiting, release.album, release.artist};
+                    continue;
+                }
+                for (const auto& reference : references) {
+                    pfc::string8 location;
+                    filesystem::g_get_canonical_path(utf8(reference.wstring()).c_str(), location);
+                    locations.emplace_back(location.c_str());
+                }
+            }
+            if (const auto link = doujin::entry::read(batch.page_entry); link && doujin::entry::onward(batch.page_entry)) {
+                const auto pages_in_all = matches ? std::optional((*matches + page_size - 1) / page_size)
+                                                  : listed.size() >= static_cast<std::size_t>(page_size) ? std::nullopt
+                                                                                                         : std::optional(link->page + 1);
+                const auto more = doujin::entry::pages_after(*link, pages_in_all, page_entries);
+                locations.insert(locations.end(), more.pages.begin(), more.pages.end());
+                if (!more.onward.empty()) locations.push_back(more.onward);
+            }
+            {
+                const std::lock_guard lock(guard_);
+                running_ = releases;
+            }
+            fb2k::inMainThread([entry = batch.page_entry, locations] { replace(entry, locations); });
         };
         const auto read_lines = [&] {
             output += read_child_output(reader.value);
@@ -284,7 +352,31 @@ private:
                         std::from_chars(release.data(), release.data() + release.size(), number);
                         if (wanted(number)) reported[number].push_back(name);
                     }
+                } else if (!placed_page && line.starts_with('\x1e')) {
+                    // "<release>\t<album>\t<artist>\t..."
+                    line.remove_prefix(1);
+                    std::vector<std::string_view> fields;
+                    for (auto rest = line; fields.size() < 3;) {
+                        const auto tab = rest.find('\t');
+                        fields.push_back(rest.substr(0, tab));
+                        if (tab == rest.npos) break;
+                        rest.remove_prefix(tab + 1);
+                    }
+                    std::int64_t number = 0;
+                    if (!fields.empty()) std::from_chars(fields[0].data(), fields[0].data() + fields[0].size(), number);
+                    const auto known = std::any_of(listed.begin(), listed.end(), [&](const Wanted& one) { return one.release == number; });
+                    if (number > 0 && !known)
+                        listed.push_back({number, std::string(fields.size() > 1 ? fields[1] : ""), std::string(fields.size() > 2 ? fields[2] : "")});
+                } else if (!placed_page && line.starts_with("Page ")) {
+                    // "Page 1  ...  20 results of 1234 matches  ..."
+                    if (const auto of = line.find(" results of "); of != line.npos) {
+                        std::int64_t total = 0;
+                        const auto digits = line.substr(of + 12);
+                        const auto [stop, error] = std::from_chars(digits.data(), digits.data() + digits.size(), total);
+                        if (error == std::errc{} && stop != digits.data() && total > 0) matches = total;
+                    }
                 } else {
+                    if (!placed_page && !listed.empty() && !line.empty() && !line.starts_with('\x16')) place_page();
                     swap_reported();  // a release's references are reported together
                     if (line.starts_with("  ")) {  // "  <release>   <what happened to it>"
                         std::int64_t number = 0;
@@ -315,8 +407,13 @@ private:
             if (WaitForSingleObject(process.value, 100) == WAIT_OBJECT_0) break;
         }
         read_lines();
+        if (!placed_page && !listed.empty()) place_page();
         swap_reported();
         report_job(job, "entries");
+        if (!batch.page_entry.empty()) {
+            const std::lock_guard lock(guard_);
+            opening_.erase(batch.page_entry);
+        }
     }
 
     std::mutex guard_;
@@ -324,6 +421,9 @@ private:
     std::deque<Batch> batches_;
     std::map<std::int64_t, Row> rows_;
     std::vector<std::int64_t> running_;
+    std::set<std::string> opening_;
+    static constexpr std::int64_t page_size = 20;  // releases on one of the site's list pages
+    static constexpr int page_entries = 10;        // later pages given an entry each before one entry stands for the rest
     SiteLinkLoader::Folders places_;
     std::int64_t play_ = 0;
     std::chrono::steady_clock::time_point asked_at_{};
@@ -337,6 +437,7 @@ private:
 inline std::vector<std::string> plan(const doujin::discovery::SiteLink& link, const std::string& address, const std::string& page,
                                      const SiteLinkLoader::Folders& places, abort_callback& abort) {
     std::vector<Service::Wanted> listed;
+    std::optional<std::int64_t> pages_in_all;  // unknown: more pages, however many
     const auto text = [](const nlohmann::ordered_json& row, const char* key) {
         return row.contains(key) && row.at(key).is_string() ? row.at(key).get<std::string>() : std::string{};
     };
@@ -348,6 +449,9 @@ inline std::vector<std::string> plan(const doujin::discovery::SiteLink& link, co
             const auto rows = doujin::discovery::listing(page, 100, false);
             for (const auto& row : rows.at("releases"))
                 listed.push_back({row.at("id").get<std::int64_t>(), text(row, "album"), text(row, "artist")});
+            const auto total = rows.value("total_results", nlohmann::ordered_json());
+            if (total.is_number_integer() && total.get<std::int64_t>() > 0) pages_in_all = (total.get<std::int64_t>() + 19) / 20;
+            else if (listed.size() < 20) pages_in_all = link.page + 1;
         }
     } catch (const std::exception&) {
         return {};
@@ -368,6 +472,12 @@ inline std::vector<std::string> plan(const doujin::discovery::SiteLink& link, co
         }
     }
     Service::get().want(address, pending.empty() ? std::string{} : page, pending, places);
+    // A list address with more pages: each later page is an entry of its own, opened when asked for.
+    if (link.kind == doujin::discovery::SiteLink::Kind::search || link.kind == doujin::discovery::SiteLink::Kind::listing) {
+        const auto more = doujin::entry::pages_after(link, pages_in_all, 10);
+        entries.insert(entries.end(), more.pages.begin(), more.pages.end());
+        if (!more.onward.empty()) entries.push_back(more.onward);
+    }
     return entries;
 }
 
@@ -376,17 +486,23 @@ class Input : public input_stubs {
 public:
     void open(const file::ptr&, const char* path, t_input_open_reason reason, abort_callback&) {
         if (reason == input_open_info_write) throw exception_tagging_unsupported();
+        path_ = path ? path : "";
+        link_ = doujin::entry::read(path_);
+        if (!link_) throw exception_io_unsupported_format();
         release_ = release_of(path);
-        address_ = doujin::entry::address(path ? path : "");
-        if (!release_) throw exception_io_unsupported_format();
+        address_ = doujin::entry::address(path_);
     }
     void get_info(file_info& info, abort_callback&) {
-        fill(info, Service::get().row(release_).value_or(Row{}), address_);
+        if (release_) return fill(info, Service::get().row(release_).value_or(Row{}), address_);
+        info.meta_set("title", doujin::entry::page_title(*link_, doujin::entry::onward(path_), address_).c_str());
+        info.meta_set("doujinstyle address", address_.c_str());
+        info.set_length(0);
     }
     t_filestats2 get_stats2(std::uint32_t, abort_callback&) { return {}; }
     void decode_initialize(unsigned, abort_callback&) {
-        Service::get().play(release_);
-        if (release_) throw exception_io_data("DoujinStyle is indexing this release; it becomes its tracks when ready.");
+        if (release_) Service::get().play(release_);
+        else Service::get().open_page(path_);
+        if (link_) throw exception_io_data("DoujinStyle is indexing this; it becomes its tracks when ready.");
     }
     bool decode_run(audio_chunk&, abort_callback&) { return false; }
     bool decode_run_raw(audio_chunk& chunk, mem_block_container&, abort_callback& abort) { return decode_run(chunk, abort); }
@@ -395,13 +511,14 @@ public:
     void retag(const file_info&, abort_callback&) { throw exception_tagging_unsupported(); }
     void remove_tags(abort_callback&) { throw exception_tagging_unsupported(); }
     static bool g_is_our_content_type(const char*) { return false; }
-    static bool g_is_our_path(const char* path, const char*) { return release_of(path) != 0; }
+    static bool g_is_our_path(const char* path, const char*) { return doujin::entry::read(path ? path : "").has_value(); }
     static GUID g_get_guid() { return {0x8c2f6d3a, 0x51be, 0x4f07, {0xa6, 0x1d, 0x3e, 0x90, 0x7b, 0x44, 0xc2, 0x15}}; }
     static const char* g_get_name() { return "DoujinStyle release not indexed yet"; }
 
 private:
     std::int64_t release_ = 0;
-    std::string address_;
+    std::optional<doujin::discovery::SiteLink> link_;
+    std::string path_, address_;
 };
 
 class Lifetime : public initquit {

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace doujin::entry {
 
@@ -14,19 +15,63 @@ inline constexpr std::string_view prefix = "foo_doujinstyle:";
 
 inline std::string make(std::string_view address) { return std::string(prefix) + std::string(address); }
 
-// The address an entry stands for; empty for anything that is not an entry.
-inline std::string address(std::string_view path) {
+// After the prefix, on an entry that stands for a page and every page after it.
+inline constexpr std::string_view onward_mark = "from:";
+
+inline std::string make_onward(std::string_view address) {
+    return std::string(prefix) + std::string(onward_mark) + std::string(address);
+}
+
+namespace detail {
+// What follows our prefix; empty for anything that is not an entry.
+inline std::string_view after_prefix(std::string_view path) {
     if (path.size() <= prefix.size()) return {};
     const auto same = std::equal(prefix.begin(), prefix.end(), path.begin(), [](char a, char b) {
         return a == (b >= 'A' && b <= 'Z' ? static_cast<char>(b - 'A' + 'a') : b);
     });
-    return same ? std::string(path.substr(prefix.size())) : std::string{};
+    return same ? path.substr(prefix.size()) : std::string_view{};
+}
+}  // namespace detail
+
+// True for an entry that stands for a page and every page after it.
+inline bool onward(std::string_view path) {
+    const auto rest = detail::after_prefix(path);
+    return rest.size() > onward_mark.size() && rest.starts_with(onward_mark);
+}
+
+// The address an entry stands for; empty for anything that is not an entry.
+inline std::string address(std::string_view path) {
+    auto rest = detail::after_prefix(path);
+    if (rest.size() > onward_mark.size() && rest.starts_with(onward_mark)) rest.remove_prefix(onward_mark.size());
+    return std::string(rest);
 }
 
 // What an entry stands for, when the component reads its address.
 inline std::optional<discovery::SiteLink> read(std::string_view path) {
     const auto target = address(path);
     return target.empty() ? std::nullopt : discovery::read_link(target);
+}
+
+// The entries that follow a list address's first page: one per later page up to `limit`, then one for every page
+// after those. With the number of pages unknown, one entry for all of them. Pages count from zero.
+struct Pages {
+    std::vector<std::string> pages;
+    std::string onward;
+};
+inline Pages pages_after(const discovery::SiteLink& first, std::optional<std::int64_t> pages_in_all, int limit) {
+    using Kind = discovery::SiteLink::Kind;
+    Pages result;
+    if (first.kind != Kind::search && first.kind != Kind::listing) return result;
+    auto next = first;
+    ++next.page;
+    if (!pages_in_all) {
+        result.onward = make_onward(discovery::link_url(next));
+        return result;
+    }
+    for (int made = 0; made < limit && next.page < *pages_in_all; ++made, ++next.page)
+        result.pages.push_back(make(discovery::link_url(next)));
+    if (next.page < *pages_in_all) result.onward = make_onward(discovery::link_url(next));
+    return result;
 }
 
 enum class State { waiting, indexing, retry };
@@ -49,6 +94,12 @@ inline std::string title(State state, std::string_view album, std::string_view t
     for (auto& c : text)
         if (c == '\n' || c == '\r' || c == '\t') c = ' ';
     return text;
+}
+
+// The row's title for a page entry: which page, counted from one as the site shows it, and its address.
+inline std::string page_title(const discovery::SiteLink& link, bool and_after, std::string_view target) {
+    return std::string(symbol(State::waiting)) + (and_after ? " pages " : " page ") + std::to_string(link.page + 1) +
+           (and_after ? " and after: " : ": ") + std::string(target);
 }
 
 }  // namespace doujin::entry
