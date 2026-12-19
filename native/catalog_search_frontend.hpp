@@ -32,6 +32,7 @@ struct Options {
     int workers = 3;
     bool refresh = false;
     bool result_rows = true;
+    std::string page_body;  // a file holding the query's first page as already fetched
     bool queue = false;  // lookups and archive reads side by side, in the queue's order
 };
 
@@ -383,9 +384,11 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
     };
 
     // The native search job persists each page before its event is emitted.
-    const auto search = request({{"operation", "site_search_job"},
+    nlohmann::ordered_json listing{{"operation", "site_search_job"},
             {"query", options.query}, {"pages", options.pages},
-            {"refresh", options.refresh}, {"stream_events", true}},
+            {"refresh", options.refresh}, {"stream_events", true}};
+    if (!options.page_body.empty()) listing["given_page"] = options.page_body;
+    const auto search = request(listing,
         [&](const nlohmann::ordered_json& event) {
             if (!event.is_object() || event.value("kind", "") != "search_page" ||
                 !event.contains("page") || !event.at("page").is_number_integer() ||

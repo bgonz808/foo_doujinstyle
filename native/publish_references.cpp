@@ -941,7 +941,19 @@ public:
             if (operation == "site_search")
                 return doujin::discovery::search_page(db.get(), request.at("url").get<std::string>(), now,
                                                        request.value("refresh", false), fetch);
+            // A page the player already fetched (a dropped link) stands in for the job's first fetch, so the
+            // releases indexed are the ones the listener was shown.
+            const auto given = request.value("given_page", std::string{});
+            bool given_used = false;
             const auto browse = [&](const std::string& url, const std::string& referrer, const std::string& policy) {
+                if (!given.empty() && !given_used) {
+                    given_used = true;
+                    std::ifstream page(fs::path(std::u8string(given.begin(), given.end())), std::ios::binary);
+                    std::string body((std::istreambuf_iterator<char>(page)), std::istreambuf_iterator<char>());
+                    if (!page.good() && !page.eof()) throw std::runtime_error("The given page could not be read");
+                    if (body.empty() || body.size() > units::mebi{4}) throw std::runtime_error("The given page is empty or too large");
+                    return doujin::discovery::PageFetch{std::move(body), {}, nlohmann::ordered_json::object()};
+                }
                 return site_page(request, url, referrer, policy);
             };
             if (operation == "site_search_job_page")
@@ -1771,6 +1783,7 @@ int native_foreground(const std::vector<std::string>& args) {
             }
             if (!keys.insert(name).second) throw std::runtime_error("Duplicate search argument");
             if (name == "--refresh") { options.refresh = true; continue; }
+            if (name.starts_with("--page-body=")) { options.page_body = name.substr(12); options.refresh = true; continue; }
             if (name == "--lookups-first") { options.queue = false; continue; }  // the order before the queue, for comparison
             if (name == "--cached-only") { cached_only = true; continue; }
             if (name == "--result-rows") { options.result_rows = true; continue; }
@@ -2202,11 +2215,10 @@ static void watch_for_stop() {
     }).detach();
 }
 
-// With DOUJINSTYLE_CONTROL=stdin, lines on standard input ask for releases sooner (worker_control.hpp). Only a
-// search reads them: other modes use standard input for their own requests.
-static void watch_control() {
-    wchar_t value[8]{};
-    if (GetEnvironmentVariableW(L"DOUJINSTYLE_CONTROL", value, 8) != 5 || std::wstring_view(value) != L"stdin") return;
+// A search whose standard input is a pipe reads lines from it that ask for releases sooner (worker_control.hpp).
+// Other modes use standard input for their own requests.
+static void watch_control(bool search) {
+    if (!search || GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE) return;
     std::thread([] {
         const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
         constexpr char chr_newline = 10;
@@ -2227,7 +2239,9 @@ static void watch_control() {
 
 int wmain(int argc, wchar_t** argv) {
     watch_for_stop();
-    watch_control();
+    bool search = false;
+    for (int i = 1; i < argc; ++i) search |= std::wstring_view(argv[i]) == L"--foreground-search";
+    watch_control(search);
     std::vector<std::string> args;
     for (int i = 0; i < argc; ++i) {
         const auto count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[i], -1, nullptr, 0, nullptr, nullptr);

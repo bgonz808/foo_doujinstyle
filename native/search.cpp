@@ -644,8 +644,9 @@ void verify_worker(const fs::path& worker, Handle& held) {
         throw std::runtime_error("The catalog worker beside DoujinStyle is not this version's. Reinstall the component.");
 }
 
+// With `control`, the worker's standard input is a pipe and `control` is its writing end.
 void launch_process(const fs::path& launcher, const fs::path& profile, std::wstring command,
-                    Handle& job, Handle& running, Handle& reader, bool background) {
+                    Handle& job, Handle& running, Handle& reader, bool background, Handle* control = nullptr) {
     Handle held;  // the worker, unchangeable until it has started
     verify_worker(launcher, held);
     SECURITY_ATTRIBUTES inheritance{sizeof inheritance, nullptr, TRUE};
@@ -653,10 +654,16 @@ void launch_process(const fs::path& launcher, const fs::path& profile, std::wstr
     if (!CreatePipe(&reader.value, &write.value, &inheritance, 0) ||
         !SetHandleInformation(reader.value, HANDLE_FLAG_INHERIT, 0))
         throw std::runtime_error("Could not open the search output pipe.");
-    input.reset(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                            &inheritance, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (input.value == INVALID_HANDLE_VALUE)
-        throw std::runtime_error("Could not open the search worker's standard input.");
+    if (control) {
+        if (!CreatePipe(&input.value, &control->value, &inheritance, 0) ||
+            !SetHandleInformation(control->value, HANDLE_FLAG_INHERIT, 0))
+            throw std::runtime_error("Could not open the search worker's standard input.");
+    } else {
+        input.reset(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &inheritance, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (input.value == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("Could not open the search worker's standard input.");
+    }
     job.reset(CreateJobObjectW(nullptr, nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -722,7 +729,7 @@ void report_job(const Handle& job, std::string_view role) noexcept {
 }
 
 void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& job, Handle& running,
-                  Handle& reader, fs::path& worker, bool background = false) {
+                  Handle& reader, fs::path& worker, bool background = false, Handle* control = nullptr) {
     // Only the default location is created on first use.
     std::error_code missing;
     if (!doujin::paths::same_path(cache.wstring(), default_catalog().wstring()) && !fs::exists(cache, missing))
@@ -753,7 +760,7 @@ void launch_child(const fs::path& cache, const std::wstring& arguments, Handle& 
           quote_command_arg(cache.wstring()) + arguments;
     if (const auto zlib = doujin::foobar_zlib_path(); !zlib.empty())
         command += L" --host-zlib " + quote_command_arg(zlib.wstring());
-    launch_process(worker, profile, std::move(command), job, running, reader, background);
+    launch_process(worker, profile, std::move(command), job, running, reader, background, control);
     // What starting the worker costs the thread that asked (owner 2026-12-07): the first time a session, and any
     // slow time (an antivirus scan of the new executable is part of the start).
     static std::atomic<bool> told{false};

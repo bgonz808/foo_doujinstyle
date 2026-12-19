@@ -18,9 +18,13 @@ int main() {
     // What an entry stands for, for every kind of address the component reads.
     const auto one = entry::read(made);
     assert(one && one->kind == SiteLink::Kind::release && one->release == 31795);
-    assert(entry::read(entry::make("https://doujinstyle.com/?p=random"))->kind == SiteLink::Kind::random);
-    assert(entry::read(entry::make("https://doujinstyle.com/?p=home&page=3"))->kind == SiteLink::Kind::listing);
-    assert(entry::read(entry::make("https://doujinstyle.com/?p=search&source=1&type=blanket&result=C89&page=0"))->kind == SiteLink::Kind::search);
+    const auto kind_of = [](const char* target) {
+        const auto link = entry::read(entry::make(target));
+        return link ? std::optional(link->kind) : std::nullopt;
+    };
+    assert(kind_of("https://doujinstyle.com/?p=random") == SiteLink::Kind::random);
+    assert(kind_of("https://doujinstyle.com/?p=home&page=3") == SiteLink::Kind::listing);
+    assert(kind_of("https://doujinstyle.com/?p=search&source=1&type=blanket&result=C89&page=0") == SiteLink::Kind::search);
 
     // Not ours: the bare address, another first word, or our prefix on something the component does not read.
     assert(!entry::read(release));
