@@ -9,12 +9,36 @@
 // A release already published is listed from its references. Anything else (a release not seen before, a search,
 // a listing page, the random page) is handed to the worker as a search for that address: it lists, indexes and
 // publishes, inside foobar2000's own progress window, and stops when the listener cancels.
+// The published tracks folder and the catalog.
+struct SiteLinkLoaderFolders {
+    fs::path tracks, catalog;
+};
+
+namespace entries {
+std::vector<std::string> plan(const doujin::discovery::SiteLink& link, const std::string& address, const std::string& page,
+                              const SiteLinkLoaderFolders& places, abort_callback& abort);
+}
+
 class SiteLinkLoader : public playlist_loader {
 public:
-    void open(const char* path, const service_ptr_t<file>&, playlist_loader_callback::ptr callback, abort_callback& abort) override {
+    using Folders = SiteLinkLoaderFolders;
+
+    void open(const char* path, const service_ptr_t<file>& page, playlist_loader_callback::ptr callback, abort_callback& abort) override {
         const auto link = doujin::discovery::read_link(path ? path : "");
         if (!link) throw exception_io_unsupported_format();
         const auto places = folders(abort);
+        // What is published arrives as tracks; what is not arrives as an entry that becomes its tracks when indexed
+        // (search__playlist_entries.hpp). A page that cannot be read that way is indexed here, as before.
+        std::string body(4u << 20, ' ');
+        body.resize(page.is_valid() ? page->read(body.data(), body.size(), abort) : 0);
+        if (const auto planned = entries::plan(*link, doujin::discovery::link_url(*link), body, places, abort); !planned.empty()) {
+            for (const auto& location : planned) {
+                metadb_handle_ptr item;
+                callback->handle_create(item, make_playable_location(location.c_str(), 0));
+                callback->on_entry(item, playlist_loader_callback::entry_from_playlist, filestats_invalid, false);
+            }
+            return;
+        }
         std::vector<fs::path> references;
         if (link->kind == doujin::discovery::SiteLink::Kind::release)
             references = release_references(places.tracks, std::to_string(link->release), abort);
@@ -41,11 +65,6 @@ public:
     bool can_write() override { return false; }
     bool is_our_content_type(const char* type) override { return type && std::string_view(type).starts_with("text/html"); }
     bool is_associatable() override { return false; }
-
-private:
-    struct Folders {
-        fs::path tracks, catalog;
-    };
 
     // The published tracks folder and the catalog are settings, read on the main thread.
     static Folders folders(abort_callback& abort) {
@@ -159,6 +178,7 @@ private:
         return out;
     }
 
+private:
     static void say(std::string text) {
         fb2k::inMainThread([text = std::move(text)] { popup_message::g_show(text.c_str(), "DoujinStyle"); });
     }

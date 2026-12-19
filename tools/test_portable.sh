@@ -264,6 +264,8 @@ timed index_queue_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -st
 timed index_queue_run build-linux/test_index_queue
 timed worker_control_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_worker_control.cpp -o build-linux/test_worker_control
 timed worker_control_run build-linux/test_worker_control
+timed playlist_entry_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_playlist_entry.cpp -o build-linux/test_playlist_entry
+timed playlist_entry_run build-linux/test_playlist_entry
 timed catalog_queue_dispatch_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_catalog_queue_dispatch.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_catalog_queue_dispatch
 timed catalog_queue_dispatch_run build-linux/test_catalog_queue_dispatch
 # Seek maps measured during playback, kept in the catalog and projected into each CUE track's .djt.
