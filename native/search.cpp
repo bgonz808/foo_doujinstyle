@@ -4,6 +4,8 @@
 #include <foobar2000/SDK/ole_interaction.h>
 #include "cache_usage.hpp"
 #include "site_links.hpp"
+#include "site_discovery.hpp"
+#include "playlist_entry.hpp"
 #include "link_progress.hpp"
 #include "menu_label.hpp"
 #include "live_view.hpp"
@@ -846,6 +848,7 @@ struct SeekHeal {
 
 #include "search__release_heal_queue.hpp"
 #include "search__site_link_loader.hpp"
+#include "search__playlist_entries.hpp"
 
 class CatalogPlaylistObserver : public playlist_callback_impl_base {
 public:
