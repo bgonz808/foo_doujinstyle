@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -27,6 +28,11 @@ struct Options {
     index_queue::Settings queue;
     bool headers = true;
     bool cover = false;
+    // What may be asked of the site (site_allowance.hpp), as the coordinator sees it. Each is optional.
+    std::function<double()> lookup_wait;   // seconds until a lookup may start; zero means it may, and it is counted
+    std::function<bool()> site_paused;     // the site is not to be asked anything for now
+    std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
+    int refusals = 3;
 };
 
 using Raise = std::pair<std::int64_t, index_queue::Rank>;
