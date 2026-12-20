@@ -765,6 +765,7 @@ private:
 
     void accept_line(std::string_view line, bool existing_only = false) {
         if (line.ends_with('\r')) line.remove_suffix(1);
+        if (!entered_.empty() && !line.starts_with('\x1c')) place_entered(false);  // a release's tracks are reported together
         if (line == "\x1b") {
             if (index_visible_) refresh_index();
             return;
@@ -1050,11 +1051,18 @@ private:
         for (const int id : {id_release, id_play_now, id_add_playlist}) EnableWindow(GetDlgItem(window_, id), enabled);
     }
 
-    // The published tracks of the given result rows, as foobar2000 handles.
-    metadb_handle_list tracks_of(const std::vector<int>& rows) {
+    // The published tracks of the given result rows, as foobar2000 handles. Given somewhere to note them, a release
+    // not indexed yet is an entry that becomes its tracks where it lands (search__playlist_entries.hpp).
+    metadb_handle_list tracks_of(const std::vector<int>& rows, std::vector<std::wstring>* entered = nullptr) {
         metadb_handle_list handles;
         for (int index : rows) {
             if (index < 0 || static_cast<std::size_t>(index) >= visible_.size()) continue;
+            if (entered && visible_row(index).tracks.empty()) {
+                const auto address = doujin::discovery::release_url(std::string_view(utf8(visible_row(index).id)));
+                handles.add_item(metadb::get()->handle_create(doujin::entry::make(address).c_str(), 0));
+                entered->push_back(visible_row(index).id);
+                continue;
+            }
             for (const auto& track : visible_row(index).tracks) {
                 pfc::string8 path;
                 filesystem::g_get_canonical_path(utf8((track_folder_ / track).wstring()).c_str(), path);
@@ -1064,8 +1072,52 @@ private:
         return handles;
     }
 
-    // Play now runs the default action on the first added track, so the user's settings apply.
-    // Releases without published tracks are indexed first; Play or Add then continues by release ID.
+    // Entries were just placed on a playlist for these releases. While this window's own job is running, it is
+    // the one indexing them, and their tracks are handed to the entries as they are published (place_entered);
+    // otherwise the playlist entry service indexes them.
+    void want_entries(const std::vector<std::wstring>& ids, bool own_job_may_index = true) {
+        if (own_job_may_index && process_.value && !idle_running_) {
+            entered_.insert(ids.begin(), ids.end());
+            return;
+        }
+        const SiteLinkLoader::Folders places{track_folder_, configured_path(cache_path, default_catalog)};
+        for (const auto& id : ids) {
+            const auto row = std::find_if(rows_.begin(), rows_.end(), [&](const ReleaseRow& known) { return known.id == id; });
+            const auto text = utf8(id);
+            std::int64_t release = 0;
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), release);
+            if (error != std::errc{} || end != text.data() + text.size() || release <= 0) continue;
+            entries::Service::get().want(doujin::discovery::release_url(std::string_view(text)), {},
+                {{release, row == rows_.end() ? std::string{} : utf8(row->title), row == rows_.end() ? std::string{} : utf8(row->artist)}}, places);
+        }
+    }
+
+    // Entries placed during this window's job: those whose tracks are published now become them; when the job has
+    // ended, the rest are left to the playlist entry service.
+    void place_entered(bool job_ended) {
+        std::vector<std::wstring> left;
+        for (auto id = entered_.begin(); id != entered_.end();) {
+            const auto row = find_row(*id);
+            if (row == rows_.end() || row->tracks.empty()) {
+                if (job_ended) left.push_back(*id);
+                id = job_ended ? entered_.erase(id) : std::next(id);
+                continue;
+            }
+            std::vector<SiteLinkLoader::Placed> found;
+            for (const auto& track : row->tracks)
+                if (auto reference = SiteLinkLoader::placed(track_folder_ / track)) found.push_back(std::move(*reference));
+            const auto text = utf8(*id);
+            std::int64_t release = 0;
+            std::from_chars(text.data(), text.data() + text.size(), release);
+            if (const auto references = SiteLinkLoader::ordered(std::move(found)); release > 0 && !references.empty())
+                entries::Service::get().place(release, references);
+            id = entered_.erase(id);
+        }
+        if (!left.empty()) want_entries(left, false);
+    }
+
+    // Play now runs the default action on the first added track, so the user's settings apply. Releases without
+    // published tracks are indexed first for Play, which then continues by release ID; Add places them as entries.
     void to_playlist(const std::vector<int>& rows, bool play, bool index_first = true) {
         std::vector<std::wstring> ids, unindexed;
         for (const int index : rows) {
@@ -1073,7 +1125,7 @@ private:
             ids.push_back(visible_row(index).id);
             if (visible_row(index).tracks.empty()) unindexed.push_back(ids.back());
         }
-        if (index_first && !unindexed.empty() && index_then_ids_.empty()) {
+        if (index_first && play && !unindexed.empty() && index_then_ids_.empty()) {
             index_then_ids_ = std::move(ids);
             index_then_play_ = play;
             index_queue_ = std::move(unindexed);
@@ -1085,7 +1137,8 @@ private:
             start_next_index();
             return;
         }
-        const auto handles = tracks_of(rows);
+        std::vector<std::wstring> entered;
+        const auto handles = play ? tracks_of(rows) : tracks_of(rows, &entered);
         if (handles.get_count() == 0) {
             append(L"Selected releases have no playable tracks; the log above says why.");
             return;
@@ -1101,11 +1154,13 @@ private:
         manager->playlist_add_items(playlist, handles, pfc::bit_array_true());
         if (play) manager->playlist_execute_default_action(playlist, first);
         else manager->playlist_ensure_visible(playlist, first);
+        want_entries(entered);
     }
 
     void drag_tracks(HWND list) {
         doujin::host_trace::emit("component.ui.search.drag.request");
-        const auto handles = tracks_of(drag_rows_);
+        std::vector<std::wstring> entered;
+        const auto handles = tracks_of(drag_rows_, &entered);
         if (handles.get_count() == 0) {
             doujin::host_trace::emit("component.ui.search.drag.no_tracks");
             append(L"Selected releases have no published tracks yet.");
@@ -1119,7 +1174,10 @@ private:
         dragging_ = true;
         SHDoDragDrop(list, data.get_ptr(), nullptr, DROPEFFECT_COPY, &effect);
         dragging_ = false;
-        if (effect == DROPEFFECT_COPY) doujin::host_trace::emit("component.ui.search.drag.drop_accepted");
+        if (effect == DROPEFFECT_COPY) {
+            doujin::host_trace::emit("component.ui.search.drag.drop_accepted");
+            want_entries(entered);
+        }
         if (window_) apply_pending_results();
     }
 
@@ -1850,6 +1908,7 @@ private:
         repairing_release_.clear();
         KillTimer(window_, poll_timer);
         clear_worker();
+        place_entered(true);
         const auto now = GetTickCount64();
         const auto delay = charts_due_ > now ? static_cast<UINT>(charts_due_ - now) : charts_start_delay;
         SetTimer(window_, charts_timer, delay, nullptr);
@@ -2100,6 +2159,8 @@ private:
             if (LOWORD(wp) == id_activity && HIWORD(wp) == BN_CLICKED) { toggle_activity(); return TRUE; }
             break;
         case WM_NCDESTROY:
+            if (!entered_.empty()) want_entries(std::vector<std::wstring>(entered_.begin(), entered_.end()), false);
+            entered_.clear();
             if (filter_registered_) {
                 message_loop::get()->remove_message_filter(this);
                 filter_registered_ = false;
@@ -2179,4 +2240,5 @@ private:
     std::wstring index_text_;
     std::wstring repairing_release_;
     std::vector<std::wstring> updated_tracks_;
+    std::set<std::wstring> entered_;  // placed as playlist entries while this window's job was indexing them
 };
