@@ -56,12 +56,34 @@ inline std::string title(State state, std::string_view album, std::string_view t
     return text;
 }
 
+// References of a release that was ready before its entry was on a playlist (the player adds what was dropped a
+// little later): held for the entry's arrival, once, and only briefly, so that an entry brought back much later is
+// left as it is.
 template <class Reference>
 class Awaited {
 public:
+    using Clock = std::chrono::steady_clock;
     static constexpr std::chrono::seconds held_for{30};
-    void keep(std::int64_t, std::vector<Reference>, std::chrono::steady_clock::time_point) {}
-    std::optional<std::vector<Reference>> take(std::int64_t, std::chrono::steady_clock::time_point) { return {}; }
+
+    void keep(std::int64_t release, std::vector<Reference> references, Clock::time_point now) {
+        std::erase_if(held_, [&](const auto& item) { return now - item.second.since > held_for; });
+        if (!references.empty()) held_[release] = {std::move(references), now};
+    }
+    std::optional<std::vector<Reference>> take(std::int64_t release, Clock::time_point now) {
+        const auto found = held_.find(release);
+        if (found == held_.end()) return {};
+        auto held = std::move(found->second);
+        held_.erase(found);
+        if (now < held.since || now - held.since > held_for) return {};
+        return std::move(held.references);
+    }
+
+private:
+    struct Held {
+        std::vector<Reference> references;
+        Clock::time_point since;
+    };
+    std::map<std::int64_t, Held> held_;
 };
 
 }  // namespace doujin::entry

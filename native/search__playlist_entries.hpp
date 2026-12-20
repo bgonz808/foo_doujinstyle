@@ -146,8 +146,29 @@ private:
         }
     }
 
+public:
+    // Main thread: the release's entries become its tracks; with no entry on a playlist yet, the tracks are held
+    // for its arrival.
+    void place(std::int64_t release, const std::vector<fs::path>& references) {
+        if (expand(release, references)) return;
+        const std::lock_guard lock(guard_);
+        awaited_.keep(release, references, std::chrono::steady_clock::now());
+    }
+    // Main thread: an entry was added to a playlist.
+    void arrived(std::int64_t release) {
+        std::optional<std::vector<fs::path>> references;
+        {
+            const std::lock_guard lock(guard_);
+            references = awaited_.take(release, std::chrono::steady_clock::now());
+        }
+        if (references) (void)expand(release, *references);
+    }
+
+private:
     // Main thread: every entry of the release, in every playlist, becomes the release's tracks where it stands.
-    static void expand(std::int64_t release, const std::vector<fs::path>& references) {
+    // False when no playlist held an entry of it.
+    static bool expand(std::int64_t release, const std::vector<fs::path>& references) {
+        bool held = false;
         metadb_handle_list tracks;
         for (const auto& reference : references) {
             pfc::string8 location;
@@ -162,10 +183,12 @@ private:
             playlists->playlist_get_all_items(list, items);
             for (t_size at = items.get_count(); at-- > 0;) {
                 if (release_of(items[at]->get_path()) != release) continue;
+                held = true;
                 if (!playlists->playlist_insert_items(list, at + 1, tracks, pfc::bit_array_false())) continue;  // a playlist that takes no changes
                 playlists->playlist_remove_items(list, pfc::bit_array_one(at));
             }
         }
+        return held;
     }
 
     void run() {
@@ -214,7 +237,7 @@ private:
                     ++retry;
                     set(release, State::retry);
                 } else {
-                    fb2k::inMainThread([release, references] { expand(release, references); });
+                    fb2k::inMainThread([release, references] { Service::get().place(release, references); });
                     forget(release);
                 }
             }
@@ -293,7 +316,7 @@ private:
                     if (auto reference = SiteLinkLoader::placed(batch.places.tracks / wide(name))) found.push_back(std::move(*reference));
                 auto references = SiteLinkLoader::ordered(std::move(found));
                 if (references.empty()) continue;
-                fb2k::inMainThread([release = release, references] { expand(release, references); });
+                fb2k::inMainThread([release = release, references] { Service::get().place(release, references); });
                 forget(release);
             }
             reported.clear();
@@ -369,6 +392,7 @@ private:
         reader_.reset();
     }
 
+    doujin::entry::Awaited<fs::path> awaited_;
     Handle job_, process_, reader_, control_;
     fs::path worker_catalog_, worker_tracks_;
     std::wstring worker_allowance_;
@@ -457,15 +481,37 @@ private:
     std::string address_;
 };
 
+// An entry reaching a playlist after its release was ready becomes its tracks then; the change is made after the
+// player has finished adding.
+class Arrivals : public playlist_callback_impl_base {
+public:
+    Arrivals() : playlist_callback_impl_base(flag_on_items_added) {}
+    void on_items_added(t_size, t_size, metadb_handle_list_cref data, const bit_array&) override {
+        try {
+            for (const auto& item : data)
+                if (const auto release = release_of(item->get_path()))
+                    fb2k::inMainThread([release] { Service::get().arrived(release); });
+        } catch (...) {
+        }
+    }
+};
+
 class Lifetime : public initquit {
 public:
     void on_init() override {
         try {
+            arrivals_.emplace();
             Service::get().places({configured_path(export_path, default_output), configured_path(cache_path, default_catalog)});
         } catch (const std::exception&) {
         }
     }
-    void on_quit() override { Service::get().stop(); }
+    void on_quit() override {
+        arrivals_.reset();
+        Service::get().stop();
+    }
+
+private:
+    std::optional<Arrivals> arrivals_;
 };
 
 // The player says when the listener asks for playback (play, next, previous, a chosen track); it says nothing when
