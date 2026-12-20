@@ -520,6 +520,23 @@ public:
         return std::move(document.body);
     }
 
+    // A picture of the site's, asked for as a browser asks for one a page shows: from that page, as an image, and
+    // with `conditions` (header lines) only if it is no longer what the caller holds, which the site answers 304.
+    struct Picture {
+        DWORD status = 0;
+        std::string body, modified, etag, url;
+    };
+    template<typename Allowed>
+    Picture picture(const std::string& url, std::size_t cap, Allowed allowed, const std::string& referrer,
+                    const std::string& conditions) {
+        return get(url, referrer, "",
+            L"Accept: image/jpeg,image/png,image/gif,image/x-icon,*/*;q=0.1\r\nAccept-Encoding: identity\r\n" + wide(conditions),
+            allowed, [cap](HINTERNET request, DWORD status, const std::string& effective) {
+                return Picture{status, status == 200 ? read(request, cap) : std::string{},
+                               utf8(header(request, WINHTTP_QUERY_LAST_MODIFIED)), utf8(header(request, WINHTTP_QUERY_ETAG)), effective};
+            });
+    }
+
     template<typename Allowed>
     discovery::ReleaseDocument catalog_document(const std::string& url, std::size_t cap, Allowed allowed,
                                                  const std::string& referrer = "", const std::string& policy = "") {
