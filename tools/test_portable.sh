@@ -264,6 +264,8 @@ timed site_allowance_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" 
 timed site_allowance_run build-linux/test_site_allowance
 timed site_ledger_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_site_ledger.cpp -o build-linux/test_site_ledger
 timed site_ledger_run build-linux/test_site_ledger
+timed release_forms_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_release_forms.cpp build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_release_forms
+timed release_forms_run build-linux/test_release_forms
 timed index_queue_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_index_queue.cpp -o build-linux/test_index_queue
 timed index_queue_run build-linux/test_index_queue
 timed worker_control_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_worker_control.cpp -o build-linux/test_worker_control
