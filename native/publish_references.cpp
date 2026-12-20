@@ -479,11 +479,14 @@ public:
                     throw std::runtime_error("Offer job cancelled");
                 // Refuse to replay a POST from an earlier interrupted worker.
                 // The SQLite read connection is released before network I/O.
+                nlohmann::ordered_json kept_forms;  // the release's forms as an earlier read of its page kept them
                 {
                     auto audit = doujin::connect(db_path, SQLITE_OPEN_READONLY);
                     if (doujin::post_attempt::pending(audit.get(), task.id))
                         return {{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
                             {"error", "Previous POST outcome unresolved; manual review required"}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
+                    const auto listing = doujin::document(audit.get(), "SELECT listing FROM releases WHERE id=?", task.id);
+                    if (doujin::discovery::has_kept_forms(listing, task.id)) kept_forms = listing.at("download_forms");
                 }
                 // Per-release owner is stable for multiple forms within this
                 // job, but cannot coincide with an owner from an earlier run.
@@ -500,6 +503,35 @@ public:
                 // mixed into another's request in flight.
                 stage = "session-init";
                 auto& session = site_client();
+                const auto submit = [&](const auto& action, const auto& source, const auto& policy, const auto& body) {
+                    if (stop.stop_requested())
+                        throw std::runtime_error("Offer job cancelled before POST");
+                    const auto started = std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                    // Durable marker MUST commit before bytes can leave the host.
+                    doujin::post_attempt::before_post(db_path, task.id, owner, started);
+                    if (stop.stop_requested())
+                        throw std::runtime_error("Offer job cancelled after POST intent");
+                    return session.catalog_post(action, source, policy, body);
+                };
+                // The page was read before (a dropped link, an earlier pass): its form is submitted as the page would
+                // have, and the page is not fetched again. If the site answers but gives no link, the page is read
+                // afresh below, as before; an answer that never came is not followed by another submission.
+                if (!kept_forms.is_null()) {
+                    stage = "kept-form";
+                    auto kept = doujin::discovery::ReleaseOffers::kept(task.id, kept_forms);
+                    auto result = kept.resolve(all_forms, doujin::discovery::site_url, submit);
+                    const auto reason = result.at("error").is_string() ? result.at("error").get<std::string>() : std::string{};
+                    const bool unanswered = reason.find("WinHTTP") != reason.npos || reason.find("Request stopped") != reason.npos ||
+                                            reason.find("cancelled") != reason.npos;
+                    const bool told_to_stop = reason.find("HTTP 401") != reason.npos || reason.find("HTTP 403") != reason.npos ||
+                                              reason.find("HTTP 429") != reason.npos || reason.find("HTTP 503") != reason.npos;
+                    if (!result.at("offers").empty() || unanswered || told_to_stop) {
+                        if (reason.find("HTTP 429") != reason.npos) result["rate_limited"] = true;
+                        result["diagnostics"] = {{"stage", stage}, {"http", trace}, {"form", "kept"}};
+                        return result;
+                    }
+                }
                 stage = "release-get";
                 const auto document = session.catalog_document(task.url, doujin::catalog_html_limit,
                                                                  doujin::discovery::site_url);
@@ -521,18 +553,7 @@ public:
                 stage = "form-discovery";
                 doujin::discovery::ReleaseOffers release(task.id, document);
                 stage = "offer-resolution";
-                auto result = release.resolve(all_forms, doujin::discovery::site_url,
-                    [&](const auto& action, const auto& source, const auto& policy, const auto& body) {
-                        if (stop.stop_requested())
-                            throw std::runtime_error("Offer job cancelled before POST");
-                        const auto started = std::chrono::duration_cast<std::chrono::seconds>(
-                            std::chrono::system_clock::now().time_since_epoch()).count();
-                        // Durable marker MUST commit before bytes can leave the host.
-                        doujin::post_attempt::before_post(db_path, task.id, owner, started);
-                        if (stop.stop_requested())
-                            throw std::runtime_error("Offer job cancelled after POST intent");
-                        return session.catalog_post(action, source, policy, body);
-                    });
+                auto result = release.resolve(all_forms, doujin::discovery::site_url, submit);
                 if (result.at("error").is_string() &&
                     result.at("error").get_ref<const std::string&>().find("HTTP 429") != std::string::npos)
                     result["rate_limited"] = true;
@@ -1690,6 +1711,22 @@ private:
     std::vector<std::thread> workers_;
     bool closing_ = false;
 
+    // The file's date becomes now: it was just checked against the site and is the same.
+    static void checked_now(const fs::path& target) noexcept {
+#ifdef _WIN32
+        const HANDLE file = CreateFileW(target.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        SetFileTime(file, nullptr, nullptr, &now);
+        CloseHandle(file);
+#else
+        std::error_code ignored;
+        fs::last_write_time(target, fs::file_time_type::clock::now(), ignored);
+#endif
+    }
+
     void consume() noexcept {
         doujin::thread_name::set("artwork");
         Publisher fetcher;
@@ -1747,7 +1784,7 @@ private:
                             bytes[2] == '\x01' && bytes[3] == '\0';
                         if (jpeg || (!item.id && (png || gif || ico))) {
                             std::lock_guard files(file_lock_);
-                            (void)write_reference(target, bytes);
+                            if (!write_reference(target, bytes)) checked_now(target);  // unchanged: only its date moves
                             ready = true;
                         }
                     }
