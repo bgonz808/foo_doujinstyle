@@ -237,14 +237,16 @@ class MediaFireHttp {
         if (site_note) {
             site_note->request.status = static_cast<int>(status);
 #ifdef WINHTTP_OPTION_REQUEST_TIMES
-            // Whether this request opened a connection of its own: one that used a connection already open has no
-            // time recorded for establishing one.
+            // Whether this request opened a connection of its own. The times of establishing a connection stay with
+            // the connection, so a request that used one already open reports a time from before it began.
             WINHTTP_REQUEST_TIMES timed{};
             timed.cTimes = WinHttpRequestTimeLast;
             DWORD timed_size = sizeof timed;
             if (WinHttpQueryOption(request.value, WINHTTP_OPTION_REQUEST_TIMES, &timed, &timed_size) &&
                 timed.cTimes > WinHttpConnectionEstablishmentEnd)
-                site_note->request.opened_connection = timed.rgullTimes[WinHttpConnectionEstablishmentEnd] != 0 ? 1 : 0;
+                site_note->request.opened_connection =
+                    timed.rgullTimes[WinHttpConnectionEstablishmentStart] != 0 &&
+                    timed.rgullTimes[WinHttpConnectionEstablishmentStart] >= timed.rgullTimes[WinHttpConnectionAcquireStart] ? 1 : 0;
 #endif
             // How many cookies the answer set; what they are is read only to step past them and is never kept.
             int cookies = 0;
