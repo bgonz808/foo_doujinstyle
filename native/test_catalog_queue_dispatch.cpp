@@ -358,4 +358,36 @@ int main() {
             [](const nlohmann::ordered_json&) {}, nothing_raised);
         assert(order == (used_up ? "PLPPLL" : "PPPLLL"));
     }
+
+    // Where each site job's time went is said once it is done: how long it waited for its turn, how much of that was
+    // its allowance, how long the request took, and how long saving and telling of it took.
+    {
+        auto db = database(2);
+        std::vector<doujin::queue_dispatch::Timing> timings;
+        auto options = slots(1, 1);
+        options.page_fetch = [&](std::int64_t, const std::stop_token&) {
+            std::this_thread::sleep_for(20ms);
+            return nlohmann::ordered_json{{"observation", nullptr}, {"error", nullptr}};
+        };
+        const auto began = std::chrono::steady_clock::now();
+        options.lookup_wait = [&](bool) {   // nothing for the first 150 ms
+            const auto since = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+            return since < 0.15 ? 0.15 - since : 0.0;
+        };
+        options.job_timed = [&](const doujin::queue_dispatch::Timing& timing) { timings.push_back(timing); };
+        (void)doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) { std::this_thread::sleep_for(30ms); return found(task); },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) { std::this_thread::sleep_for(10ms); }, nothing_raised);
+        assert(timings.size() == 4);
+        assert(timings[0].page && timings[0].release == 1 && timings[1].page && timings[1].release == 2);
+        assert(!timings[2].page && !timings[3].page);
+        for (const auto& timing : timings) {
+            assert(timing.waited >= 0 && timing.allowance >= 0 && timing.allowance <= timing.waited + 0.001);
+            assert(timing.ran >= (timing.page ? 0.02 : 0.03) && timing.ran < 1);
+            assert(timing.saved >= 0 && timing.told >= 0.01 && timing.told < 1);
+        }
+        assert(timings[2].allowance > 0.05);   // the first lookup was held back by its allowance
+        assert(timings[1].waited >= timings[0].ran);   // the second page waited for the first
+    }
 }

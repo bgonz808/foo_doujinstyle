@@ -24,6 +24,17 @@
 
 namespace doujin::queue_dispatch {
 
+// Where a site job's time went, in seconds.
+struct Timing {
+    bool page = false;       // a page read; otherwise a download-link lookup
+    std::int64_t release = 0;
+    double waited = 0;       // from being wanted to starting
+    double allowance = 0;    // of that, held back by what may be asked of the site
+    double ran = 0;          // the request itself, with what goes before and after it on its thread
+    double saved = 0;        // committing what it brought
+    double told = 0;         // reporting it
+};
+
 struct Options {
     index_queue::Settings queue;
     bool headers = true;
@@ -36,6 +47,7 @@ struct Options {
     // Reading a release's page ahead of its lookup: {"observation", "error"}. Unset, pages are not read ahead.
     std::function<nlohmann::ordered_json(std::int64_t, const std::stop_token&)> page_fetch;
     std::function<bool(std::int64_t)> page_kept;  // the release's page was read before and need not be again
+    std::function<void(const Timing&)> job_timed;  // told of each page read and lookup once it is done
     double turn_wait = 2;  // seconds a turn is held for a request waiting on its allowance before the other kind goes
     std::function<bool()> site_paused;     // the site is not to be asked anything for now
     std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
