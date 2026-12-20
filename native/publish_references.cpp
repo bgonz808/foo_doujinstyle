@@ -366,8 +366,7 @@ public:
                     read_hex(request, "fixture_body", cap), url, ""};
             } else {
 #ifdef _WIN32
-                if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
-                document = site_http_->catalog_document(url, cap, doujin::discovery::site_url);
+                document = site_client().catalog_document(url, cap, doujin::discovery::site_url);
 #else
                 throw std::runtime_error("Site HTTPS requires Windows");
 #endif
@@ -496,10 +495,11 @@ public:
                     std::snprintf(hex, sizeof hex, "%08x", entropy());
                     owner += hex;
                 }
-                // Cookies for a detail GET and its POST must belong to the
-                // same release, not leak to another concurrent release.
+                // The page and its form go out on the worker's one site client, as a visitor's clicks would. Lookups
+                // are made one at a time (the queue gives the site lane one slot), so one release's cookies are not
+                // mixed into another's request in flight.
                 stage = "session-init";
-                doujin::MediaFireHttp session;
+                auto& session = site_client();
                 stage = "release-get";
                 const auto document = session.catalog_document(task.url, doujin::catalog_html_limit,
                                                                  doujin::discovery::site_url);
@@ -725,8 +725,7 @@ public:
                 (void)doujin::browse_step::offset(url);
                 if (request.contains("fixture_pages")) return {site_body(request, url), ""};
 #ifdef _WIN32
-                if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
-                const auto document = site_http_->catalog_document(url, doujin::catalog_html_limit,
+                const auto document = site_client().catalog_document(url, doujin::catalog_html_limit,
                     doujin::discovery::site_url, referrer, policy);
                 if (document.status != 200 || document.url != url)
                     throw std::runtime_error("Idle browse HTTP response or redirect rejected");
@@ -1035,8 +1034,7 @@ private:
         if (request.contains("fixture_pages") || request.contains("html"))
             return {site_body(request, url), {}, nlohmann::ordered_json::object()};
 #ifdef _WIN32
-        if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
-        return site_http_->catalog_page_fetch(url, doujin::catalog_html_limit, doujin::discovery::site_url,
+        return site_client().catalog_page_fetch(url, doujin::catalog_html_limit, doujin::discovery::site_url,
                                               referrer, policy);
 #else
         throw std::runtime_error("DoujinStyle HTTPS is available on Windows");
@@ -1054,8 +1052,7 @@ private:
         }
         if (request.contains("html")) return read_hex(request, "html", doujin::catalog_html_limit);
 #ifdef _WIN32
-        if (!site_http_) site_http_ = std::make_unique<doujin::MediaFireHttp>();
-        return site_http_->catalog_page(url, doujin::catalog_html_limit, doujin::discovery::site_url);
+        return site_client().catalog_page(url, doujin::catalog_html_limit, doujin::discovery::site_url);
 #else
         throw std::runtime_error("DoujinStyle HTTPS is available on Windows");
 #endif
@@ -1063,7 +1060,13 @@ private:
 
 #ifdef _WIN32
     std::unique_ptr<doujin::MediaFireHttp> mediafire_;
-    std::unique_ptr<doujin::MediaFireHttp> site_http_;
+    // One client for everything this worker asks of the site: one set of cookies, and connections that stay open, as
+    // one visitor's browser has. Pages and lookups go one after another on it; pictures may overlap, as a page's
+    // pictures do in a browser.
+    static doujin::MediaFireHttp& site_client() {
+        static doujin::MediaFireHttp client;
+        return client;
+    }
     CatalogZlib zlib_;
     enum class ZipProvider { none, mediafire, mega };
     // A batch under the queue (catalog_queue_dispatch.hpp): lookups and archive reads side by side.

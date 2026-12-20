@@ -161,6 +161,7 @@ int main() {
             if (op == "catalog_queue_dispatch") {
                 assert(cmd.at("ids") == nlohmann::ordered_json::array({52}));
                 assert((cmd.at("publish") == nlohmann::ordered_json{{"output", "/tmp/fixture"}, {"root", "fixture-key"}}));
+                assert(cmd.at("site_slots") == 1);   // lookups one at a time: one visitor
                 event({{"kind", "offer"}, {"event", offer}});
                 assert(std::count(lines.begin(), lines.end(), "  52   Found www.mediafire.com offer") == 1);
                 auto streamed = archive;

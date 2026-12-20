@@ -269,7 +269,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
     if (options.queue) {
         // Lookups and archive reads side by side, in the queue's order (catalog_queue_dispatch.hpp).
         nlohmann::ordered_json wanted{{"operation", "catalog_queue_dispatch"}, {"ids", ids},
-            {"site_slots", options.workers}, {"host_slots", options.workers}, {"cover", !options.artwork.empty()},
+            {"site_slots", 1}, {"host_slots", options.workers}, {"cover", !options.artwork.empty()},
             {"host_zlib", options.host_zlib}, {"publish", {{"output", options.output}, {"root", options.root}}},
             {"stream_events", true}};
         if (!options.artwork.empty()) wanted["artwork"] = options.artwork;

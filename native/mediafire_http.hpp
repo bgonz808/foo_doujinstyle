@@ -234,7 +234,33 @@ class MediaFireHttp {
         if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &bytes, WINHTTP_NO_HEADER_INDEX))
             fail("status");
-        if (site_note) site_note->request.status = static_cast<int>(status);
+        if (site_note) {
+            site_note->request.status = static_cast<int>(status);
+#ifdef WINHTTP_OPTION_REQUEST_TIMES
+            // Whether this request opened a connection of its own: one that used a connection already open has no
+            // time recorded for establishing one.
+            WINHTTP_REQUEST_TIMES timed{};
+            timed.cTimes = WinHttpRequestTimeLast;
+            DWORD timed_size = sizeof timed;
+            if (WinHttpQueryOption(request.value, WINHTTP_OPTION_REQUEST_TIMES, &timed, &timed_size) &&
+                timed.cTimes > WinHttpConnectionEstablishmentEnd)
+                site_note->request.opened_connection = timed.rgullTimes[WinHttpConnectionEstablishmentEnd] != 0 ? 1 : 0;
+#endif
+            // How many cookies the answer set; what they are is read only to step past them and is never kept.
+            int cookies = 0;
+            for (DWORD index = 0; cookies < 32;) {
+                wchar_t skipped[4096];
+                DWORD bytes_used = sizeof skipped;
+                const auto before = index;
+                if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, skipped, &bytes_used, &index)) {
+                    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) break;  // no more of them
+                    index = before + 1;  // one too long to read: counted, and stepped past
+                }
+                SecureZeroMemory(skipped, sizeof skipped);
+                ++cookies;
+            }
+            site_note->request.cookies_set = cookies;
+        }
         observation.headers(request.value,status);
         if (catalog_http_trace && !catalog_http_trace->empty()) {
             catalog_http_trace->back()["http_status"] = status;

@@ -58,7 +58,11 @@ inline std::string line(const Request& request) {
     return std::to_string(request.started) + '\t' + std::to_string(request.took) + '\t' + clean(request.who) + '\t' +
            std::to_string(request.process) + '\t' + clean(request.kind) + '\t' + clean(request.method) + '\t' +
            std::to_string(request.status) + '\t' + std::to_string(request.error) + '\t' + std::to_string(request.bytes) +
-           '\t' + clean(request.target) + '\n';
+           '\t' + clean(request.target) +
+           (request.opened_connection < 0 && request.cookies_set < 0
+                ? std::string{}
+                : '\t' + std::to_string(request.opened_connection) + '\t' + std::to_string(request.cookies_set)) +
+           '\n';
 }
 
 // One line without its line break; nothing for anything else.
@@ -70,7 +74,7 @@ inline std::optional<Request> read(std::string_view text) {
         if (tab == rest.npos) break;
         rest.remove_prefix(tab + 1);
     }
-    if (fields.size() != 10) return {};
+    if (fields.size() != 10 && fields.size() != 12) return {};
     Request request;
     const auto number = [&](std::size_t at, auto& value) {
         const auto [end, error] = std::from_chars(fields[at].data(), fields[at].data() + fields[at].size(), value);
@@ -83,6 +87,7 @@ inline std::optional<Request> read(std::string_view text) {
     request.kind = fields[4];
     request.method = fields[5];
     request.target = fields[9];
+    if (fields.size() == 12 && (!number(10, request.opened_connection) || !number(11, request.cookies_set))) return {};
     return request;
 }
 
@@ -145,6 +150,19 @@ inline Summary summarise(std::vector<Request> history) {
         open = change > 0 ? open + 1 : open - 1;
         seen.most_at_once = std::max(seen.most_at_once, open);
     }
+    // Connections opened: the same stretches, over the requests known to have opened one.
+    std::vector<std::int64_t> opened;
+    for (const auto& request : history)
+        if (request.opened_connection == 1) opened.push_back(request.started);
+    seen.connections = opened.size();
+    for (const int seconds : {10, 60, 600, 3600}) {
+        std::size_t most = 0, from = 0;
+        for (std::size_t to = 0; to < opened.size(); ++to) {
+            while (opened[to] - opened[from] >= seconds * 1000LL) ++from;
+            most = std::max(most, to - from + 1);
+        }
+        seen.most_connections_in[seconds] = most;
+    }
     if (seen.first_refused)
         for (const int seconds : {60, 600, 3600})
             seen.before_first_refusal[seconds] = static_cast<std::size_t>(std::ranges::count_if(history, [&](const Request& request) {
@@ -160,6 +178,9 @@ inline std::string report(const Summary& seen) {
     for (const auto& [name, count] : seen.by_kind) text += name + ": " + std::to_string(count) + "\n";
     for (const auto& [seconds, count] : seen.most_in)
         text += "most begun within " + std::to_string(seconds) + " s: " + std::to_string(count) + "\n";
+    text += "connections opened: " + std::to_string(seen.connections) + "\n";
+    for (const auto& [seconds, count] : seen.most_connections_in)
+        text += "most connections opened within " + std::to_string(seconds) + " s: " + std::to_string(count) + "\n";
     if (seen.first_refused) {
         text += "first refused at (ms since the epoch): " + std::to_string(seen.first_refused) + "\n";
         for (const auto& [seconds, count] : seen.before_first_refusal)
