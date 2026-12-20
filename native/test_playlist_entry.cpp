@@ -1,7 +1,9 @@
 #include "playlist_entry.hpp"
 
 #include <cassert>
+#include <chrono>
 #include <string>
+#include <vector>
 
 int main() {
     namespace entry = doujin::entry;
@@ -40,4 +42,22 @@ int main() {
     assert(entry::title(entry::State::waiting, "Ruthless Fear", release) == std::string(entry::symbol(entry::State::waiting)) + " Ruthless Fear");
     assert(entry::title(entry::State::indexing, "", release) == std::string(entry::symbol(entry::State::indexing)) + " " + release);
     assert(entry::title(entry::State::retry, "A\nB", release) == std::string(entry::symbol(entry::State::retry)) + " A B");
+
+    // A release can be ready before its entry is on a playlist (the player adds what was dropped a little later):
+    // its references are held for the entry's arrival, once, and only for a short while, so that an entry brought
+    // back much later (an undo) is left as it is.
+    {
+        using Clock = std::chrono::steady_clock;
+        const Clock::time_point start{};
+        entry::Awaited<std::string> awaited;
+        assert(!awaited.take(5, start));
+        awaited.keep(5, {"a", "b"}, start);
+        awaited.keep(6, {"c"}, start);
+        assert((awaited.take(5, start + std::chrono::seconds(3)) == std::vector<std::string>{"a", "b"}));
+        assert(!awaited.take(5, start + std::chrono::seconds(3)));
+        assert(!awaited.take(6, start + entry::Awaited<std::string>::held_for + std::chrono::seconds(1)));
+        assert(!awaited.take(6, start));
+        awaited.keep(7, {}, start);
+        assert(!awaited.take(7, start));
+    }
 }

@@ -4,9 +4,14 @@
 #include "site_links.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace doujin::entry {
 
@@ -50,5 +55,13 @@ inline std::string title(State state, std::string_view album, std::string_view t
         if (c == '\n' || c == '\r' || c == '\t') c = ' ';
     return text;
 }
+
+template <class Reference>
+class Awaited {
+public:
+    static constexpr std::chrono::seconds held_for{30};
+    void keep(std::int64_t, std::vector<Reference>, std::chrono::steady_clock::time_point) {}
+    std::optional<std::vector<Reference>> take(std::int64_t, std::chrono::steady_clock::time_point) { return {}; }
+};
 
 }  // namespace doujin::entry
