@@ -146,8 +146,29 @@ private:
         }
     }
 
+public:
+    // Main thread: the release's entries become its tracks; with no entry on a playlist yet, the tracks are held
+    // for its arrival.
+    void place(std::int64_t release, const std::vector<fs::path>& references) {
+        if (expand(release, references)) return;
+        const std::lock_guard lock(guard_);
+        awaited_.keep(release, references, std::chrono::steady_clock::now());
+    }
+    // Main thread: an entry was added to a playlist.
+    void arrived(std::int64_t release) {
+        std::optional<std::vector<fs::path>> references;
+        {
+            const std::lock_guard lock(guard_);
+            references = awaited_.take(release, std::chrono::steady_clock::now());
+        }
+        if (references) (void)expand(release, *references);
+    }
+
+private:
     // Main thread: every entry of the release, in every playlist, becomes the release's tracks where it stands.
-    static void expand(std::int64_t release, const std::vector<fs::path>& references) {
+    // False when no playlist held an entry of it.
+    static bool expand(std::int64_t release, const std::vector<fs::path>& references) {
+        bool held = false;
         metadb_handle_list tracks;
         for (const auto& reference : references) {
             pfc::string8 location;
@@ -162,10 +183,12 @@ private:
             playlists->playlist_get_all_items(list, items);
             for (t_size at = items.get_count(); at-- > 0;) {
                 if (release_of(items[at]->get_path()) != release) continue;
+                held = true;
                 if (!playlists->playlist_insert_items(list, at + 1, tracks, pfc::bit_array_false())) continue;  // a playlist that takes no changes
                 playlists->playlist_remove_items(list, pfc::bit_array_one(at));
             }
         }
+        return held;
     }
 
     void run() {
@@ -173,8 +196,18 @@ private:
             Batch batch;
             {
                 std::unique_lock lock(guard_);
-                wake_.wait(lock, [&] { return stopping_ || !batches_.empty(); });
-                if (stopping_) return;
+                // A worker kept between batches is let go after a quiet while: closing its input ends it.
+                while (!wake_.wait_for(lock, std::chrono::seconds(60), [&] { return stopping_ || !batches_.empty(); })) {
+                    lock.unlock();
+                    let_worker_go();
+                    lock.lock();
+                }
+                if (stopping_) {
+                    lock.unlock();
+                    job_.reset();
+                    let_worker_go();
+                    return;
+                }
                 auto next = std::find_if(batches_.begin(), batches_.end(), [&](const Batch& candidate) {
                     return std::find(candidate.releases.begin(), candidate.releases.end(), play_) != candidate.releases.end();
                 });
@@ -204,7 +237,7 @@ private:
                     ++retry;
                     set(release, State::retry);
                 } else {
-                    fb2k::inMainThread([release, references] { expand(release, references); });
+                    fb2k::inMainThread([release, references] { Service::get().place(release, references); });
                     forget(release);
                 }
             }
@@ -226,8 +259,9 @@ private:
         running_.erase(std::remove(running_.begin(), running_.end(), release), running_.end());
     }
 
-    // One worker for the batch: it lists the address (from the page given), indexes under the queue and publishes;
-    // each release is swapped in as its references are reported.
+    // The worker lists the batch's address (from the page given), indexes under the queue and publishes; each
+    // release is swapped in as its references are reported. One worker serves every batch, asked to stay between
+    // them, so that all of them ask the site as one visitor on one connection; it is let go after a quiet while.
     void index(const Batch& batch) {
         if (!batch.places.catalog.is_absolute() || !batch.places.tracks.is_absolute()) return;
         fs::path page_file;
@@ -238,20 +272,39 @@ private:
                 if (!file.empty()) fs::remove(file, ignored);
             }
         } removed{page_file};
-        auto arguments = L" --output " + quote_command_arg(batch.places.tracks.wstring()) + L" --art-cache " +
-                         quote_command_arg((profile_directory() / L"Artwork").wstring()) + L" --result-rows " +
-                         quote_command_arg(L"--query=" + wide(batch.address)) + L" --pages 1" + batch.allowance;
         if (!batch.page.empty()) {
             page_file = profile_directory() / (L"dropped-page-" + std::to_wstring(GetTickCount64()) + L".html");
             std::ofstream out(page_file, std::ios::binary | std::ios::trunc);
             out.write(batch.page.data(), static_cast<std::streamsize>(batch.page.size()));
             out.close();
             if (!out) throw std::runtime_error("The dropped page could not be kept for indexing.");
-            arguments += L" " + quote_command_arg(L"--page-body=" + page_file.wstring());
         }
-        Handle job, process, reader, control;
-        fs::path worker;
-        launch_child(batch.places.catalog, arguments, job, process, reader, worker, false, &control);
+        auto& job = job_;
+        auto& process = process_;
+        auto& reader = reader_;
+        auto& control = control_;
+        const bool running = process.value && WaitForSingleObject(process.value, 0) == WAIT_TIMEOUT &&
+                             batch.places.catalog == worker_catalog_ && batch.places.tracks == worker_tracks_ &&
+                             batch.allowance == worker_allowance_;
+        if (running) {
+            // The worker that served the last batch takes this one.
+            const auto line = "search " + utf8(page_file.wstring()) + "\t" + batch.address + "\n";
+            DWORD written = 0;
+            if (!WriteFile(control.value, line.data(), static_cast<DWORD>(line.size()), &written, nullptr))
+                throw std::runtime_error("The indexing worker stopped taking addresses.");
+        } else {
+            let_worker_go();
+            auto arguments = L" --output " + quote_command_arg(batch.places.tracks.wstring()) + L" --art-cache " +
+                             quote_command_arg((profile_directory() / L"Artwork").wstring()) + L" --result-rows " +
+                             quote_command_arg(L"--query=" + wide(batch.address)) + L" --pages 1" + batch.allowance + L" --stay";
+            if (!page_file.empty()) arguments += L" " + quote_command_arg(L"--page-body=" + page_file.wstring());
+            fs::path worker;
+            launch_child(batch.places.catalog, arguments, job, process, reader, worker, false, &control);
+            worker_catalog_ = batch.places.catalog;
+            worker_tracks_ = batch.places.tracks;
+            worker_allowance_ = batch.allowance;
+        }
+        bool ended = false;  // the worker's mark that this search is over
         std::string output;
         std::map<std::int64_t, std::vector<std::string>> reported;
         std::set<std::string> seen;
@@ -263,7 +316,7 @@ private:
                     if (auto reference = SiteLinkLoader::placed(batch.places.tracks / wide(name))) found.push_back(std::move(*reference));
                 auto references = SiteLinkLoader::ordered(std::move(found));
                 if (references.empty()) continue;
-                fb2k::inMainThread([release = release, references] { expand(release, references); });
+                fb2k::inMainThread([release = release, references] { Service::get().place(release, references); });
                 forget(release);
             }
             reported.clear();
@@ -276,7 +329,9 @@ private:
             for (auto end = output.find('\n'); end != output.npos; end = output.find('\n')) {
                 std::string_view line(output.data(), end);
                 if (line.ends_with('\r')) line.remove_suffix(1);
-                if (line.starts_with('\x1c')) {
+                if (line.starts_with('\x18')) {
+                    ended = true;
+                } else if (line.starts_with('\x1c')) {
                     line.remove_prefix(1);
                     const auto tab = line.find('\t');
                     const std::string release(line.substr(0, tab == line.npos ? 0 : tab)), name(tab == line.npos ? "" : line.substr(tab + 1));
@@ -303,6 +358,9 @@ private:
                 const std::lock_guard lock(guard_);
                 if (stopping_) {
                     job.reset();  // ends the worker and anything it started
+                    process.reset();
+                    reader.reset();
+                    control.reset();
                     return;
                 }
                 play = play_;
@@ -313,13 +371,31 @@ private:
                 DWORD written = 0;
                 WriteFile(control.value, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
             }
-            if (WaitForSingleObject(process.value, 100) == WAIT_OBJECT_0) break;
+            if (ended) break;
+            if (WaitForSingleObject(process.value, 100) == WAIT_OBJECT_0) {
+                read_lines();
+                report_job(job, "entries");
+                let_worker_go();
+                break;
+            }
         }
-        read_lines();
         swap_reported();
-        report_job(job, "entries");
     }
 
+    // Only the service's own thread touches the worker.
+    void let_worker_go() {
+        control_.reset();  // the end of its input: a worker asked to stay finishes and exits
+        if (process_.value) (void)WaitForSingleObject(process_.value, 2000);
+        if (job_.value) report_job(job_, "entries");
+        job_.reset();
+        process_.reset();
+        reader_.reset();
+    }
+
+    doujin::entry::Awaited<fs::path> awaited_;
+    Handle job_, process_, reader_, control_;
+    fs::path worker_catalog_, worker_tracks_;
+    std::wstring worker_allowance_;
     std::mutex guard_;
     std::condition_variable wake_;
     std::deque<Batch> batches_;
@@ -405,15 +481,37 @@ private:
     std::string address_;
 };
 
+// An entry reaching a playlist after its release was ready becomes its tracks then; the change is made after the
+// player has finished adding.
+class Arrivals : public playlist_callback_impl_base {
+public:
+    Arrivals() : playlist_callback_impl_base(flag_on_items_added) {}
+    void on_items_added(t_size, t_size, metadb_handle_list_cref data, const bit_array&) override {
+        try {
+            for (const auto& item : data)
+                if (const auto release = release_of(item->get_path()))
+                    fb2k::inMainThread([release] { Service::get().arrived(release); });
+        } catch (...) {
+        }
+    }
+};
+
 class Lifetime : public initquit {
 public:
     void on_init() override {
         try {
+            arrivals_.emplace();
             Service::get().places({configured_path(export_path, default_output), configured_path(cache_path, default_catalog)});
         } catch (const std::exception&) {
         }
     }
-    void on_quit() override { Service::get().stop(); }
+    void on_quit() override {
+        arrivals_.reset();
+        Service::get().stop();
+    }
+
+private:
+    std::optional<Arrivals> arrivals_;
 };
 
 // The player says when the listener asks for playback (play, next, previous, a chosen track); it says nothing when

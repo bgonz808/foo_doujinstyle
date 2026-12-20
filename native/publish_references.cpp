@@ -2157,8 +2157,25 @@ int worker_main(const std::vector<std::string>& args) {
                        doujin::site_ledger::read_file(doujin::site_ledger::file()))).c_str(), stdout);
         return 0;
     }
-    if (args.size() >= 2 && args[1] == "--foreground-search")
-        return native_foreground(args);
+    if (args.size() >= 2 && args[1] == "--foreground-search") {
+        // Asked to stay, the worker takes further searches from its input after the first: each runs in this
+        // process with the same settings, so all of them ask the site as one visitor on one connection. A line
+        // of one control character and the search's result marks where each ends.
+        auto search = args;
+        const bool stay = std::erase(search, "--stay") != 0;
+        int code = native_foreground(search);
+        while (stay && !doujin::worker_stop().stop_requested()) {
+            std::fputs(("\x18" + std::to_string(code) + "\n").c_str(), stdout);
+            std::fflush(stdout);
+            const auto next = doujin::worker_control::searches().next(doujin::worker_stop().get_token());
+            if (!next) break;
+            std::erase_if(search, [](const std::string& value) { return value.starts_with("--query=") || value.starts_with("--page-body="); });
+            search.push_back("--query=" + next->query);
+            if (!next->page.empty()) search.push_back("--page-body=" + next->page);
+            code = native_foreground(search);
+        }
+        return code;
+    }
     if (args.size() >= 2 && (args[1] == "--catalog-status" || args[1] == "--catalog-tags"))
         return native_catalog_read(args);
     if (args.size() >= 2 && args[1] == "--heal-seek-map")
@@ -2317,12 +2334,14 @@ static void watch_control(bool search) {
         while (ReadFile(input, block, sizeof block, &got, nullptr) && got) {
             pending.append(block, got);
             for (auto end = pending.find(chr_newline); end != pending.npos; end = pending.find(chr_newline)) {
-                if (const auto asked = doujin::worker_control::parse(std::string_view(pending).substr(0, end)))
-                    doujin::worker_control::mailbox().post(*asked);
+                const auto line = std::string_view(pending).substr(0, end);
+                if (const auto asked = doujin::worker_control::parse(line)) doujin::worker_control::mailbox().post(*asked);
+                else if (auto search = doujin::worker_control::parse_search(line)) doujin::worker_control::searches().post(std::move(*search));
                 pending.erase(0, end + 1);
             }
-            if (pending.size() > 4096) pending.clear();  // not a request line
+            if (pending.size() > 16384) pending.clear();  // not a request line
         }
+        doujin::worker_control::searches().close();  // the input ended: a worker asked to stay has nothing more to do
     }).detach();
 }
 
