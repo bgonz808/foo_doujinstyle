@@ -28,6 +28,7 @@
 #include "catalog_archive_dispatch.hpp"
 #include "catalog_queue_dispatch.hpp"
 #include "entry_outcome_catalog.hpp"
+#include "picture_dates.hpp"
 #include "site_allowance.hpp"
 #include "worker_control.hpp"
 #include "publication_lock.hpp"
@@ -367,6 +368,16 @@ public:
                     read_hex(request, "fixture_body", cap), url, ""};
             } else {
 #ifdef _WIN32
+                if (kind == "art") {
+                    // From the page that shows it, and only if it is no longer what the caller holds.
+                    const auto referrer = request.value("referrer", std::string{});
+                    if (!referrer.empty() && !doujin::discovery::site_url(referrer))
+                        throw std::runtime_error("Site artwork referrer is not the site's");
+                    const auto got = site_client().picture(url, cap, doujin::discovery::site_url, referrer,
+                        doujin::picture_dates::conditions({request.value("modified", std::string{}), request.value("etag", std::string{})}));
+                    if (got.url != url) return {{"status", 302}, {"body", ""}};
+                    return {{"status", got.status}, {"body", doujin::encode_hex(got.body)}, {"modified", got.modified}, {"etag", got.etag}};
+                }
                 document = site_client().catalog_document(url, cap, doujin::discovery::site_url);
 #else
                 throw std::runtime_error("Site HTTPS requires Windows");
@@ -1712,9 +1723,15 @@ private:
 class ForegroundArtworkPool {
 public:
     using Emit = std::function<void(const std::string&)>;
-    ForegroundArtworkPool(std::string artwork, Emit emit) :
+    // Given the catalog, what the site said of each picture is kept there, so that a later check of it can be
+    // answered "not modified".
+    ForegroundArtworkPool(std::string artwork, Emit emit, const std::string& catalog = {}) :
         root_(fs::path(std::u8string(artwork.begin(), artwork.end()))), emit_(std::move(emit)) {
         fs::create_directories(root_);
+        if (!catalog.empty()) {
+            try { dates_ = doujin::connect(catalog, SQLITE_OPEN_READWRITE); }
+            catch (const std::exception&) {}  // pictures are still fetched, whole
+        }
         try {
             // Six covers in flight, like a browser.
             for (int n = 0; n < 6; ++n)
@@ -1750,7 +1767,8 @@ private:
     fs::path root_;
     Emit emit_;
     std::mutex lock_;
-    std::mutex file_lock_;
+    std::mutex file_lock_;  // also guards dates_
+    std::optional<decltype(doujin::connect(std::string{}, 0))> dates_;
     std::condition_variable ready_;
     doujin::art_queue::Queue queue_;
     std::vector<std::thread> workers_;
@@ -1813,8 +1831,28 @@ private:
                     const auto url = item.id
                         ? "https://doujinstyle.com/thumbs/" + std::to_string(item.id) + ".jpg"
                         : (item.url.empty() ? "https://doujinstyle.com/favicon.ico" : item.url);
-                    const auto response = fetcher.run({{"operation", "site_resource"},
-                        {"kind", "art"}, {"url", url}, {"cap", doujin::art_queue::art_ceiling}});
+                    nlohmann::ordered_json asked{{"operation", "site_resource"}, {"kind", "art"}, {"url", url},
+                        {"cap", doujin::art_queue::art_ceiling}, {"referrer", doujin::picture_dates::referrer(item.id)}};
+                    const bool held = fs::is_regular_file(target);
+                    if (held && dates_) {
+                        std::lock_guard files(file_lock_);
+                        const auto known = doujin::picture_dates::known(dates_->get(), name);
+                        asked["modified"] = known.modified;
+                        asked["etag"] = known.etag;
+                    }
+                    const auto response = fetcher.run(asked);
+                    if (held && response.value("status", 0) == 304) {
+                        std::lock_guard files(file_lock_);
+                        checked_now(target);  // the site says it is still what we hold
+                        ready = true;
+                    }
+                    if (dates_ && response.value("status", 0) == 200) {
+                        std::lock_guard files(file_lock_);
+                        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::system_clock::now().time_since_epoch()).count();
+                        doujin::picture_dates::keep(dates_->get(), name, {response.value("modified", std::string{}),
+                                                                         response.value("etag", std::string{})}, now);
+                    }
                     if (response.value("status", 0) == 200 && response.contains("body") &&
                         response.at("body").is_string()) {
                         const auto bytes = doujin::decode_hex(response.at("body").get_ref<const std::string&>(),
@@ -2024,7 +2062,7 @@ int native_foreground(const std::vector<std::string>& args) {
         };
         std::unique_ptr<ForegroundArtworkPool> art;
         if (!options.artwork.empty()) {
-            try { art = std::make_unique<ForegroundArtworkPool>(options.artwork, serialized_emit); }
+            try { art = std::make_unique<ForegroundArtworkPool>(options.artwork, serialized_emit, options.db); }
             catch (const std::exception&) { serialized_emit("Artwork cache unavailable; continuing foreground job."); }
         }
         auto read_db = doujin::connect(options.db, SQLITE_OPEN_READONLY);
