@@ -8,6 +8,7 @@
 #include "mediafire_download_policy.hpp"
 #include "site_offers.hpp"
 #include "request_cancel.hpp"
+#include "site_ledger.hpp"
 #include "request_pacer.hpp"
 
 #include <cstdint>
@@ -83,7 +84,37 @@ class MediaFireHttp {
         Handle& operator=(const Handle&) = delete;
     };
 
+    // A request to the site, recorded when it ends however it ends (site_ledger.hpp).
+    struct SiteNote {
+        site_ledger::Request request;
+        std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        SiteNote* outer;
+        SiteNote(const wchar_t* method, const std::string& url) : outer(current()) {
+            request.started = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            request.who = "worker";
+            request.process = GetCurrentProcessId();
+            request.method = method[0] == L'P' ? "POST" : "GET";
+            request.kind = site_ledger::kind(request.method, url);
+            request.target = site_ledger::target(url);
+            current() = this;
+        }
+        ~SiteNote() {
+            current() = outer;
+            if (site_ledger::file().empty()) return;
+            request.took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+            site_ledger::append(site_ledger::file(), request);
+        }
+        SiteNote(const SiteNote&) = delete;
+        SiteNote& operator=(const SiteNote&) = delete;
+        static SiteNote*& current() {
+            thread_local SiteNote* note = nullptr;
+            return note;
+        }
+    };
+
     [[noreturn]] static void fail(const char* stage, DWORD error = GetLastError()) {
+        if (auto* note = SiteNote::current(); note && !note->request.status) note->request.error = error;
         if (request_stop().stop_requested()) throw std::runtime_error("Request stopped");
         if(auto* observed=live_smoke::current) observed->failed("worker_winhttp",error);
         if (catalog_http_trace && !catalog_http_trace->empty()) {
@@ -144,6 +175,8 @@ class MediaFireHttp {
     auto exchange(const std::string& url, const wchar_t* method, const std::string& referring_url,
                   std::string_view policy, const std::wstring& headers, std::string body, Reply reply) {
         if (discovery::site_url(url)) (site_image(url) ? image_pacer() : site_pacer()).wait();
+        std::optional<SiteNote> site_note;
+        if (discovery::site_url(url)) site_note.emplace(method, url);
         if (catalog_http_trace && catalog_http_trace->size() < 128)
             catalog_http_trace->push_back({{"method", method[0] == L'P' ? "POST" : "GET"}, {"http_status", nullptr}, {"stage", "request-construction"}});
         const auto address = wide(url);
@@ -201,6 +234,35 @@ class MediaFireHttp {
         if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                 WINHTTP_HEADER_NAME_BY_INDEX, &status, &bytes, WINHTTP_NO_HEADER_INDEX))
             fail("status");
+        if (site_note) {
+            site_note->request.status = static_cast<int>(status);
+#ifdef WINHTTP_OPTION_REQUEST_TIMES
+            // Whether this request opened a connection of its own. The times of establishing a connection stay with
+            // the connection, so a request that used one already open reports a time from before it began.
+            WINHTTP_REQUEST_TIMES timed{};
+            timed.cTimes = WinHttpRequestTimeLast;
+            DWORD timed_size = sizeof timed;
+            if (WinHttpQueryOption(request.value, WINHTTP_OPTION_REQUEST_TIMES, &timed, &timed_size) &&
+                timed.cTimes > WinHttpConnectionEstablishmentEnd)
+                site_note->request.opened_connection =
+                    timed.rgullTimes[WinHttpConnectionEstablishmentStart] != 0 &&
+                    timed.rgullTimes[WinHttpConnectionEstablishmentStart] >= timed.rgullTimes[WinHttpConnectionAcquireStart] ? 1 : 0;
+#endif
+            // How many cookies the answer set; what they are is read only to step past them and is never kept.
+            int cookies = 0;
+            for (DWORD index = 0; cookies < 32;) {
+                wchar_t skipped[4096];
+                DWORD bytes_used = sizeof skipped;
+                const auto before = index;
+                if (!WinHttpQueryHeaders(request.value, WINHTTP_QUERY_SET_COOKIE, WINHTTP_HEADER_NAME_BY_INDEX, skipped, &bytes_used, &index)) {
+                    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) break;  // no more of them
+                    index = before + 1;  // one too long to read: counted, and stepped past
+                }
+                SecureZeroMemory(skipped, sizeof skipped);
+                ++cookies;
+            }
+            site_note->request.cookies_set = cookies;
+        }
         observation.headers(request.value,status);
         if (catalog_http_trace && !catalog_http_trace->empty()) {
             catalog_http_trace->back()["http_status"] = status;

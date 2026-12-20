@@ -31,6 +31,20 @@ public:
         // (search__playlist_entries.hpp). A page that cannot be read that way is indexed here, as before.
         std::string body(4u << 20, ' ');
         body.resize(page.is_valid() ? page->read(body.data(), body.size(), abort) : 0);
+        {  // the player fetched this page itself before asking: that request is recorded too (site_ledger.hpp)
+            const auto address = doujin::discovery::link_url(*link);
+            doujin::site_ledger::Request fetched;
+            fetched.started = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            fetched.who = "player";
+            fetched.process = GetCurrentProcessId();
+            fetched.method = "GET";
+            fetched.kind = doujin::site_ledger::kind("GET", address);
+            fetched.status = body.empty() ? 0 : 200;
+            fetched.bytes = static_cast<std::int64_t>(body.size());
+            fetched.target = doujin::site_ledger::target(address);
+            if (places.catalog.is_absolute()) doujin::site_ledger::append(places.catalog.parent_path() / "site-requests.tsv", fetched);
+        }
         if (const auto planned = entries::plan(*link, doujin::discovery::link_url(*link), body, places, abort); !planned.empty()) {
             for (const auto& location : planned) {
                 metadb_handle_ptr item;
