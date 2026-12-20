@@ -354,7 +354,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
     join_all();
     return {{"offers", std::move(offer_events)}, {"archives", std::move(archive_events)}, {"pages", std::move(page_events)},
             {"rate_limited", rate_limited}, {"cancelled", stop.stop_requested()}, {"moved_aside", moved_aside},
-            {"paused", paused},
+            {"paused", paused}, {"lookups_not_due", ids.size() - plan.at("offers").size()},
             {"unfinished", queue.waiting(index_queue::Lane::site) + queue.waiting(index_queue::Lane::host)}};
 }
 
