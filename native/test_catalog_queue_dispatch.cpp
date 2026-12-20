@@ -325,4 +325,37 @@ int main() {
         assert(read == 3 && looked_up == 3);
         assert(first_lookup == 2 && read_at_first_lookup < 3);
     }
+
+    // A page waiting only for its spacing keeps its turn: the pages still all go before the lookups. A page kept
+    // waiting longer than the turn is held for (its allowance is used up) lets the lookups go meanwhile.
+    for (const bool used_up : {false, true}) {
+        auto db = database(3);
+        std::mutex guard;
+        std::string order;
+        std::chrono::steady_clock::time_point last_page{};
+        auto options = slots(1, 1);
+        options.turn_wait = 0.5;
+        options.page_fetch = [&](std::int64_t, const std::stop_token&) {
+            const std::lock_guard lock(guard);
+            order += 'P';
+            last_page = std::chrono::steady_clock::now();
+            return nlohmann::ordered_json{{"observation", nullptr}, {"error", nullptr}};
+        };
+        options.page_wait = [&] {
+            const std::lock_guard lock(guard);
+            if (order.find('P') == order.npos) return 0.0;
+            if (used_up) return order.find('L') == order.npos || std::count(order.begin(), order.end(), 'L') < 1 ? 30.0 : 0.0;
+            const auto since = std::chrono::duration<double>(std::chrono::steady_clock::now() - last_page).count();
+            return since < 0.06 ? 0.06 - since : 0.0;
+        };
+        (void)doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) {
+                const std::lock_guard lock(guard);
+                order += 'L';
+                return found(task);
+            },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) {}, nothing_raised);
+        assert(order == (used_up ? "PLPPLL" : "PPPLLL"));
+    }
 }
