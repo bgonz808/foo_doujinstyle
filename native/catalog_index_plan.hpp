@@ -107,8 +107,9 @@ inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_
                                              WHERE sheet.key=json_extract(cue.value,'$.path')))
                    )) ELSE c.archive IS NOT NULL END)))
           AND c.host IN ('mediafire.com','mega.nz')
-          AND EXISTS (SELECT 1 FROM release_copies rc
-                      WHERE rc.copy_id=c.id AND rc.current=1 AND rc.release_id IN ()SQL") +
+          -- By id, so that only the wanted releases' archives are parsed, not every archive in the catalog.
+          AND c.id IN (SELECT rc.copy_id FROM release_copies rc
+                       WHERE rc.current=1 AND rc.release_id IN ()SQL") +
         placeholders + R"SQL())
         ORDER BY c.archive_checked IS NOT NULL,
                  (SELECT MAX(current) FROM release_copies WHERE copy_id=c.id) DESC,c.id DESC
