@@ -2028,10 +2028,9 @@ int native_foreground(const std::vector<std::string>& args) {
             write_archive_cover(options.artwork, id, hex);
             serialized_emit("\x1d" + std::to_string(id));
         };
-        // The queue is for a search, where the network code it needs exists; charts keep the older order.
-#ifdef _WIN32
-        if (!chart_period.empty()) options.queue = false;
-#else
+        // The queue needs network code that exists on Windows only. Charts and the idle pass index under it as a
+        // search does, so they too are counted against what may be asked of the site.
+#ifndef _WIN32
         options.queue = false;
 #endif
         const auto result = chart_period.empty()
