@@ -6,6 +6,8 @@
 #include <charconv>
 #include <mutex>
 #include <optional>
+#include <stop_token>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -49,6 +51,18 @@ public:
 private:
     std::mutex guard_;
     std::vector<Raise> waiting_;
+};
+
+struct Search {
+    std::string page, query;
+    bool operator==(const Search&) const = default;
+};
+inline std::optional<Search> parse_search(std::string_view) { return {}; }
+class Searches {
+public:
+    void post(Search) {}
+    void close() {}
+    std::optional<Search> next(const std::stop_token&) { return {}; }
 };
 
 // The one mailbox of a worker process.
