@@ -236,8 +236,9 @@ public:
     template<typename Allowed, typename Post>
     nlohmann::ordered_json resolve(bool all_forms, Allowed allowed, Post post) {
         const auto& forms = page.at("forms");
+        // Forms kept from an earlier read of the page: the page is not read again, so nothing new is seen of it.
         auto observation = page.at("row");
-        observation["download_forms"] = forms;
+        if (observation.is_object()) observation["download_forms"] = forms;
         auto offers = nlohmann::ordered_json::array();
         auto diagnostics = nlohmann::ordered_json::array();
         nlohmann::ordered_json error;
@@ -267,13 +268,21 @@ public:
                 if (error.is_null()) error = failure.what();
             }
         }
-        observation["offer_diagnostics"] = std::move(diagnostics);
+        if (observation.is_object()) observation["offer_diagnostics"] = std::move(diagnostics);
         return {{"observation", std::move(observation)}, {"offers", std::move(offers)}, {"error", std::move(error)}};
     }
 
     const nlohmann::ordered_json page;
 
-    static ReleaseOffers kept(std::int64_t id, const nlohmann::ordered_json&) { return ReleaseOffers(id, nlohmann::ordered_json::object(), 0); }
+    // The release's forms as an earlier read of its page kept them (page_read): they are submitted as the page
+    // would have submitted them, and no page is fetched.
+    static ReleaseOffers kept(std::int64_t id, const nlohmann::ordered_json& forms) {
+        if (!forms.is_array() || forms.empty()) throw std::runtime_error("No kept DoujinStyle download form for this release");
+        for (const auto& form : forms)
+            if (!form.is_object() || form.value("id", std::string{}) != std::to_string(id))
+                throw std::runtime_error("Kept DoujinStyle download form belongs to another release");
+        return ReleaseOffers(id, nlohmann::ordered_json{{"row", nullptr}, {"forms", forms}}, 0);
+    }
 
 private:
     ReleaseOffers(std::int64_t id, nlohmann::ordered_json held, int) : page(std::move(held)), id_(id) {}
@@ -281,6 +290,25 @@ private:
     std::size_t next_ = 0;
 };
 
-inline nlohmann::ordered_json page_read(std::int64_t, const ReleaseDocument&) { return nlohmann::ordered_json::object(); }
-inline bool has_kept_forms(const nlohmann::ordered_json&, std::int64_t) { return false; }
+// A release's page read without submitting anything: its details, with its download forms as they stand on the page,
+// in the shape a lookup's result has.
+inline nlohmann::ordered_json page_read(std::int64_t id, const ReleaseDocument& document) {
+    auto read = detail(document.body, id, document.url, document.policy);
+    auto observation = std::move(read.at("row"));
+    observation["download_forms"] = std::move(read.at("forms"));
+    return {{"observation", std::move(observation)}, {"offers", nlohmann::ordered_json::array()}, {"error", nullptr}};
+}
+
+// True when what is known of a release holds forms that can be submitted as they are: read from its own page, which
+// gives where and how to submit them. A list page's forms name the release and the slot only.
+inline bool has_kept_forms(const nlohmann::ordered_json& listing, std::int64_t id) {
+    const auto forms = listing.is_object() ? listing.value("download_forms", nlohmann::ordered_json()) : nlohmann::ordered_json();
+    if (!forms.is_array() || forms.empty()) return false;
+    for (const auto& form : forms) {
+        if (!form.is_object() || form.value("id", std::string{}) != std::to_string(id)) return false;
+        for (const char* needed : {"action", "document_url", "method", "button_value", "referrer_policy"})
+            if (!form.contains(needed) || !form.at(needed).is_string()) return false;
+    }
+    return true;
+}
 }
