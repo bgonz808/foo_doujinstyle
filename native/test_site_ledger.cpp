@@ -34,6 +34,30 @@ int main(int argc, char** argv) {
     assert(ledger::target("https://doujinstyle.com/?p=home&page=3") == "/?p=home&page=3");
     assert(ledger::target("https://doujinstyle.com") == "/");
 
+    // Whether a request opened a connection of its own, and how many cookies the site set with its answer (never
+    // what they were), are kept when they are known. A line written before these existed still reads.
+    {
+        Request fresh = one;
+        fresh.opened_connection = 1;
+        fresh.cookies_set = 2;
+        const auto written = ledger::line(fresh);
+        assert(written == "1766000000123\t340\tworker\t4242\tlookup\tPOST\t200\t0\t5120\t/\t1\t2\n");
+        assert(ledger::read(written.substr(0, written.size() - 1)) == fresh);
+        const auto old = ledger::read("1766000000123\t340\tworker\t4242\tlookup\tPOST\t200\t0\t5120\t/");
+        assert(old && old->opened_connection == -1 && old->cookies_set == -1);
+        std::vector<Request> some;
+        some.reserve(6);
+        for (int at = 0; at < 6; ++at) {
+            auto request = one;
+            request.started = 5'000'000 + at * 20'000;
+            request.opened_connection = at < 4 ? 1 : 0;
+            some.push_back(request);
+        }
+        const auto told = ledger::summarise(some);
+        assert(told.connections == 4 && told.most_connections_in.at(60) == 3 && told.most_connections_in.at(600) == 4);
+        assert(ledger::report(told).find("connections opened: 4") != std::string::npos);
+    }
+
     // Lines are added to the end of a file, from as many writers as there are.
     const auto folder = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::temp_directory_path();
     const auto file = folder / "site-ledger-test.tsv";

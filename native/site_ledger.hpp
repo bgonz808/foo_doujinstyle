@@ -26,6 +26,8 @@ struct Request {
     std::int64_t error = 0;    // the system's error when there was no answer
     std::int64_t bytes = 0;
     std::string target;        // the address without its origin
+    int opened_connection = -1;  // 1: this request opened a connection; 0: it used one already open; -1: not known
+    int cookies_set = -1;        // how many cookies the answer set (never what they were); -1: not known
     bool operator==(const Request&) const = default;
 };
 
@@ -100,6 +102,8 @@ struct Summary {
     std::map<int, std::size_t> most_in;               // seconds -> the most requests begun within any such stretch
     std::map<int, std::size_t> before_first_refusal;  // seconds -> requests begun in that stretch before the first refusal
     std::int64_t first = 0, last = 0, first_refused = 0;
+    std::size_t connections = 0;                      // requests known to have opened a connection
+    std::map<int, std::size_t> most_connections_in;   // seconds -> the most connections opened within any such stretch
 };
 
 // A request the site did not answer.
