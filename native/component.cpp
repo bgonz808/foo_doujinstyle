@@ -172,6 +172,22 @@ advconfig_string_factory catalog_priority("Catalog Number source order", "doujin
     catalog_priority_guid, http_diagnostics_id, 4, catalog_priority_default);
 advconfig_checkbox_factory_cached coalesce_deflate_ranges("Coalesce DEFLATE playback ranges", "doujinstyle.coalesce_deflate",
     {0xb688f9b1, 0x9ce0, 0x4162, {0x86,0x1a,0x8b,0x43,0x0a,0x24,0x0a,0x52}}, http_diagnostics_id, 5, true);
+// How much is asked of the site (site_allowance.hpp). Changing any of the first three gives the allowance back.
+advconfig_integer_factory_cached site_lookups_at_once("Download-link lookups allowed at once", "doujinstyle.site_lookups_at_once",
+    {0x3f6a9d10, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 29, 20, 1, 200);
+advconfig_integer_factory_cached site_lookup_refill("Seconds before one more download-link lookup is allowed", "doujinstyle.site_lookup_refill",
+    {0x3f6a9d11, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 30, 45, 5, 3600);
+advconfig_integer_factory_cached site_lookups_apart("Milliseconds between download-link lookups", "doujinstyle.site_lookups_apart",
+    {0x3f6a9d12, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 31, 1000, 0, 60000);
+advconfig_integer_factory_cached site_pause_minutes("Minutes to leave DoujinStyle alone after it stops answering", "doujinstyle.site_pause_minutes",
+    {0x3f6a9d13, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 32, 180, 5, 1440);
+
+std::wstring site_allowance_arguments() {
+    return L" --site-allowance=" + std::to_wstring(site_lookups_at_once.get()) + L"," + std::to_wstring(site_lookup_refill.get()) + L"," +
+           std::to_wstring(static_cast<double>(site_lookups_apart.get()) / 1000) + L" --site-pause-minutes=" +
+           std::to_wstring(site_pause_minutes.get());
+}
+
 advconfig_integer_factory_cached checkpoint_spacing("Checkpoint spacing in MiB (rounded up to 2/4/8/16/32)",
     "doujinstyle.checkpoint_spacing", {0x425eaeec, 0xe30d, 0x4f5e, {0x9e,0x99,0x1d,0x60,0x60,0x59,0xd5,0x36}},
     http_diagnostics_id, 6, 4, 2, 32);
@@ -1911,3 +1927,4 @@ doujin::LiveSnapshot doujin::live_snapshot() {
 }
 void doujin::clear_start_cache() { start_sets().clear(); }
 void doujin::clear_archive_cursor_cache() { archive_cursors().clear(); }
+std::wstring doujin_site_allowance_arguments() { return site_allowance_arguments(); }

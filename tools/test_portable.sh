@@ -260,6 +260,8 @@ timed archive_resume_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" 
 timed archive_resume_run build-linux/test_archive_resume
 timed archive_progress_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_archive_progress.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_archive_progress
 timed archive_progress_run build-linux/test_archive_progress
+timed site_allowance_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native -I build-linux/sqlite native/test_site_allowance.cpp build-linux/sqlite3.o build-linux/descriptor.o build-linux/utf8proc.o -lz -lcrypto -o build-linux/test_site_allowance
+timed site_allowance_run build-linux/test_site_allowance
 timed index_queue_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_index_queue.cpp -o build-linux/test_index_queue
 timed index_queue_run build-linux/test_index_queue
 timed worker_control_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -pthread -I native native/test_worker_control.cpp -o build-linux/test_worker_control
