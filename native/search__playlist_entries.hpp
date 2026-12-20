@@ -81,7 +81,11 @@ public:
             const bool running = std::find(running_.begin(), running_.end(), release) != running_.end();
             if (!queued && !running) {  // an entry left from an earlier run: indexed from its own page
                 if (places_.tracks.empty()) return;
-                batches_.push_front({doujin::discovery::release_url(release), {}, {release}, places_});
+                Batch batch;
+                batch.address = doujin::discovery::release_url(release);
+                batch.releases = {release};
+                batch.places = places_;
+                batches_.push_front(std::move(batch));
                 if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
             }
         }
