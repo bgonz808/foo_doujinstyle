@@ -1,5 +1,6 @@
 #include "site_allowance.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 
@@ -87,4 +88,39 @@ int main(int argc, char** argv) {
     assert((allowance::parse("") == Settings{}) && (allowance::parse("20,45") == Settings{}) && (allowance::parse("x,45,1") == Settings{}));
     assert((allowance::parse("0,45,1") == Settings{}) && (allowance::parse("20,0,1") == Settings{}) && (allowance::parse("20,45,-1") == Settings{}));
     assert((Settings{} == usual));
+
+    // Some of the allowance can be held back: a request that must leave five in hand waits while five or fewer are
+    // left, and one that need not (the listener pressed play) goes.
+    {
+        allowance::reset(db.get());
+        const Settings ten{.at_once = 10, .refill_seconds = 60, .apart_seconds = 0};
+        double at = 2'000'000;
+        for (int spent = 0; spent < 5; ++spent) {
+            assert(allowance::wait(db.get(), "lookup", ten, at, 5) == 0);
+            allowance::spend(db.get(), "lookup", ten, at);
+        }
+        assert(allowance::left(db.get(), "lookup", ten, at) == 5);
+        assert(allowance::wait(db.get(), "lookup", ten, at, 5) == 60);   // until one more is restored
+        assert(allowance::wait(db.get(), "lookup", ten, at) == 0);
+        assert(allowance::wait(db.get(), "lookup", ten, at + 60, 5) == 0);
+    }
+
+    // The spacing can vary from one request to the next, by up to a share of itself either way, so that requests do
+    // not fall on an even beat. The same request always waits the same.
+    {
+        allowance::reset(db.get());
+        const Settings uneven{.at_once = 100, .refill_seconds = 1, .apart_seconds = 1, .jitter = 0.2};
+        double at = 3'000'000, least = 9, most = 0;
+        for (int request = 0; request < 40; ++request) {
+            allowance::spend(db.get(), "page", uneven, at);
+            const auto wait = allowance::wait(db.get(), "page", uneven, at);
+            assert(wait == allowance::wait(db.get(), "page", uneven, at));
+            assert(wait >= 0.8 && wait <= 1.2);
+            least = std::min(least, wait);
+            most = std::max(most, wait);
+            at += 2.5;
+        }
+        assert(most - least > 0.1);
+        assert((allowance::parse("100,1,0.25") == Settings{.at_once = 100, .refill_seconds = 1, .apart_seconds = 0.25}));
+    }
 }

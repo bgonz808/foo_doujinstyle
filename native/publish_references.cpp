@@ -540,16 +540,7 @@ public:
                             {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                 if (document.status != 200)
                     throw std::runtime_error("DoujinStyle release returned HTTP " + std::to_string(document.status));
-                if (!artwork.empty()) {
-                    const auto folder = fs::path(std::u8string(artwork.begin(), artwork.end()));
-                    const auto save = [&](const std::string& name, std::string_view bytes) {
-                        (void)write_reference(folder / fs::path(std::u8string(name.begin(), name.end())), bytes);
-                    };
-                    if (const auto cover = doujin::page_cover::cover(document.body))
-                        save(std::to_string(task.id) + "-page.img", *cover);
-                    if (const auto link = doujin::page_cover::cover_link(document.body))
-                        save(std::to_string(task.id) + "-cover.link", *link);
-                }
+                keep_page_art(artwork, task.id, document.body);
                 stage = "form-discovery";
                 doujin::discovery::ReleaseOffers release(task.id, document);
                 stage = "offer-resolution";
@@ -566,7 +557,21 @@ public:
                         {"diagnostics",{{"stage",stage},{"http",trace}}}};
                 }
             };
-            if (operation == "catalog_queue_dispatch") return queue_dispatch(request, db_path, db.get(), now, fetch, on_event);
+            // A release's page read ahead of its lookup: what it says and its download forms; nothing is submitted.
+            const PageFetch page = [artwork](std::int64_t id, const std::stop_token& stop) -> nlohmann::ordered_json {
+                const doujin::RequestStopScope stopping(stop);
+                if (stop.stop_requested()) throw std::runtime_error("Page read cancelled");
+                const auto document = site_client().catalog_document(doujin::discovery::release_url(id), doujin::catalog_html_limit,
+                                                                      doujin::discovery::site_url);
+                if (document.status == 429)
+                    return {{"observation", nullptr}, {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}};
+                if (document.status != 200)
+                    throw std::runtime_error("DoujinStyle release returned HTTP " + std::to_string(document.status));
+                keep_page_art(artwork, id, document.body);
+                return doujin::discovery::page_read(id, document);
+            };
+            if (operation == "catalog_queue_dispatch")
+                return queue_dispatch(request, db_path, db.get(), now, fetch, request.value("pages_first", false) ? page : PageFetch{}, on_event);
             if (operation == "catalog_index_dispatch")
                 return doujin::index_dispatch::run(db.get(), request.at("ids"),
                     request.value("workers", 3), now, fetch,
@@ -1088,12 +1093,23 @@ private:
         static doujin::MediaFireHttp client;
         return client;
     }
+    using PageFetch = std::function<nlohmann::ordered_json(std::int64_t, const std::stop_token&)>;
+    // The cover a release's page carries, and where its full cover is, kept beside the other pictures.
+    static void keep_page_art(const std::string& artwork, std::int64_t id, std::string_view body) {
+        if (artwork.empty()) return;
+        const auto folder = fs::path(std::u8string(artwork.begin(), artwork.end()));
+        const auto save = [&](const std::string& name, std::string_view bytes) {
+            (void)write_reference(folder / fs::path(std::u8string(name.begin(), name.end())), bytes);
+        };
+        if (const auto cover = doujin::page_cover::cover(body)) save(std::to_string(id) + "-page.img", *cover);
+        if (const auto link = doujin::page_cover::cover_link(body)) save(std::to_string(id) + "-cover.link", *link);
+    }
     CatalogZlib zlib_;
     enum class ZipProvider { none, mediafire, mega };
     // A batch under the queue (catalog_queue_dispatch.hpp): lookups and archive reads side by side.
     template <class OfferFetch>
     nlohmann::ordered_json queue_dispatch(const nlohmann::ordered_json& request, const std::string& db_path, sqlite3* db,
-                                          std::int64_t now, const OfferFetch& offer_fetch,
+                                          std::int64_t now, const OfferFetch& offer_fetch, const PageFetch& page_fetch,
                                           const std::function<void(const nlohmann::ordered_json&)>& on_event) {
         doujin::queue_dispatch::Options options;
         options.queue.site_slots = request.value("site_slots", 3);
@@ -1103,18 +1119,35 @@ private:
         if (options.queue.site_slots < 1 || options.queue.site_slots > 4 || options.queue.host_slots < 1 || options.queue.host_slots > 3)
             throw std::runtime_error("Invalid queue slots");
         // What may be asked of the site: counted in the catalog, shared by every worker, reset by changed settings.
-        const auto allowed = doujin::site_allowance::parse(request.value("allowance", std::string{}));
+        // Reading a release's page and looking up its download link are counted apart.
+        auto allowed = doujin::site_allowance::parse(request.value("allowance", std::string{}));
+        auto pages = doujin::site_allowance::parse(request.value("page_allowance", std::string{}), {100, 1, 0.25});
+        allowed.jitter = pages.jitter = std::clamp(request.value("site_jitter", 0.0), 0.0, 0.5);
+        const auto reserve = std::clamp(request.value("lookup_reserve", 0), 0, 50);  // lookups held back for what is played
         const auto leave_alone = std::clamp(request.value("site_pause_seconds", 3 * 3600.0), 300.0, 86400.0);
         const auto wall = [] {
             return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
         };
         (void)doujin::site_allowance::configure(db, allowed);
-        options.lookup_wait = [&, db] {
+        (void)doujin::site_allowance::configure(db, pages, "(page settings)");
+        options.lookup_wait = [&, db](bool play) {
             const auto at = wall();
-            const auto wait = doujin::site_allowance::wait(db, "lookup", allowed, at);
+            const auto wait = doujin::site_allowance::wait(db, "lookup", allowed, at, play ? 0 : reserve);
             if (wait <= 0) doujin::site_allowance::spend(db, "lookup", allowed, at);
             return wait;
         };
+        if (page_fetch) {
+            options.page_fetch = page_fetch;
+            options.page_wait = [&, db] {
+                const auto at = wall();
+                const auto wait = doujin::site_allowance::wait(db, "page", pages, at);
+                if (wait <= 0) doujin::site_allowance::spend(db, "page", pages, at);
+                return wait;
+            };
+            options.page_kept = [db](std::int64_t release) {
+                return doujin::discovery::has_kept_forms(doujin::document(db, "SELECT listing FROM releases WHERE id=?", release), release);
+            };
+        }
         options.site_paused = [&, db] { return doujin::site_allowance::paused_until(db, wall()) > 0; };
         options.site_refused = [&, db] {
             doujin::site_allowance::pause(db, wall(), leave_alone);
@@ -1845,6 +1878,7 @@ int native_foreground(const std::vector<std::string>& args) {
     try {
         doujin::search_frontend::Options options;
         options.queue = true;
+        options.pages_first = true;
         std::string chart_period;
         bool cached_only = false;
         std::set<std::string> keys;
@@ -1859,6 +1893,20 @@ int native_foreground(const std::vector<std::string>& args) {
             if (name == "--refresh") { options.refresh = true; continue; }
             if (name.starts_with("--page-body=")) { options.page_body = name.substr(12); options.refresh = true; continue; }
             if (name.starts_with("--site-allowance=")) { options.allowance = name.substr(17); continue; }
+            if (name.starts_with("--site-pages=")) { options.page_allowance = name.substr(13); continue; }
+            if (name.starts_with("--site-reserve=")) {
+                const auto text = name.substr(15);
+                std::from_chars(text.data(), text.data() + text.size(), options.lookup_reserve);
+                continue;
+            }
+            if (name.starts_with("--site-jitter-percent=")) {
+                int percent = 0;
+                const auto text = name.substr(22);
+                std::from_chars(text.data(), text.data() + text.size(), percent);
+                options.site_jitter = std::clamp(percent, 0, 50) / 100.0;
+                continue;
+            }
+            if (name == "--pages-with-lookups") { options.pages_first = false; continue; }  // each page read with its lookup, for comparison
             if (name.starts_with("--site-pause-minutes=")) {
                 int minutes = 0;
                 const auto text = name.substr(21);

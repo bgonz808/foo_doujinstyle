@@ -1,5 +1,6 @@
 #include "catalog_queue_dispatch.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -161,7 +162,7 @@ int main() {
         std::vector<std::chrono::steady_clock::time_point> started;
         auto options = slots(3, 2);
         auto next_grant = std::chrono::steady_clock::now();
-        options.lookup_wait = [&] {
+        options.lookup_wait = [&](bool) {
             const auto now = std::chrono::steady_clock::now();
             if (now < next_grant) return std::chrono::duration<double>(next_grant - now).count();
             next_grant = now + 40ms;
@@ -224,5 +225,137 @@ int main() {
             [](const nlohmann::ordered_json&) {}, nothing_raised);
         assert(result.at("rate_limited") == true && looked_up == 2);
         assert(result.at("archives").size() == 1 && result.at("unfinished") == 2);
+    }
+
+    // Pages first: with a way to read a release's page, every page is read before any download link is looked up,
+    // so that everything that can be shown is shown early. A release whose page was kept before is not read again.
+    {
+        auto db = database(4);
+        std::mutex guard;
+        std::vector<std::string> order;
+        std::vector<std::int64_t> pages;
+        auto options = slots(1, 1);
+        options.page_fetch = [&](std::int64_t release, const std::stop_token&) {
+            const std::lock_guard lock(guard);
+            pages.push_back(release);
+            order.push_back("read " + std::to_string(release));
+            return nlohmann::ordered_json{{"observation", nullptr}, {"error", nullptr}};
+        };
+        options.page_kept = [](std::int64_t release) { return release == 3; };
+        std::vector<std::string> told;
+        const auto result = doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3,4}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) {
+                const std::lock_guard lock(guard);
+                order.push_back("look up " + std::to_string(task.id));
+                return found(task);
+            },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [&](const nlohmann::ordered_json& event) {
+                if (event.at("kind") == "page") told.push_back("page " + event.at("event").at("id").dump());
+            }, nothing_raised);
+        assert((pages == std::vector<std::int64_t>{1, 2, 4}));
+        assert((told == std::vector<std::string>{"page 1", "page 2", "page 4"}));
+        assert(result.at("pages").size() == 3 && result.at("offers").size() == 4 && result.at("archives").size() == 4);
+        const auto last_read = std::find(order.begin(), order.end(), "read 4") - order.begin();
+        for (const char* lookup : {"look up 1", "look up 2", "look up 4"})
+            assert(std::find(order.begin(), order.end(), lookup) - order.begin() > last_read);
+        auto checked = doujin::query(db.get(), "SELECT count(*) FROM releases WHERE offer_checked IS NOT NULL");
+        assert(doujin::next(checked.get()) && sqlite3_column_int64(checked.get(), 0) == 4);
+    }
+
+    // What the listener asked to play is read and looked up before the other pages.
+    {
+        auto db = database(3);
+        std::vector<std::string> order;
+        std::mutex guard;
+        auto options = slots(1, 1);
+        options.page_fetch = [&](std::int64_t release, const std::stop_token&) {
+            const std::lock_guard lock(guard);
+            order.push_back("read " + std::to_string(release));
+            return nlohmann::ordered_json{{"observation", nullptr}, {"error", nullptr}};
+        };
+        bool said = false;
+        (void)doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) {
+                const std::lock_guard lock(guard);
+                order.push_back("look up " + std::to_string(task.id));
+                return found(task);
+            },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) {},
+            [&] {
+                if (said) return std::vector<Raise>{};
+                said = true;
+                return std::vector<Raise>{{3, Rank::play}};
+            });
+        assert(order.size() == 6 && order[0] == "read 3" && order[1] == "look up 3");
+    }
+
+    // Each kind of request has its own allowance: with lookups used up, pages are still read; and a lookup the
+    // listener asked to play is told so, so that what is held back for it can be used.
+    {
+        auto db = database(3);
+        std::atomic<int> read{0}, looked_up{0}, read_at_first_lookup{-1};
+        std::atomic<std::int64_t> first_lookup{0};
+        auto options = slots(1, 1);
+        options.page_fetch = [&](std::int64_t, const std::stop_token&) {
+            ++read;
+            return nlohmann::ordered_json{{"observation", nullptr}, {"error", nullptr}};
+        };
+        options.page_wait = [] { return 0.0; };
+        options.lookup_wait = [&](bool play) {
+            return play || read == 3 ? 0.0 : 1.0;   // nothing for the others until every page is read
+        };
+        bool said = false;
+        (void)doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) {
+                if (looked_up++ == 0) {
+                    first_lookup = task.id;
+                    read_at_first_lookup = read.load();
+                }
+                return found(task);
+            },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) {},
+            [&] {
+                if (said) return std::vector<Raise>{};
+                said = true;
+                return std::vector<Raise>{{2, Rank::play}};
+            });
+        assert(read == 3 && looked_up == 3);
+        assert(first_lookup == 2 && read_at_first_lookup < 3);
+    }
+
+    // A page waiting only for its spacing keeps its turn: the pages still all go before the lookups. A page kept
+    // waiting longer than the turn is held for (its allowance is used up) lets the lookups go meanwhile.
+    for (const bool used_up : {false, true}) {
+        auto db = database(3);
+        std::mutex guard;
+        std::string order;
+        std::chrono::steady_clock::time_point last_page{};
+        auto options = slots(1, 1);
+        options.turn_wait = 0.5;
+        options.page_fetch = [&](std::int64_t, const std::stop_token&) {
+            const std::lock_guard lock(guard);
+            order += 'P';
+            last_page = std::chrono::steady_clock::now();
+            return nlohmann::ordered_json{{"observation", nullptr}, {"error", nullptr}};
+        };
+        options.page_wait = [&] {
+            const std::lock_guard lock(guard);
+            if (order.find('P') == order.npos) return 0.0;
+            if (used_up) return order.find('L') == order.npos || std::count(order.begin(), order.end(), 'L') < 1 ? 30.0 : 0.0;
+            const auto since = std::chrono::duration<double>(std::chrono::steady_clock::now() - last_page).count();
+            return since < 0.06 ? 0.06 - since : 0.0;
+        };
+        (void)doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3}), 1'000'000, options,
+            [&](const OfferTask& task, const std::stop_token&) {
+                const std::lock_guard lock(guard);
+                order += 'L';
+                return found(task);
+            },
+            [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
+            [](const nlohmann::ordered_json&) {}, nothing_raised);
+        assert(order == (used_up ? "PLPPLL" : "PPPLLL"));
     }
 }

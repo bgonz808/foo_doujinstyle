@@ -34,6 +34,10 @@ struct Options {
     bool result_rows = true;
     std::string page_body;  // a file holding the query's first page as already fetched
     std::string allowance;  // site_allowance.hpp settings as text; empty for the usual
+    std::string page_allowance;  // the same for reading release pages
+    double site_jitter = 0;      // the spacing of requests varies by this share of itself
+    int lookup_reserve = 0;      // lookups held back for what the listener plays
+    bool pages_first = false;    // release pages are read ahead of the lookups, and shown as they are read
     double site_pause_seconds = 3 * 3600;  // how long the site is left alone after it refuses
     bool queue = false;  // lookups and archive reads side by side, in the queue's order
 };
@@ -274,6 +278,10 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             {"stream_events", true}};
         if (!options.artwork.empty()) wanted["artwork"] = options.artwork;
         if (!options.allowance.empty()) wanted["allowance"] = options.allowance;
+        if (!options.page_allowance.empty()) wanted["page_allowance"] = options.page_allowance;
+        if (options.site_jitter > 0) wanted["site_jitter"] = options.site_jitter;
+        if (options.lookup_reserve > 0) wanted["lookup_reserve"] = options.lookup_reserve;
+        if (options.pages_first) wanted["pages_first"] = true;
         wanted["site_pause_seconds"] = options.site_pause_seconds;
         emit("Indexing " + std::to_string(found.size()) + " releases.");
         const auto batch = request(wanted, [&](const nlohmann::ordered_json& told) {
@@ -281,6 +289,20 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                 throw std::runtime_error("Malformed queue event");
             const auto& event = told.at("event");
             if (told.at("kind") == "archive") return archive_done(event);
+            if (told.at("kind") == "page") {
+                // The release's page was read: what it says is shown now, ahead of its download link.
+                if (!event.is_object() || !event.contains("id") || !event.at("id").is_number_integer() ||
+                    !found.contains(event.at("id").template get<std::int64_t>()))
+                    throw std::runtime_error("Malformed page event");
+                const auto id = event.at("id").template get<std::int64_t>();
+                if (!options.artwork.empty()) emit("\x1d" + std::to_string(id));
+                if (options.result_rows && event.value("had_observation", false)) {
+                    const auto row = read_listing(id);
+                    if (!row.is_object()) throw std::runtime_error("Missing committed listing");
+                    emit(record(row));
+                }
+                return;
+            }
             offer_checked(event);
             offered.push_back(event);
             if (!options.artwork.empty()) emit("\x1d" + event.at("id").dump());

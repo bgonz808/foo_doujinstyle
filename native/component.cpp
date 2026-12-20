@@ -174,18 +174,34 @@ advconfig_checkbox_factory_cached coalesce_deflate_ranges("Coalesce DEFLATE play
     {0xb688f9b1, 0x9ce0, 0x4162, {0x86,0x1a,0x8b,0x43,0x0a,0x24,0x0a,0x52}}, http_diagnostics_id, 5, true);
 // How much is asked of the site (site_allowance.hpp). Changing any of the first three gives the allowance back.
 advconfig_integer_factory_cached site_lookups_at_once("Download-link lookups allowed at once", "doujinstyle.site_lookups_at_once",
-    {0x3f6a9d10, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 29, 20, 1, 200);
+    {0x3f6a9d10, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 29, 100, 1, 1000);
 advconfig_integer_factory_cached site_lookup_refill("Seconds before one more download-link lookup is allowed", "doujinstyle.site_lookup_refill",
-    {0x3f6a9d11, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 30, 45, 5, 3600);
+    {0x3f6a9d11, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 30, 1, 1, 3600);
 advconfig_integer_factory_cached site_lookups_apart("Milliseconds between download-link lookups", "doujinstyle.site_lookups_apart",
-    {0x3f6a9d12, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 31, 1000, 0, 60000);
+    {0x3f6a9d12, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 31, 500, 0, 60000);
 advconfig_integer_factory_cached site_pause_minutes("Minutes to leave DoujinStyle alone after it stops answering", "doujinstyle.site_pause_minutes",
     {0x3f6a9d13, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 32, 180, 5, 1440);
 
+advconfig_integer_factory_cached site_pages_at_once("Release pages read at once", "doujinstyle.site_pages_at_once",
+    {0x3f6a9d14, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 33, 100, 1, 1000);
+advconfig_integer_factory_cached site_page_refill("Seconds before one more release page is read", "doujinstyle.site_page_refill",
+    {0x3f6a9d15, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 34, 1, 1, 3600);
+advconfig_integer_factory_cached site_pages_apart("Milliseconds between release page reads", "doujinstyle.site_pages_apart",
+    {0x3f6a9d16, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 35, 250, 0, 60000);
+advconfig_integer_factory_cached site_lookup_reserve("Download-link lookups held back for what is played", "doujinstyle.site_lookup_reserve",
+    {0x3f6a9d17, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 36, 5, 0, 50);
+advconfig_integer_factory_cached site_jitter_percent("Percent by which the time between requests varies", "doujinstyle.site_jitter_percent",
+    {0x3f6a9d18, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 37, 20, 0, 50);
+
 std::wstring site_allowance_arguments() {
-    return L" --site-allowance=" + std::to_wstring(site_lookups_at_once.get()) + L"," + std::to_wstring(site_lookup_refill.get()) + L"," +
-           std::to_wstring(static_cast<double>(site_lookups_apart.get()) / 1000) + L" --site-pause-minutes=" +
-           std::to_wstring(site_pause_minutes.get());
+    const auto three = [](t_uint64 at_once, t_uint64 refill, t_uint64 apart_ms) {
+        return std::to_wstring(at_once) + L"," + std::to_wstring(refill) + L"," + std::to_wstring(static_cast<double>(apart_ms) / 1000);
+    };
+    return L" --site-allowance=" + three(site_lookups_at_once.get(), site_lookup_refill.get(), site_lookups_apart.get()) +
+           L" --site-pages=" + three(site_pages_at_once.get(), site_page_refill.get(), site_pages_apart.get()) +
+           L" --site-reserve=" + std::to_wstring(site_lookup_reserve.get()) +
+           L" --site-jitter-percent=" + std::to_wstring(site_jitter_percent.get()) +
+           L" --site-pause-minutes=" + std::to_wstring(site_pause_minutes.get());
 }
 
 advconfig_integer_factory_cached checkpoint_spacing("Checkpoint spacing in MiB (rounded up to 2/4/8/16/32)",
