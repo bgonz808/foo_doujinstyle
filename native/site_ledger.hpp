@@ -28,6 +28,7 @@ struct Request {
     std::string target;        // the address without its origin
     int opened_connection = -1;  // 1: this request opened a connection; 0: it used one already open; -1: not known
     int cookies_set = -1;        // how many cookies the answer set (never what they were); -1: not known
+    int referer = -1;            // 1: the request named the page it came from; 0: it named none; -1: not known
     bool operator==(const Request&) const = default;
 };
 
@@ -109,7 +110,18 @@ struct Summary {
     std::int64_t first = 0, last = 0, first_refused = 0;
     std::size_t connections = 0;                      // requests known to have opened a connection
     std::map<int, std::size_t> most_connections_in;   // seconds -> the most connections opened within any such stretch
+    struct Jobs {
+        std::size_t count = 0;
+        std::int64_t waited = 0, allowance = 0, ran = 0, saved = 0, told = 0;  // milliseconds, summed
+    };
+    std::map<std::string, Jobs> jobs;                 // "page job", "lookup job"
+    std::map<std::string, std::size_t> not_asked;     // why something was not asked of the site -> how often
+    std::size_t not_modified = 0, named_page = 0, named_no_page = 0;
+    std::int64_t bytes = 0;
 };
+
+inline Request job(bool, std::int64_t, std::int64_t, double, double, double, double, double) { return {}; }
+inline Request not_asked(std::int64_t, std::string_view) { return {}; }
 
 // A request the site did not answer.
 inline bool refused(const Request& request) { return request.status == 0 && request.error != 0; }
