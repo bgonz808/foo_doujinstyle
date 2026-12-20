@@ -1183,6 +1183,21 @@ private:
             note.target = "for " + std::to_string(static_cast<int>(leave_alone)) + " s after three requests in a row went unanswered";
             doujin::site_ledger::append(doujin::site_ledger::file(), note);
         };
+        // Where each page read and lookup spent its time goes into the request record, beside the requests themselves.
+        options.job_timed = [&](const doujin::queue_dispatch::Timing& timing) {
+            if (doujin::site_ledger::file().empty()) return;
+            const auto ms = [](double seconds) { return std::to_string(static_cast<std::int64_t>(seconds * 1000 + 0.5)); };
+            doujin::site_ledger::Request note;
+            note.started = static_cast<std::int64_t>((wall() - timing.ran - timing.saved - timing.told) * 1000);
+            note.took = static_cast<std::int64_t>(timing.ran * 1000 + 0.5);
+            note.who = "worker";
+            note.kind = timing.page ? "page job" : "lookup job";
+            note.method = "-";
+            note.target = "release " + std::to_string(timing.release) + ": waited " + ms(timing.waited) + " ms, of which allowance " +
+                          ms(timing.allowance) + " ms; ran " + ms(timing.ran) + " ms; saved in " + ms(timing.saved) + " ms; told in " +
+                          ms(timing.told) + " ms";
+            doujin::site_ledger::append(doujin::site_ledger::file(), note);
+        };
         auto first = request.value("ranks", nlohmann::ordered_json::array());
         const bool streamed = request.value("stream_events", false) && on_event;
         return doujin::queue_dispatch::run(db, request.at("ids"), now, options, offer_fetch,

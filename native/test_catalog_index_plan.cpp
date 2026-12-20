@@ -2,6 +2,7 @@
 #include "catalog_idle_plan.hpp"
 #include <set>
 #include <cassert>
+#include <chrono>
 #include <stdexcept>
 #include <string>
 
@@ -90,4 +91,30 @@ int main() {
     for (int i=1;i<=513;++i) oversized.push_back(i);
     try { (void)select(db.get(), oversized, 1000000, true); assert(false); }
     catch (const std::runtime_error&) {}
+
+    // Planning for one release looks at that release's copies, not at every archive the catalog holds: with
+    // thousands of other releases fully indexed it answers as quickly, and the same.
+    {
+        std::string inventory = "[", probes = "{";
+        for (int member = 0; member < 40; ++member) {
+            const auto path = "Album/" + std::to_string(member) + " - a track with a fairly long name.flac";
+            inventory += std::string(member ? "," : "") + "{\"kind\":\"audio_candidate\",\"path\":\"" + path +
+                         "\",\"suffix\":\".flac\",\"zip_method\":0,\"uncompressed_bytes\":30000000}";
+            probes += std::string(member ? "," : "") + "\"" + path + "\":{\"prefix_status\":\"ok\",\"title\":\"a title\",\"artist\":\"an artist\"}";
+        }
+        const std::string archive = "{\"format\":\"zip\",\"audio_probes\":" + probes + "},\"header_probe_pass_complete\":true,\"inventory\":" +
+                                    inventory + "]}";
+        doujin::execute(db.get(), "BEGIN");
+        for (int copy = 1000; copy < 4000; ++copy) {
+            doujin::write(db.get(), "INSERT INTO copies VALUES (?,?,?,?,?,?,?)",
+                {copy, "https://www.mediafire.com/file/x" + std::to_string(copy) + "/Test/file", "mediafire.com", "{}", 999999, nullptr, archive});
+            doujin::write(db.get(), "INSERT INTO release_copies VALUES (?,?,1)", {copy, copy});
+        }
+        doujin::execute(db.get(), "COMMIT");
+        const auto began = std::chrono::steady_clock::now();
+        const auto again = select(db.get(), nlohmann::json::array({1,2,3,4}), 1000000, true);
+        const auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+        assert(again["archives"].size() == 3 && again["archives"][0]["id"] == 11 && again["archives"][2]["id"] == 14);
+        assert(took < 0.5);
+    }
 }
