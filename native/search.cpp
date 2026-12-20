@@ -4,6 +4,7 @@
 #include <foobar2000/SDK/ole_interaction.h>
 #include "cache_usage.hpp"
 #include "site_links.hpp"
+#include "site_ledger.hpp"
 #include "site_discovery.hpp"
 #include "playlist_entry.hpp"
 #include "link_progress.hpp"

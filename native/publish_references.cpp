@@ -1092,7 +1092,17 @@ private:
             return wait;
         };
         options.site_paused = [&, db] { return doujin::site_allowance::paused_until(db, wall()) > 0; };
-        options.site_refused = [&, db] { doujin::site_allowance::pause(db, wall(), leave_alone); };
+        options.site_refused = [&, db] {
+            doujin::site_allowance::pause(db, wall(), leave_alone);
+            if (doujin::site_ledger::file().empty()) return;
+            doujin::site_ledger::Request note;
+            note.started = static_cast<std::int64_t>(wall() * 1000);
+            note.who = "worker";
+            note.kind = "left alone";
+            note.method = "-";
+            note.target = "for " + std::to_string(static_cast<int>(leave_alone)) + " s after three requests in a row went unanswered";
+            doujin::site_ledger::append(doujin::site_ledger::file(), note);
+        };
         auto first = request.value("ranks", nlohmann::ordered_json::array());
         const bool streamed = request.value("stream_events", false) && on_event;
         return doujin::queue_dispatch::run(db, request.at("ids"), now, options, offer_fetch,
@@ -2098,6 +2108,13 @@ int native_explicit_archive(const std::vector<std::string>& args) {
 int worker_main(const std::vector<std::string>& args) {
     if (args.size() == 2 && args[1] == "--version") {
         doujin::print_worker_build_identity();
+        return 0;
+    }
+    // Requests to the site are recorded beside the catalog (site_ledger.hpp).
+    if (const auto log = failure_log(args); !log.empty()) doujin::site_ledger::file() = log.parent_path() / "site-requests.tsv";
+    if (args.size() >= 2 && args[1] == "--site-requests-report") {
+        std::fputs(doujin::site_ledger::report(doujin::site_ledger::summarise(
+                       doujin::site_ledger::read_file(doujin::site_ledger::file()))).c_str(), stdout);
         return 0;
     }
     if (args.size() >= 2 && args[1] == "--foreground-search")

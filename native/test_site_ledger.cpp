@@ -29,7 +29,8 @@ int main(int argc, char** argv) {
     assert(!ledger::read("") && !ledger::read("not a line") && !ledger::read("1\t2\tworker"));
     Request odd = one;
     odd.target = "/?p=search&result=a\tb\nc";
-    assert(ledger::read(ledger::line(odd).substr(0, ledger::line(odd).size() - 1))->target == "/?p=search&result=a b c");
+    const auto cleaned = ledger::read(ledger::line(odd).substr(0, ledger::line(odd).size() - 1));
+    assert(cleaned && cleaned->target == "/?p=search&result=a b c");
     assert(ledger::target("https://doujinstyle.com/?p=home&page=3") == "/?p=home&page=3");
     assert(ledger::target("https://doujinstyle.com") == "/");
 
@@ -48,6 +49,7 @@ int main(int argc, char** argv) {
     // What happened, for looking back after the site stops answering. Twenty lookups one second apart, three of
     // them overlapping, then a page, then three requests the site dropped.
     std::vector<Request> history;
+    history.reserve(24);
     for (int at = 0; at < 20; ++at)
         history.push_back({1'000'000 + at * 1000, at < 3 ? 2500 : 300, "worker", 1, "lookup", "POST", 200, 0, 100, "/"});
     history.push_back({1'030'000, 200, "player", 2, "list page", "GET", 200, 0, 70000, "/?p=home&page=3"});
