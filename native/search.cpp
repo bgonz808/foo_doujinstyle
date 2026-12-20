@@ -6,6 +6,7 @@
 #include "site_links.hpp"
 #include "site_ledger.hpp"
 #include "site_discovery.hpp"
+#include "entry_outcome.hpp"
 #include "playlist_entry.hpp"
 #include "link_progress.hpp"
 #include "menu_label.hpp"

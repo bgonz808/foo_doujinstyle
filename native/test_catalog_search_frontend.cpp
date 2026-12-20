@@ -191,6 +191,8 @@ int main() {
         first.page_allowance = "100,1,0.25";
         first.lookup_reserve = 5;
         first.site_jitter = 0.2;
+        first.outcomes = true;   // and why a release that ended without tracks has none
+        bool outcomes_asked = false;
         std::vector<std::string> lines;
         int published = 0;
         std::size_t shown_by_page = 0;
@@ -223,6 +225,11 @@ int main() {
                         {"pages", nlohmann::ordered_json::array()}, {"cancelled", false}, {"rate_limited", false},
                         {"moved_aside", 0}, {"unfinished", 0}};
             }
+            if (op == "release_outcomes") {
+                outcomes_asked = true;
+                assert(cmd.at("ids") == nlohmann::ordered_json::array({52}));
+                return {{"outcomes", nlohmann::ordered_json::array({"\x1f" "52\tgone\tits archive is a 7z, which cannot be read"})}};
+            }
             throw std::runtime_error("Unexpected operation");
         };
         (void)run(first, indexing, [&](std::string text) { lines.push_back(std::move(text)); },
@@ -230,6 +237,7 @@ int main() {
             [&](std::int64_t, const std::string&) {},
             [&](std::int64_t, const std::string&) {});
         assert(shown_by_page == 1 && published == 2);
+        assert(outcomes_asked && lines.back() == "\x1f" "52\tgone\tits archive is a 7z, which cannot be read");
     }
 
     auto broken = submit;
