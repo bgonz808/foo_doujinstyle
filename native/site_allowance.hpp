@@ -19,6 +19,7 @@ struct Settings {
     int at_once = 20;
     double refill_seconds = 45;
     double apart_seconds = 1;
+    double jitter = 0;  // the spacing varies by up to this share of itself, either way
     bool operator==(const Settings&) const = default;
 };
 
@@ -71,7 +72,7 @@ inline int left(sqlite3* db, const char* kind, const Settings& settings, double 
 }
 
 // Seconds until the next request of this kind may be made; zero when it may be made now.
-inline double wait(sqlite3* db, const char* kind, const Settings& settings, double now) {
+inline double wait(sqlite3* db, const char* kind, const Settings& settings, double now, int = 0) {
     const auto state = detail::read(db, kind, settings, now);
     const auto since = detail::ms(now) - state.last;
     const auto apart = since >= 0 && since < detail::ms(settings.apart_seconds) ? detail::ms(settings.apart_seconds) - since : 0;

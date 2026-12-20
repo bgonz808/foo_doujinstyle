@@ -29,7 +29,13 @@ struct Options {
     bool headers = true;
     bool cover = false;
     // What may be asked of the site (site_allowance.hpp), as the coordinator sees it. Each is optional.
-    std::function<double()> lookup_wait;   // seconds until a lookup may start; zero means it may, and it is counted
+    // Seconds until a lookup may start; zero means it may, and it is counted. Told whether the listener asked to
+    // play the release, for which some of the allowance may be held back.
+    std::function<double(bool)> lookup_wait;
+    std::function<double()> page_wait;     // the same for reading a release's page
+    // Reading a release's page ahead of its lookup: {"observation", "error"}. Unset, pages are not read ahead.
+    std::function<nlohmann::ordered_json(std::int64_t, const std::stop_token&)> page_fetch;
+    std::function<bool(std::int64_t)> page_kept;  // the release's page was read before and need not be again
     std::function<bool()> site_paused;     // the site is not to be asked anything for now
     std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
     int refusals = 3;
@@ -155,7 +161,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
                     site_halted = paused = true;
                     break;
                 }
-                if (options.lookup_wait && options.lookup_wait() > 0) {
+                if (options.lookup_wait && options.lookup_wait(false) > 0) {
                     awaiting_allowance = true;
                     break;
                 }

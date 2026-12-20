@@ -96,6 +96,11 @@ public:
         ++at->second.asides;
     }
 
+    template <class Named>
+    std::optional<std::int64_t> first(Lane, double, const Named&) const { return {}; }
+    int standing(std::int64_t, double) const { return -1; }
+    bool start(std::int64_t, double) { return false; }
+
     bool idle() const { return jobs_.empty(); }
     std::size_t waiting(Lane lane) const { return count(lane, false); }
     std::size_t running(Lane lane) const { return count(lane, true); }

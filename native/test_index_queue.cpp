@@ -131,4 +131,26 @@ int main() {
         assert(queue.raise(52, Rank::play));
         assert(queue.waiting(Lane::site) == 2 && queue.running(Lane::site) == 1);
     }
+
+    // The coordinator may choose among what waits in a lane: the first of the jobs it names, how a job stands now,
+    // and the start of exactly that job when a slot is free.
+    {
+        Queue queue(Settings{.site_slots = 1, .host_slots = 1});
+        queue.add(10, Rank::listed, Lane::site, 0);
+        queue.add(12, Rank::listed, Lane::site, 1);
+        queue.add(14, Rank::nearby, Lane::site, 2);
+        const auto pages = [](std::int64_t key) { return key % 4 == 0; };
+        const auto lookups = [](std::int64_t key) { return key % 4 == 2; };
+        assert(queue.first(Lane::site, 3, pages) == 12);
+        assert(queue.first(Lane::site, 3, lookups) == 14);   // the higher rank, though it came last
+        assert(queue.first(Lane::host, 3, pages) == none);
+        assert(queue.standing(14, 3) > queue.standing(12, 3) && queue.standing(10, 3) == queue.standing(12, 3));
+        assert(queue.standing(99, 3) < 0);
+        assert(!queue.start(99, 3));
+        assert(queue.start(12, 3) && queue.running(Lane::site) == 1);
+        assert(!queue.start(12, 3) && !queue.start(14, 3));    // running already; the lane's one slot is taken
+        assert(queue.first(Lane::site, 3, pages) == none && queue.first(Lane::site, 3, lookups) == 14);
+        queue.finish(12);
+        assert(queue.start(14, 4) && queue.first(Lane::site, 4, lookups) == 10);
+    }
 }
