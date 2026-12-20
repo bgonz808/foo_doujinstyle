@@ -59,7 +59,11 @@ inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_
     if (include_offers) {
         const auto sql = "SELECT id FROM releases WHERE (offer_checked IS NULL OR "
             "(offer_error IS NOT NULL AND offer_checked < ?) OR "
-            "(offer_error IS NULL AND offer_checked < ?)) "
+            // An old lookup that succeeded is made again only when no link of the release still gives an archive
+            // that reads: the hosts say when a link has died, and the site need not be asked meanwhile.
+            "(offer_error IS NULL AND offer_checked < ? AND NOT EXISTS ("
+            "SELECT 1 FROM release_copies rc JOIN copies c ON c.id=rc.copy_id WHERE rc.release_id=releases.id "
+            "AND rc.current=1 AND c.archive IS NOT NULL AND c.archive_error IS NULL))) "
             "AND id IN (" + placeholders + ") "
             "ORDER BY offer_checked IS NOT NULL, offer_checked, id DESC LIMIT ?";
         const auto statement = prepare(db, sql.c_str());

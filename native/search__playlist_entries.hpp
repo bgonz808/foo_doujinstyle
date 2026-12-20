@@ -273,19 +273,38 @@ private:
             if (stopping()) return;
             // What the worker did not report: ready after all, or to be tried again.
             std::size_t retry = 0;
+            std::vector<std::int64_t> gone;
+            std::string reasons;
             for (const auto release : left) {
                 auto references = SiteLinkLoader::release_references(batch.places.tracks, std::to_string(release), quiet_);
-                if (references.empty()) {
-                    ++retry;
-                    set(release, State::retry);
-                } else {
+                const auto told = outcomes_.find(release);
+                if (!references.empty()) {
                     fb2k::inMainThread([release, references] { Service::get().place(release, references); });
                     forget(release);
+                } else if (told != outcomes_.end() && told->second.kind == doujin::entry_outcome::Kind::gone) {
+                    // It can never have tracks: its entries are taken off the playlists, and the reason is said.
+                    gone.push_back(release);
+                    if (gone.size() <= 20) reasons += "\n  release " + std::to_string(release) + ": " + told->second.reason;
+                    forget(release);
+                } else {
+                    ++retry;
+                    if (told != outcomes_.end() && retry <= 20)
+                        reasons += "\n  release " + std::to_string(release) + " (kept): " + told->second.reason;
+                    set(release, State::retry);
                 }
             }
-            if (retry) {
-                const auto summary = "DoujinStyle: " + std::to_string(retry) + " of " + std::to_string(batch.releases.size()) +
-                                     " releases from " + batch.address + " have no tracks yet; their entries stay and are tried again when played.";
+            if (!gone.empty())
+                fb2k::inMainThread([gone] {
+                    const metadb_handle_list nothing;
+                    for (const auto release : gone)
+                        (void)swap([release](const char* path) { return release_of(path) == release; }, nothing);
+                });
+            if (retry || !gone.empty()) {
+                auto summary = "DoujinStyle: of " + std::to_string(batch.releases.size()) + " releases from " + batch.address + ", ";
+                if (!gone.empty()) summary += std::to_string(gone.size()) + " cannot be played and their entries were removed";
+                if (retry && !gone.empty()) summary += "; ";
+                if (retry) summary += std::to_string(retry) + " have no tracks yet, and their entries stay and are tried again when played";
+                summary += "." + reasons;
                 fb2k::inMainThread([summary] { console::print(summary.c_str()); });
             }
         }
@@ -347,6 +366,8 @@ private:
             worker_allowance_ = batch.allowance;
         }
         bool ended = false;  // the worker's mark that this search is over
+        auto& outcomes = outcomes_;
+        outcomes.clear();
         std::string output;
         std::map<std::int64_t, std::vector<std::string>> reported;
         std::set<std::string> seen;
@@ -410,6 +431,8 @@ private:
                 if (line.ends_with('\r')) line.remove_suffix(1);
                 if (line.starts_with('\x18')) {
                     ended = true;
+                } else if (const auto told = doujin::entry_outcome::read(line)) {
+                    if (wanted(told->first)) outcomes[told->first] = told->second;
                 } else if (line.starts_with('\x1c')) {
                     line.remove_prefix(1);
                     const auto tab = line.find('\t');
@@ -501,6 +524,7 @@ private:
     }
 
     doujin::entry::Awaited<fs::path> awaited_;
+    std::map<std::int64_t, doujin::entry_outcome::Outcome> outcomes_;  // of the batch in hand; the service's thread only
     Handle job_, process_, reader_, control_;
     fs::path worker_catalog_, worker_tracks_;
     std::wstring worker_allowance_;

@@ -31,7 +31,9 @@ int main() {
          "CREATE TABLE copies (id INTEGER PRIMARY KEY,share_url TEXT,host TEXT,offer TEXT,"
          "archive_checked INTEGER,archive_error TEXT,archive TEXT);"
          "CREATE TABLE release_copies (release_id INTEGER,copy_id INTEGER,current INTEGER);"
-         "INSERT INTO releases VALUES(1,NULL,NULL),(2,990000,NULL),(3,0,'timeout'),(4,999999,NULL),(5,999999,NULL),(6,999999,NULL),(7,999999,NULL);"
+         "INSERT INTO releases VALUES(1,NULL,NULL),(2,990000,NULL),(3,0,'timeout'),(4,999999,NULL),(5,999999,NULL),(6,999999,NULL),(7,999999,NULL),"
+         // Looked up long ago, successfully: 8's link still gives an archive that reads; 9's archive failed; 30 has no copy.
+         "(8,0,NULL),(9,0,NULL),(30,0,NULL);"
          "INSERT INTO copies VALUES"
          "(10,'https://www.mediafire.com/file/abc/Test/file','mediafire.com','{}',NULL,NULL,NULL),"
          "(11,'https://mega.nz/file/PublicID#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8','mega.nz','{}',NULL,NULL,NULL),"
@@ -52,7 +54,8 @@ int main() {
          "(23,'https://www.mediafire.com/file/hij/Test/file','mediafire.com','{}',900000,NULL,'{\"format\":\"zip\",\"audio_probes\":{\"a.flac\":{\"prefix_status\":\"timeout\"}},\"header_probe_pass_complete\":false,\"inventory\":[{\"path\":\"a.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\",\"zip_method\":0}]}'),"
          "(21,'https://www.mediafire.com/file/bcd/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"00 album.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"},{\"path\":\"Disc A/01.flac\",\"suffix\":\".flac\",\"kind\":\"audio_candidate\"}]}'),"
          "(20,'https://www.mediafire.com/file/yza/Test/file','mediafire.com','{}',999999,NULL,'{\"format\":\"zip\",\"audio_probes\":{},\"header_probe_pass_complete\":true,\"inventory\":[{\"path\":\"a/disc.cue\",\"suffix\":\".cue\",\"kind\":\"metadata\"}],\"cue_sheets\":{\"a/disc.cue\":{\"status\":\"malformed\"}}}');"
-         "INSERT INTO release_copies VALUES(1,10,1),(1,11,1),(1,12,1),(1,13,1),"
+         "INSERT INTO copies VALUES(24,'https://www.mediafire.com/file/klm/Test/file','mediafire.com','{}',999999,'HTTP 404',NULL);"
+         "INSERT INTO release_copies VALUES(8,15,1),(9,24,1),(9,15,0),(1,10,1),(1,11,1),(1,12,1),(1,13,1),"
          "(2,14,1),(2,15,1),(3,10,0),(4,10,0),(5,16,1),(5,17,1),(5,18,1),(6,19,1),(6,20,1),(6,21,1),(7,22,1),(7,23,1);");
     using doujin::index_plan::select;
     auto plan = select(db.get(), nlohmann::json::array({1,2,3,4}), 1000000, true);
@@ -62,6 +65,9 @@ int main() {
     assert(plan["archives"][1]["id"] == 10);
     assert(plan["archives"][2]["id"] == 14); // corrupted stored archive gets re-probed
     assert(select(db.get(), nlohmann::json::array({1}), 1000000, false)["offers"].empty());
+    // A link that still gives a readable archive is not asked for again however old it is; one whose archive
+    // failed, or a release with no link, is.
+    assert((select(db.get(), nlohmann::json::array({8,9,30}), 4000000, true)["offers"] == nlohmann::json::array({30,9})));
     assert(select(db.get(), nlohmann::json::array({4}), 1000000, true)["archives"].empty());
     const auto rar = select(db.get(), nlohmann::json::array({5}), 1000000, true)["archives"];
     assert(rar.size() == 1 && rar[0]["id"] == 16);

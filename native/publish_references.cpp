@@ -27,6 +27,7 @@
 #include "archive_progress.hpp"
 #include "catalog_archive_dispatch.hpp"
 #include "catalog_queue_dispatch.hpp"
+#include "entry_outcome_catalog.hpp"
 #include "site_allowance.hpp"
 #include "worker_control.hpp"
 #include "publication_lock.hpp"
@@ -879,6 +880,17 @@ public:
         if (operation == "publication_snapshot") return publication_snapshot(db_path, request);
         if (operation == "publish_release") return publish_release(db_path, request);
         if (operation == "publish_many") return publish_many(db_path, request);
+        if (operation == "release_outcomes") {
+            // Why each of these releases has no tracks, as lines for whoever placed entries for them.
+            const auto db = doujin::connect(request.at("db").get<std::string>(), SQLITE_OPEN_READONLY);
+            auto lines = nlohmann::ordered_json::array();
+            for (const auto& id : request.at("ids")) {
+                const auto outcome = doujin::entry_outcome::of(db.get(), id.get<std::int64_t>());
+                if (outcome.kind != doujin::entry_outcome::Kind::ready)
+                    lines.push_back(doujin::entry_outcome::line(id.get<std::int64_t>(), outcome));
+            }
+            return {{"outcomes", std::move(lines)}};
+        }
         if (operation == "catalog_chart_job") {
             const auto period = request.at("period").get<std::string>();
             const auto ttl = doujin::chart_job::ttl(period);
@@ -1879,6 +1891,7 @@ int native_foreground(const std::vector<std::string>& args) {
         doujin::search_frontend::Options options;
         options.queue = true;
         options.pages_first = true;
+        options.outcomes = true;
         std::string chart_period;
         bool cached_only = false;
         std::set<std::string> keys;

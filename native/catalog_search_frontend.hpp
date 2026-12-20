@@ -38,6 +38,7 @@ struct Options {
     double site_jitter = 0;      // the spacing of requests varies by this share of itself
     int lookup_reserve = 0;      // lookups held back for what the listener plays
     bool pages_first = false;    // release pages are read ahead of the lookups, and shown as they are read
+    bool outcomes = false;       // say why each release that ended without tracks has none
     double site_pause_seconds = 3 * 3600;  // how long the site is left alone after it refuses
     bool queue = false;  // lookups and archive reads side by side, in the queue's order
 };
@@ -324,6 +325,20 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
             emit("DoujinStyle stopped answering, so it is being left alone for a while; what is already known was still indexed.");
         (void)publish();
         totals.releases_with_tracks = published_ids.size();
+        if (options.outcomes && options.result_rows) {
+            auto without = nlohmann::ordered_json::array();
+            for (const auto& [id, value] : found) {
+                (void)value;
+                if (!published_ids.contains(id)) without.push_back(id);
+            }
+            if (!without.empty()) {
+                const auto told = request({{"operation", "release_outcomes"}, {"ids", without}});
+                if (!told.is_object() || !told.contains("outcomes") || !told.at("outcomes").is_array())
+                    throw std::runtime_error("Malformed release outcomes");
+                for (const auto& line : told.at("outcomes"))
+                    if (line.is_string()) emit(line.template get<std::string>());
+            }
+        }
         return totals;
     }
     nlohmann::ordered_json dispatch_request{{"operation", "catalog_index_dispatch"},
