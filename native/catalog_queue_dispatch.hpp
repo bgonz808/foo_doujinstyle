@@ -36,6 +36,7 @@ struct Options {
     // Reading a release's page ahead of its lookup: {"observation", "error"}. Unset, pages are not read ahead.
     std::function<nlohmann::ordered_json(std::int64_t, const std::stop_token&)> page_fetch;
     std::function<bool(std::int64_t)> page_kept;  // the release's page was read before and need not be again
+    double turn_wait = 2;  // seconds a turn is held for a request waiting on its allowance before the other kind goes
     std::function<bool()> site_paused;     // the site is not to be asked anything for now
     std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
     int refusals = 3;
@@ -44,7 +45,7 @@ struct Options {
 using Raise = std::pair<std::int64_t, index_queue::Rank>;
 
 // `wanted()` is polled by the coordinator and returns releases whose rank was raised since the last poll.
-// `report` receives {"kind": "offer" | "archive", "event": the committed event}.
+// `report` receives {"kind": "page" | "offer" | "archive", "event": the committed event}.
 template <class OfferFetch, class ArchiveFetch, class Report, class Wanted>
 nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::int64_t now, const Options& options,
                            const OfferFetch& offer_fetch, const ArchiveFetch& archive_fetch, const Report& report,
@@ -58,8 +59,12 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
     }
     const auto began = std::chrono::steady_clock::now();
     const auto clock = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); };
-    const auto site_key = [](std::int64_t release) { return release * 2; };
+    // Site lane: a release's page, then its download-link lookup. Host lane: a copy's archive.
+    const auto page_key = [](std::int64_t release) { return release * 4; };
+    const auto lookup_key = [](std::int64_t release) { return release * 4 + 2; };
     const auto host_key = [](std::int64_t copy) { return copy * 2 + 1; };
+    const auto is_page = [](std::int64_t key) { return key % 4 == 0; };
+    const auto is_lookup = [](std::int64_t key) { return key % 4 == 2; };
 
     index_queue::Queue queue(options.queue);
     std::map<std::int64_t, Rank> ranks;                        // by release
@@ -88,7 +93,11 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
     };
 
     auto plan = index_plan::select(db, ids, now, true);
-    for (const auto& release : plan.at("offers")) queue.add(site_key(release.template get<std::int64_t>()), Rank::listed, Lane::site, 0);
+    for (const auto& item : plan.at("offers")) {
+        const auto release = item.template get<std::int64_t>();
+        const bool read_first = options.page_fetch && !(options.page_kept && options.page_kept(release));
+        queue.add(read_first ? page_key(release) : lookup_key(release), Rank::listed, Lane::site, 0);
+    }
     plan_archives(plan.at("archives"), ids);
 
     struct Done {
@@ -122,6 +131,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
     };
 
     auto offer_events = nlohmann::ordered_json::array(), archive_events = nlohmann::ordered_json::array();
+    auto page_events = nlohmann::ordered_json::array();
     bool site_halted = false, host_halted = false, rate_limited = false, paused = false;
     std::size_t moved_aside = 0;
     int refused_in_a_row = 0;
@@ -150,7 +160,8 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
             for (const auto& [release, rank] : wanted()) {
                 auto& kept = ranks[release];
                 kept = std::max(rank_of(release), rank);
-                queue.raise(site_key(release), kept);
+                queue.raise(page_key(release), kept);
+                queue.raise(lookup_key(release), kept);
                 for (const auto& [copy, releases] : served)
                     if (releases.contains(release)) queue.raise(host_key(copy), kept);
             }
@@ -161,14 +172,36 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
                     site_halted = paused = true;
                     break;
                 }
-                if (options.lookup_wait && options.lookup_wait(false) > 0) {
-                    awaiting_allowance = true;
+                // Of the page and the lookup that would go next, the one standing higher has the turn, the page
+                // when they stand alike: a page read shows more. One kept waiting by its own allowance leaves the
+                // turn to the other.
+                std::optional<std::int64_t> turn[2]{queue.first(Lane::site, at, is_page), queue.first(Lane::site, at, is_lookup)};
+                if (turn[0] && turn[1] && queue.standing(*turn[1], at) > queue.standing(*turn[0], at)) std::swap(turn[0], turn[1]);
+                std::optional<std::int64_t> key;
+                for (const auto& candidate : turn) {
+                    if (!candidate) continue;
+                    const bool play = queue.standing(*candidate, at) >= static_cast<int>(Rank::play);
+                    const auto wait = is_page(*candidate) ? (options.page_wait ? options.page_wait() : 0.0)
+                                                          : (options.lookup_wait ? options.lookup_wait(play) : 0.0);
+                    if (wait > 0) {
+                        awaiting_allowance = true;
+                        continue;
+                    }
+                    key = candidate;
                     break;
                 }
-                const auto key = queue.take(Lane::site, at);
-                if (!key) break;
+                if (!key || !queue.start(*key, at)) break;
                 auto& job = running[*key];
-                job.release = *key / 2;
+                job.release = *key / 4;
+                if (is_page(*key)) {
+                    job.thread = std::thread([&, key = *key, release = job.release, token = job.source.get_token()] {
+                        nlohmann::ordered_json reply;
+                        try { reply = options.page_fetch(release, token); }
+                        catch (const std::exception& error) { reply = failed(error); }
+                        finished(key, std::move(reply));
+                    });
+                    continue;
+                }
                 const auto task = offer_executor::candidates(db, nlohmann::ordered_json::array({job.release})).at(0);
                 job.thread = std::thread([&, key = *key, task, token = job.source.get_token()] {
                     nlohmann::ordered_json reply;
@@ -229,18 +262,36 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
             running.erase(item.key);
             job.thread.join();
             const bool limited = item.reply.is_object() && item.reply.value("rate_limited", false);
-            if (item.key % 2 == 0) {
-                const bool was_refused = refused(item.reply);
-                auto event = offer_executor::commit(db, {job.release, std::move(item.reply)}, now);
-                queue.finish(item.key);
-                report(nlohmann::ordered_json{{"kind", "offer"}, {"event", event}});
-                offer_events.push_back(std::move(event));
+            const auto site_answered = [&](bool was_refused) {
                 if (limited) site_halted = rate_limited = true;
                 refused_in_a_row = was_refused ? refused_in_a_row + 1 : 0;
                 if (refused_in_a_row >= options.refusals && !site_halted) {
                     site_halted = paused = true;
                     if (options.site_refused) options.site_refused();
                 }
+            };
+            if (is_page(item.key)) {
+                // What the page says is kept; the release's lookup is not marked as made.
+                const auto observation = item.reply.is_object() ? item.reply.value("observation", nlohmann::ordered_json()) : nlohmann::ordered_json();
+                if (observation.is_object()) {
+                    Transaction transaction(db);
+                    save_listing(db, combine_listing(db, observation), now);
+                    transaction.commit();
+                }
+                nlohmann::ordered_json event{{"id", job.release}, {"had_observation", observation.is_object()},
+                                             {"error", item.reply.is_object() ? item.reply.value("error", nlohmann::ordered_json()) : nlohmann::ordered_json()}};
+                queue.finish(item.key);
+                report(nlohmann::ordered_json{{"kind", "page"}, {"event", event}});
+                page_events.push_back(std::move(event));
+                site_answered(refused(item.reply));
+                queue.add(lookup_key(job.release), rank_of(job.release), Lane::site, clock());
+            } else if (is_lookup(item.key)) {
+                const bool was_refused = refused(item.reply);
+                auto event = offer_executor::commit(db, {job.release, std::move(item.reply)}, now);
+                queue.finish(item.key);
+                report(nlohmann::ordered_json{{"kind", "offer"}, {"event", event}});
+                offer_events.push_back(std::move(event));
+                site_answered(was_refused);
                 const auto one = nlohmann::ordered_json::array({job.release});
                 plan_archives(index_plan::select(db, one, now, false).at("archives"), one);
             } else if (job.asked && (!item.reply.is_object() || item.reply.value("archive", nlohmann::ordered_json()).is_null()) && !limited) {
@@ -260,7 +311,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
         throw;
     }
     join_all();
-    return {{"offers", std::move(offer_events)}, {"archives", std::move(archive_events)},
+    return {{"offers", std::move(offer_events)}, {"archives", std::move(archive_events)}, {"pages", std::move(page_events)},
             {"rate_limited", rate_limited}, {"cancelled", stop.stop_requested()}, {"moved_aside", moved_aside},
             {"paused", paused},
             {"unfinished", queue.waiting(index_queue::Lane::site) + queue.waiting(index_queue::Lane::host)}};

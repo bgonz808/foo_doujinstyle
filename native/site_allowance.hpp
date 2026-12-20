@@ -23,20 +23,20 @@ struct Settings {
     bool operator==(const Settings&) const = default;
 };
 
-// "at_once,refill_seconds,apart_seconds" as the player hands it to the worker; anything else is the usual.
-inline Settings parse(std::string_view text) {
+// "at_once,refill_seconds,apart_seconds" as the player hands it to the worker; anything else is `otherwise`.
+inline Settings parse(std::string_view text, const Settings& otherwise = {}) {
     double values[3]{};
     for (int at = 0; at < 3; ++at) {
         const auto comma = text.find(',');
         const auto field = text.substr(0, comma);
-        if ((comma == text.npos) != (at == 2) || field.empty()) return {};
+        if ((comma == text.npos) != (at == 2) || field.empty()) return otherwise;
         const auto [end, error] = std::from_chars(field.data(), field.data() + field.size(), values[at]);
-        if (error != std::errc{} || end != field.data() + field.size()) return {};
+        if (error != std::errc{} || end != field.data() + field.size()) return otherwise;
         text.remove_prefix(comma == text.npos ? text.size() : comma + 1);
     }
     if (values[0] < 1 || values[0] > 1000 || values[0] != std::floor(values[0]) || values[1] <= 0 || values[1] > 86400 ||
         values[2] < 0 || values[2] > 3600)
-        return {};
+        return otherwise;
     return {static_cast<int>(values[0]), values[1], values[2]};
 }
 
@@ -48,6 +48,18 @@ inline void ensure(sqlite3* db) {
                 "stamp INTEGER NOT NULL, last INTEGER NOT NULL)");
 }
 inline std::int64_t ms(double seconds) { return static_cast<std::int64_t>(std::llround(seconds * 1000)); }
+
+// The spacing after the request made at `last`: the same whenever it is asked, different from one request to the next.
+inline std::int64_t spacing(const Settings& settings, std::int64_t last) {
+    const auto apart = ms(settings.apart_seconds);
+    if (settings.jitter <= 0 || apart <= 0) return apart;
+    auto mixed = static_cast<std::uint64_t>(last) + 0x9e3779b97f4a7c15ull;
+    mixed = (mixed ^ (mixed >> 30)) * 0xbf58476d1ce4e5b9ull;
+    mixed = (mixed ^ (mixed >> 27)) * 0x94d049bb133111ebull;
+    mixed ^= mixed >> 31;
+    const auto share = static_cast<double>(mixed >> 11) / 9007199254740992.0;  // from 0 up to 1
+    return std::llround(static_cast<double>(apart) * (1 + std::min(settings.jitter, 0.9) * (2 * share - 1)));
+}
 
 // What is kept for a kind, as of `now`, under these settings. Credit is time earned towards requests: one request
 // costs `refill_seconds` of it, and it never exceeds what `at_once` requests cost.
@@ -71,12 +83,14 @@ inline int left(sqlite3* db, const char* kind, const Settings& settings, double 
     return static_cast<int>(detail::read(db, kind, settings, now).credit / detail::ms(settings.refill_seconds));
 }
 
-// Seconds until the next request of this kind may be made; zero when it may be made now.
-inline double wait(sqlite3* db, const char* kind, const Settings& settings, double now, int = 0) {
+// Seconds until the next request of this kind may be made; zero when it may be made now. With a reserve, the
+// request must leave that many in hand.
+inline double wait(sqlite3* db, const char* kind, const Settings& settings, double now, int reserve = 0) {
     const auto state = detail::read(db, kind, settings, now);
     const auto since = detail::ms(now) - state.last;
-    const auto apart = since >= 0 && since < detail::ms(settings.apart_seconds) ? detail::ms(settings.apart_seconds) - since : 0;
-    const auto refill = std::max<std::int64_t>(0, detail::ms(settings.refill_seconds) - state.credit);
+    const auto spacing = detail::spacing(settings, state.last);
+    const auto apart = since >= 0 && since < spacing ? spacing - since : 0;
+    const auto refill = std::max<std::int64_t>(0, detail::ms(settings.refill_seconds) * (std::max(reserve, 0) + 1) - state.credit);
     return static_cast<double>(std::max(apart, refill)) / 1000;
 }
 
@@ -113,9 +127,8 @@ inline void reset(sqlite3* db) {
 
 // The settings in force. Changing any of them gives everything back and ends any pause: that is how the listener
 // resets the allowance without a new build. False when they were already in force.
-inline bool configure(sqlite3* db, const Settings& settings) {
+inline bool configure(sqlite3* db, const Settings& settings, const char* row_kind = "(settings)") {
     detail::ensure(db);
-    constexpr const char* row_kind = "(settings)";
     const std::int64_t wanted[3]{settings.at_once, detail::ms(settings.refill_seconds), detail::ms(settings.apart_seconds)};
     auto row = query(db, "SELECT credit, stamp, last FROM site_allowance WHERE kind=?", {row_kind});
     const bool known = next(row.get());

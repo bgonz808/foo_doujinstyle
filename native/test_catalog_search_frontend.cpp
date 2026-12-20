@@ -182,6 +182,56 @@ int main() {
         assert(std::count_if(lines.begin(), lines.end(), [](const auto& line) { return line.starts_with("\x1c"); }) == 1);
     }
 
+    // Pages first: the worker is asked to read release pages ahead of the lookups, each kind under its own
+    // allowance, and what a page says is shown as soon as it is read, before the release's download link is known.
+    {
+        Options first = options;
+        first.queue = true;
+        first.pages_first = true;
+        first.page_allowance = "100,1,0.25";
+        first.lookup_reserve = 5;
+        first.site_jitter = 0.2;
+        std::vector<std::string> lines;
+        int published = 0;
+        std::size_t shown_by_page = 0;
+        const nlohmann::ordered_json offer{{"id", 52}, {"had_observation", false},
+            {"offers", nlohmann::ordered_json::array({nlohmann::ordered_json::array()})},
+            {"statuses", nlohmann::ordered_json::array({"Found www.mediafire.com offer"})}, {"error", nullptr}};
+        auto indexing = [&](nlohmann::ordered_json cmd, const std::function<void(const nlohmann::ordered_json&)>& event) -> nlohmann::ordered_json {
+            const auto op = cmd.at("operation").get<std::string>();
+            if (op == "site_search_job") {
+                event(page);
+                return {{"pages", nlohmann::ordered_json::array({batch})}, {"late_error", ""}};
+            }
+            if (op == "publish_many") {
+                ++published;
+                return {{"references", 0}, {"written", 0}, {"notifications", nlohmann::ordered_json::array()}};
+            }
+            if (op == "catalog_queue_dispatch") {
+                assert(cmd.value("pages_first", false) && cmd.at("page_allowance") == "100,1,0.25");
+                assert(cmd.at("lookup_reserve") == 5 && cmd.at("site_jitter") == 0.2);
+                const auto before = lines.size();
+                event({{"kind", "page"}, {"event", {{"id", 52}, {"had_observation", true}, {"error", nullptr}}}});
+                shown_by_page = lines.size() - before;
+                bool refused = false;
+                try {
+                    event({{"kind", "page"}, {"event", {{"id", 53}, {"had_observation", true}, {"error", nullptr}}}});
+                } catch (const std::runtime_error&) { refused = true; }
+                assert(refused);   // a page of a release that was not asked for
+                event({{"kind", "offer"}, {"event", offer}});
+                return {{"offers", nlohmann::ordered_json::array({offer})}, {"archives", nlohmann::ordered_json::array()},
+                        {"pages", nlohmann::ordered_json::array()}, {"cancelled", false}, {"rate_limited", false},
+                        {"moved_aside", 0}, {"unfinished", 0}};
+            }
+            throw std::runtime_error("Unexpected operation");
+        };
+        (void)run(first, indexing, [&](std::string text) { lines.push_back(std::move(text)); },
+            [&](std::int64_t) -> nlohmann::ordered_json { return row; },  // NOLINT(performance-no-automatic-move): lambdas don't move captures
+            [&](std::int64_t, const std::string&) {},
+            [&](std::int64_t, const std::string&) {});
+        assert(shown_by_page == 1 && published == 2);
+    }
+
     auto broken = submit;
     bool rejected = false;
     try {

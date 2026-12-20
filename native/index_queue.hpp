@@ -96,10 +96,32 @@ public:
         ++at->second.asides;
     }
 
+    // The job that would be handed out next in the lane among those `named` picks out; nothing when none waits.
     template <class Named>
-    std::optional<std::int64_t> first(Lane, double, const Named&) const { return {}; }
-    int standing(std::int64_t, double) const { return -1; }
-    bool start(std::int64_t, double) { return false; }
+    std::optional<std::int64_t> first(Lane lane, double now, const Named& named) const {
+        std::optional<std::int64_t> best;
+        for (const auto& [release, job] : jobs_) {
+            if (job.running || job.lane != lane || !named(release)) continue;
+            if (!best) { best = release; continue; }
+            const auto& chosen = jobs_.at(*best);
+            const auto mine = standing(job, now), theirs = standing(chosen, now);
+            if (mine > theirs || (mine == theirs && job.since < chosen.since)) best = release;
+        }
+        return best;
+    }
+    // How a job stands now, its waiting counted in; below zero for one that is not wanted.
+    int standing(std::int64_t release, double now) const {
+        const auto at = jobs_.find(release);
+        return at == jobs_.end() ? -1 : standing(at->second, now);
+    }
+    // That job, now running; false when it is not waiting or its lane is full.
+    bool start(std::int64_t release, double now) {
+        const auto at = jobs_.find(release);
+        if (at == jobs_.end() || at->second.running || running(at->second.lane) >= slots(at->second.lane)) return false;
+        at->second.running = true;
+        at->second.since = now;
+        return true;
+    }
 
     bool idle() const { return jobs_.empty(); }
     std::size_t waiting(Lane lane) const { return count(lane, false); }
@@ -129,15 +151,7 @@ private:
         return std::min(static_cast<int>(job.rank) + std::max(0, steps), static_cast<int>(Rank::queued));
     }
     std::optional<std::int64_t> first_waiting(Lane lane, double now) const {
-        std::optional<std::int64_t> best;
-        for (const auto& [release, job] : jobs_) {
-            if (job.running || job.lane != lane) continue;
-            if (!best) { best = release; continue; }
-            const auto& chosen = jobs_.at(*best);
-            const auto mine = standing(job, now), theirs = standing(chosen, now);
-            if (mine > theirs || (mine == theirs && job.since < chosen.since)) best = release;
-        }
-        return best;
+        return first(lane, now, [](std::int64_t) { return true; });
     }
 
     Settings settings_;
