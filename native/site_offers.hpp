@@ -273,8 +273,14 @@ public:
 
     const nlohmann::ordered_json page;
 
+    static ReleaseOffers kept(std::int64_t id, const nlohmann::ordered_json&) { return ReleaseOffers(id, nlohmann::ordered_json::object(), 0); }
+
 private:
+    ReleaseOffers(std::int64_t id, nlohmann::ordered_json held, int) : page(std::move(held)), id_(id) {}
     std::int64_t id_;
     std::size_t next_ = 0;
 };
+
+inline nlohmann::ordered_json page_read(std::int64_t, const ReleaseDocument&) { return nlohmann::ordered_json::object(); }
+inline bool has_kept_forms(const nlohmann::ordered_json&, std::int64_t) { return false; }
 }
