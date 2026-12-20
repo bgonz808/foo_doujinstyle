@@ -174,7 +174,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
                 }
                 // Of the page and the lookup that would go next, the one standing higher has the turn, the page
                 // when they stand alike: a page read shows more. One kept waiting by its own allowance leaves the
-                // turn to the other.
+                // turn to the other, unless the wait is short.
                 std::optional<std::int64_t> turn[2]{queue.first(Lane::site, at, is_page), queue.first(Lane::site, at, is_lookup)};
                 if (turn[0] && turn[1] && queue.standing(*turn[1], at) > queue.standing(*turn[0], at)) std::swap(turn[0], turn[1]);
                 std::optional<std::int64_t> key;
@@ -185,6 +185,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
                                                           : (options.lookup_wait ? options.lookup_wait(play) : 0.0);
                     if (wait > 0) {
                         awaiting_allowance = true;
+                        if (wait <= options.turn_wait) break;  // a short wait keeps the turn
                         continue;
                     }
                     key = candidate;
