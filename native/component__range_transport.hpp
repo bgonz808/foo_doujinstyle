@@ -16,6 +16,7 @@ public:
             session_.value = WinHttpOpen(doujin::http_user_agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session_.value) range_error("session open");
+        doujin::race_address_families(session_.value);
         const auto highest = doujin::http3::registry().global();
         capabilities_ = configure_http_capabilities(
             session_.value, doujin::live_smoke_enabled() ? std::min(highest, doujin::http3::Version::http2) : highest);
