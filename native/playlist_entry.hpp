@@ -4,6 +4,7 @@
 #include "site_links.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -136,14 +137,60 @@ inline std::string page_title(const discovery::SiteLink& link, bool and_after, s
            (and_after ? " and after: " : ": ") + std::string(target);
 }
 
+// A release's tracks as the worker names them, one line each ("\x1c<release>\t<file>"), with other notes of its own
+// between them. They are given out together: when a line in plain words comes, when no more has come for a moment,
+// or at the end. Never one track at a time.
 class Gathered {
 public:
     using Clock = std::chrono::steady_clock;
     using Tracks = std::vector<std::pair<std::int64_t, std::vector<std::string>>>;
     static constexpr std::chrono::milliseconds quiet{300};
-    Tracks line(std::string_view, Clock::time_point) { return {}; }
-    Tracks settled(Clock::time_point) { return {}; }
-    Tracks all() { return {}; }
+
+    // One line of the worker's; what is complete because of it.
+    Tracks line(std::string_view text, Clock::time_point now) {
+        if (text.starts_with('\x1c')) {
+            text.remove_prefix(1);
+            const auto tab = text.find('\t');
+            std::int64_t release = 0;
+            if (tab == text.npos || tab + 1 == text.size()) return {};
+            const auto [end, error] = std::from_chars(text.data(), text.data() + tab, release);
+            if (error != std::errc{} || end != text.data() + tab || release <= 0) return {};
+            auto& held = held_[release];
+            const auto name = std::string(text.substr(tab + 1));
+            if (std::find(held.names.begin(), held.names.end(), name) == held.names.end()) held.names.push_back(name);
+            held.last = now;
+            return {};
+        }
+        // A note of the worker's own (it starts with a control character) finishes nothing.
+        if (!text.empty() && static_cast<unsigned char>(text.front()) < 0x20) return {};
+        return all();
+    }
+    // The releases no track has been named for since `quiet` ago.
+    Tracks settled(Clock::time_point now) {
+        Tracks out;
+        for (auto at = held_.begin(); at != held_.end();) {
+            if (now - at->second.last < quiet) {
+                ++at;
+                continue;
+            }
+            out.emplace_back(at->first, std::move(at->second.names));
+            at = held_.erase(at);
+        }
+        return out;
+    }
+    Tracks all() {
+        Tracks out;
+        for (auto& [release, held] : held_) out.emplace_back(release, std::move(held.names));
+        held_.clear();
+        return out;
+    }
+
+private:
+    struct Held {
+        std::vector<std::string> names;
+        Clock::time_point last;
+    };
+    std::map<std::int64_t, Held> held_;
 };
 
 }  // namespace doujin::entry
