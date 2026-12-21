@@ -117,4 +117,18 @@ int main() {
         assert(again["archives"].size() == 3 && again["archives"][0]["id"] == 11 && again["archives"][2]["id"] == 14);
         assert(took < 0.5);
     }
+
+    // A lookup or an archive read that failed is left alone for a day. When the listener asks for the release
+    // again (plays its entry), it is tried again now; what succeeded is still not asked for again.
+    {
+        doujin::execute(db.get(), "INSERT INTO releases VALUES (40,999990,'Unexpected download offer destination'),(41,999990,NULL),(42,999990,NULL)");
+        doujin::execute(db.get(), "INSERT INTO copies VALUES (5000,'https://www.mediafire.com/file/again/Test/file','mediafire.com','{}',999990,'WinHTTP response failed (12002)',NULL)");
+        doujin::execute(db.get(), "INSERT INTO release_copies VALUES (41,5000,1)");
+        const auto wanted = nlohmann::json::array({40,41,42});
+        const auto usual = select(db.get(), wanted, 1000000, true);
+        assert(usual["offers"].empty() && usual["archives"].empty());
+        const auto again = select(db.get(), wanted, 1000000, true, true);
+        assert((again["offers"] == nlohmann::json::array({40})));
+        assert(again["archives"].size() == 1 && again["archives"][0]["id"] == 5000);
+    }
 }

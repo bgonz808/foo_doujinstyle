@@ -57,6 +57,7 @@ private:
 // A further search for a worker asked to stay: the page already in hand for it (empty: none), and the address.
 struct Search {
     std::string page, query;
+    bool again = false;  // the listener asked for it again: what failed lately is tried again
     bool operator==(const Search&) const = default;
 };
 

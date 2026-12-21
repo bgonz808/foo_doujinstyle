@@ -35,7 +35,8 @@ inline bool usable(const std::string& url, const std::string& host, const std::s
     return false;
 }
 
-inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_t now, bool include_offers) {
+inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_t now, bool include_offers,
+                             bool = false) {
     if (!ids.is_array() || ids.empty() || ids.size() > max_ids || now < 0)
         throw std::runtime_error("Invalid catalog indexing job selection");
     std::set<std::int64_t> dedup;
