@@ -39,6 +39,7 @@ struct Options {
     int lookup_reserve = 0;      // lookups held back for what the listener plays
     bool pages_first = false;    // release pages are read ahead of the lookups, and shown as they are read
     bool outcomes = false;       // say why each release that ended without tracks has none
+    bool again = false;          // the listener asked for these again: what failed lately is tried again now
     double site_pause_seconds = 3 * 3600;  // how long the site is left alone after it refuses
     bool queue = false;  // lookups and archive reads side by side, in the queue's order
 };
@@ -289,6 +290,7 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
                 if (const auto listed_on = text(row, "_listed_on"); !listed_on.empty()) referrers[std::to_string(id)] = listed_on;
             if (!referrers.empty()) wanted["page_referrers"] = std::move(referrers);
         }
+        if (options.again) wanted["again"] = true;
         wanted["site_pause_seconds"] = options.site_pause_seconds;
         emit("Indexing " + std::to_string(found.size()) + " releases.");
         const auto batch = request(wanted, [&](const nlohmann::ordered_json& told) {

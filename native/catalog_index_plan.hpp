@@ -35,7 +35,10 @@ inline bool usable(const std::string& url, const std::string& host, const std::s
     return false;
 }
 
-inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_t now, bool include_offers) {
+// With `again` (the listener asked for these releases again), what failed lately is due now, not after a day.
+inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_t now, bool include_offers,
+                             bool again = false) {
+    const auto failed_before = again ? now + 1 : now - retry_ttl;
     if (!ids.is_array() || ids.empty() || ids.size() > max_ids || now < 0)
         throw std::runtime_error("Invalid catalog indexing job selection");
     std::set<std::int64_t> dedup;
@@ -67,7 +70,7 @@ inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_
             "AND id IN (" + placeholders + ") "
             "ORDER BY offer_checked IS NOT NULL, offer_checked, id DESC LIMIT ?";
         const auto statement = prepare(db, sql.c_str());
-        check(db, sqlite3_bind_int64(statement.get(), 1, now - retry_ttl));
+        check(db, sqlite3_bind_int64(statement.get(), 1, failed_before));
         check(db, sqlite3_bind_int64(statement.get(), 2, now - offer_ttl));
         bind_ids(statement.get(), 3);
         check(db, sqlite3_bind_int64(statement.get(), static_cast<int>(ids.size()) + 3,
@@ -115,7 +118,7 @@ inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_
                  (SELECT MAX(current) FROM release_copies WHERE copy_id=c.id) DESC,c.id DESC
     )SQL";
     const auto statement = prepare(db, sql.c_str());
-    check(db, sqlite3_bind_int64(statement.get(), 1, now - retry_ttl));
+    check(db, sqlite3_bind_int64(statement.get(), 1, failed_before));
     check(db, sqlite3_bind_int64(statement.get(), 2, now - offer_ttl));
     bind_ids(statement.get(), 3);
     auto archives = nlohmann::json::array();
