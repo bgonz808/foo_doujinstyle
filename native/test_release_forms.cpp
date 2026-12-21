@@ -79,4 +79,28 @@ int main() {
             assert(threw);
         }
     }
+
+    // A lookup says whether the site answered every form it submitted. An answer we could not use (a link to
+    // somewhere we do not read) is still an answer; a submission that never came back is not. What was kept of an
+    // earlier lookup says the same, so that a mark left against repeating it can be told from a real unknown.
+    {
+        namespace discovery = doujin::discovery;
+        const auto elsewhere = discovery::ReleaseOffers::kept(5, forms).resolve(false, allowed,
+            [&](const auto&...) { return OfferResponse{302, "http://example.test/album.zip"}; });
+        assert(elsewhere.at("error").is_string() && elsewhere.at("offers").empty() && elsewhere.at("answered") == true);
+        const auto dropped = discovery::ReleaseOffers::kept(5, forms).resolve(false, allowed,
+            [&](const auto&...) -> OfferResponse { throw std::runtime_error("WinHTTP response failed (12030)"); });
+        assert(dropped.at("error").is_string() && dropped.at("answered") == false);
+        const auto found = discovery::ReleaseOffers::kept(5, forms).resolve(false, allowed,
+            [&](const auto&...) { return OfferResponse{302, "https://www.mediafire.com/file/abc/album.zip/file"}; });
+        assert(found.at("error").is_null() && found.at("answered") == true);
+
+        using nlohmann::ordered_json;
+        assert(discovery::forms_answered(ordered_json{{"offer_diagnostics", ordered_json::array({{{"stage", "redirect"}, {"http_status", 302}}})}}));
+        assert(!discovery::forms_answered(ordered_json{{"offer_diagnostics", ordered_json::array({{{"stage", "post"}}})}}));
+        assert(!discovery::forms_answered(ordered_json{{"offer_diagnostics", ordered_json::array(
+            {{{"stage", "redirect"}, {"http_status", 302}}, {{"stage", "post"}}})}}));
+        assert(!discovery::forms_answered(ordered_json{{"offer_diagnostics", ordered_json::array()}}));
+        assert(!discovery::forms_answered(ordered_json::object()) && !discovery::forms_answered(ordered_json()));
+    }
 }

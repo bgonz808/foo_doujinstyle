@@ -311,6 +311,7 @@ inline nlohmann::ordered_json page_read(std::int64_t id, const ReleaseDocument& 
 
 // True when what is known of a release holds forms that can be submitted as they are: read from its own page, which
 // gives where and how to submit them. A list page's forms name the release and the slot only.
+inline bool forms_answered(const nlohmann::ordered_json&) { return false; }
 inline bool has_kept_forms(const nlohmann::ordered_json& listing, std::int64_t id) {
     const auto forms = listing.is_object() ? listing.value("download_forms", nlohmann::ordered_json()) : nlohmann::ordered_json();
     if (!forms.is_array() || forms.empty()) return false;
