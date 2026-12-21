@@ -71,10 +71,10 @@ int main() {
                "https://www.mediafire.com/download/abc/album.zip");
         assert(offer_location(action, OfferResponse{302, "HTTP://MediaFire.com/?abc"}) == offer_location(action, OfferResponse{302, "https://MediaFire.com/?abc"}));
         assert(offer_location(action, OfferResponse{302, "http://mega.nz/file/abc#key"}) == offer_location(action, OfferResponse{302, "https://mega.nz/file/abc#key"}));
-        for (const char* refused : {"http://example.test/album.zip", "http://mediafire.com.example.test/x", "http://notmediafire.com/x",
+        for (const char* link : {"http://example.test/album.zip", "http://mediafire.com.example.test/x", "http://notmediafire.com/x",
                                     "http://www.mediafire.com:8080/x", "ftp://www.mediafire.com/x", "http://doujinstyle.com/x"}) {
             bool threw = false;
-            try { (void)offer_location(action, OfferResponse{302, refused}); }
+            try { (void)offer_location(action, OfferResponse{302, link}); }
             catch (const std::runtime_error&) { threw = true; }
             assert(threw);
         }

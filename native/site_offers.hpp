@@ -73,6 +73,16 @@ inline std::string offer_location(const std::string& action, const OfferResponse
     if (response.location.empty())
         throw std::runtime_error("The download form did not return a host redirect");
     auto target = resolve_url(action, response.location);
+    // A link to a host we read, written as plain http (older releases), is the same address over https. Nothing
+    // is asked for over plain http.
+    if (lower_ascii(target.substr(0, 7)) == "http://") {
+        const auto named = lower_ascii(target.substr(7, target.find_first_of("/?#", 7) - 7));
+        for (const std::string_view host : {"mediafire.com", "www.mediafire.com", "mega.nz", "www.mega.nz", "mega.co.nz"})
+            if (named == host) {
+                target.insert(4, "s");
+                break;
+            }
+    }
     if (lower_ascii(target.substr(0, 8)) != "https://")
         throw std::runtime_error("Unexpected download offer destination");
     target.replace(0, 5, "https");
