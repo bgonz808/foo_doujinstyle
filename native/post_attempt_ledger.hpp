@@ -68,6 +68,14 @@ inline void before_post(const std::string& path, std::int64_t id,
 
 // Called INSIDE a successful offer-ingest transaction. Never clear pending
 // intents for error/timeout/HTTP429 outcomes or on a mere UI event.
+inline void resolve_after_success(sqlite3* db, std::int64_t id);
+
+// A mark known to be of a submission the site answered is taken away, so that the release can be asked for again.
+inline void clear_answered(const std::string& path, std::int64_t id) {
+    auto db = connect(path, SQLITE_OPEN_READWRITE);
+    resolve_after_success(db.get(), id);
+}
+
 inline void resolve_after_success(sqlite3* db, std::int64_t id) {
     if (!pending(db, id)) return;
     auto statement = prepare(db, "DELETE FROM catalog_post_attempts WHERE release_id=?");

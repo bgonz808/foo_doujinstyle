@@ -148,7 +148,9 @@ inline nlohmann::ordered_json save_offers(sqlite3* db, const nlohmann::ordered_j
     auto copies = nlohmann::ordered_json::array();
     for (const auto& link : request.at("links"))
         copies.push_back(attach_copy(db, id, link, now));
-    if (request.at("error").is_null())
+    // The mark against submitting again goes once the site has answered: only a submission whose arrival is
+    // unknown must not be repeated.
+    if (request.at("error").is_null() || request.value("answered", false))
         post_attempt::resolve_after_success(db, id.get<std::int64_t>());
     return copies;
 }
