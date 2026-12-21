@@ -73,6 +73,6 @@ int main() {
     // A search asked for again by the listener says so: what failed lately is then tried again.
     assert((doujin::worker_control::parse_search("again pages/one.html\thttps://doujinstyle.com/?p=page&type=1&id=5") ==
             Search{"pages/one.html", "https://doujinstyle.com/?p=page&type=1&id=5", true}));
-    assert(!doujin::worker_control::parse_search("search \thttps://doujinstyle.com/?p=random")->again);
+    assert(!doujin::worker_control::parse_search("search \thttps://doujinstyle.com/?p=random").value().again);
     assert(!doujin::worker_control::parse_search("againpages\tx"));
 }
