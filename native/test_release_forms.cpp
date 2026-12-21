@@ -61,4 +61,22 @@ int main() {
     // A list page's forms carry no address to submit to: they are not enough.
     assert(!doujin::discovery::has_kept_forms({{"download_forms", nlohmann::ordered_json::array({{{"id", "5"}, {"type", "1"}, {"source", "1"}}})}}, 5));
     assert(doujin::discovery::has_kept_forms({{"download_forms", forms}}, 5));
+
+    // Older releases' forms answer with a link to a host we read written as plain http. It is taken as the same
+    // address over https; nothing is asked for over plain http, and a host we do not read is still refused.
+    {
+        using doujin::discovery::offer_location;
+        const std::string action = "https://doujinstyle.com/";
+        assert(offer_location(action, OfferResponse{302, "http://www.mediafire.com/download/abc/album.zip"}) ==
+               "https://www.mediafire.com/download/abc/album.zip");
+        assert(offer_location(action, OfferResponse{302, "HTTP://MediaFire.com/?abc"}) == offer_location(action, OfferResponse{302, "https://MediaFire.com/?abc"}));
+        assert(offer_location(action, OfferResponse{302, "http://mega.nz/file/abc#key"}) == offer_location(action, OfferResponse{302, "https://mega.nz/file/abc#key"}));
+        for (const char* refused : {"http://example.test/album.zip", "http://mediafire.com.example.test/x", "http://notmediafire.com/x",
+                                    "http://www.mediafire.com:8080/x", "ftp://www.mediafire.com/x", "http://doujinstyle.com/x"}) {
+            bool threw = false;
+            try { (void)offer_location(action, OfferResponse{302, refused}); }
+            catch (const std::runtime_error&) { threw = true; }
+            assert(threw);
+        }
+    }
 }
