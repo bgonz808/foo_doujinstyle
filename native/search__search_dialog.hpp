@@ -765,7 +765,9 @@ private:
 
     void accept_line(std::string_view line, bool existing_only = false) {
         if (line.ends_with('\r')) line.remove_suffix(1);
-        if (!entered_.empty() && !line.starts_with('\x1c')) place_entered(false);  // a release's tracks are reported together
+        // A placed entry takes its release's tracks once all of them are named (playlist_entry.hpp, Gathered: the
+        // rule the playlist entry service follows).
+        if (!entered_.empty()) place_gathered(gathered_.line(line, std::chrono::steady_clock::now()));
         if (line == "\x1b") {
             if (index_visible_) refresh_index();
             return;
@@ -1078,6 +1080,12 @@ private:
     void want_entries(const std::vector<std::wstring>& ids, bool own_job_may_index = true) {
         if (own_job_may_index && process_.value && !idle_running_) {
             entered_.insert(ids.begin(), ids.end());
+            // What was just put on a playlist goes ahead of the results nobody has touched.
+            for (const auto& id : ids) {
+                const auto line = "raise " + utf8(id) + " queued\n";
+                DWORD written = 0;
+                if (control_.value) WriteFile(control_.value, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+            }
             return;
         }
         const SiteLinkLoader::Folders places{track_folder_, configured_path(cache_path, default_catalog)};
@@ -1094,9 +1102,24 @@ private:
 
     // Entries placed during this window's job: those whose tracks are published now become them; when the job has
     // ended, the rest are left to the playlist entry service.
-    void place_entered(bool job_ended) {
+    // The releases whose tracks have all been named: those placed as entries become them.
+    void place_gathered(const doujin::entry::Gathered::Tracks& complete) {
+        if (complete.empty()) return;
+        std::set<std::wstring> named;
+        for (const auto& [release, names] : complete) {
+            (void)names;
+            named.insert(std::to_wstring(release));
+        }
+        place_entered(false, &named);
+    }
+
+    void place_entered(bool job_ended, const std::set<std::wstring>* only = nullptr) {
         std::vector<std::wstring> left;
         for (auto id = entered_.begin(); id != entered_.end();) {
+            if (only && !only->contains(*id)) {
+                ++id;
+                continue;
+            }
             const auto row = find_row(*id);
             if (row == rows_.end() || row->tracks.empty()) {
                 if (job_ended) left.push_back(*id);
@@ -1762,7 +1785,8 @@ private:
         if (charts_process_.value) charts_due_ = 0;
         clear_charts_worker();
         KillTimer(window_, charts_timer);
-        launch_child(cache, arguments, job_, process_, read_, worker_);
+        control_.reset();
+        launch_child(cache, arguments, job_, process_, read_, worker_, false, &control_);
         doujin::host_trace::emit(idle ? "component.ui.idle.worker.started" : "component.ui.search.worker.started");
         idle_running_ = idle;
         update_history_buttons();
@@ -1852,6 +1876,7 @@ private:
             start = next + 1;
         }
         pending_.erase(0, start);
+        if (!entered_.empty()) place_gathered(gathered_.settled(std::chrono::steady_clock::now()));
         apply_pending_results();
         if (start) doujin::record_paint(3, std::chrono::steady_clock::now() - began);
         bool exited = WaitForSingleObject(process_.value, 0) == WAIT_OBJECT_0;
@@ -1886,6 +1911,7 @@ private:
 
     void clear_worker() {
         report_job(job_, "search");
+        control_.reset();
         job_.reset();
         if (process_.value) WaitForSingleObject(process_.value, 200);
         process_.reset();
@@ -1908,6 +1934,7 @@ private:
         repairing_release_.clear();
         KillTimer(window_, poll_timer);
         clear_worker();
+        (void)gathered_.all();
         place_entered(true);
         const auto now = GetTickCount64();
         const auto delay = charts_due_ > now ? static_cast<UINT>(charts_due_ - now) : charts_start_delay;
@@ -2223,7 +2250,7 @@ private:
     std::vector<std::wstring> download_queue_;
     std::vector<std::wstring> index_queue_, index_then_ids_;
     bool index_then_play_ = false;
-    Handle job_, process_, read_;
+    Handle job_, process_, read_, control_;
     Handle charts_job_, charts_process_, charts_read_;
     fs::path worker_, art_folder_, track_folder_;
     fs::path charts_worker_, charts_output_, charts_catalog_;
@@ -2240,5 +2267,6 @@ private:
     std::wstring index_text_;
     std::wstring repairing_release_;
     std::vector<std::wstring> updated_tracks_;
+    doujin::entry::Gathered gathered_;
     std::set<std::wstring> entered_;  // placed as playlist entries while this window's job was indexing them
 };
