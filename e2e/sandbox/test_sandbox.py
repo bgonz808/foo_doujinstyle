@@ -1,9 +1,13 @@
 """Portable tests of the sandbox runner's lists and reports (no player, no network)."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
 import unittest
 
-from e2e.sandbox import lists, report
+from e2e.sandbox import drops, lists, report
 
 
 def start(stem: str, microseconds: int, requests: int, link: int = 0, outcome: str = "completed", kind: str = "Whole file") -> dict:
@@ -70,6 +74,70 @@ class Reports(unittest.TestCase):
     def test_a_track_started_twice_counts_its_first_completed_start(self):
         rows = [start("1-a", 9_000_000, 0, outcome="cancelled"), start("1-a", 800_000, 2), start("1-a", 5_000, 0)]
         self.assertEqual(report.first_starts(rows), {"1-a": (800_000, 2)})
+
+
+class Drops(unittest.TestCase):
+    address = "https://doujinstyle.com/?p=search&source=1&type=blanket&result=x&page=0"
+
+    def data(self, folder: Path) -> None:
+        (folder / "Tracks" / "2024").mkdir(parents=True)
+        (folder / "Artwork").mkdir()
+        for name in ("5-" + "a" * 24 + ".djt", "50-" + "b" * 24 + ".djt"):
+            (folder / "Tracks" / "2024" / name).write_bytes(b"x")
+        for name in ("5.jpg", "5-page.img", "50.jpg", "site-icon.img"):
+            (folder / "Artwork" / name).write_bytes(b"x")
+        (folder / "site-requests.tsv").write_bytes(b"old rows\n")
+        db = sqlite3.connect(folder / "doujin.sqlite")
+        db.executescript("""
+            CREATE TABLE pages(url TEXT PRIMARY KEY, snapshot TEXT, fetched INTEGER);
+            CREATE TABLE releases(id INTEGER PRIMARY KEY, listing TEXT);
+            CREATE TABLE copies(id INTEGER PRIMARY KEY, destination TEXT);
+            CREATE TABLE release_copies(release_id INTEGER, copy_id INTEGER, current INTEGER);
+            CREATE TABLE published_references(root TEXT, filename TEXT, path TEXT);
+            CREATE TABLE site_allowance(kind TEXT PRIMARY KEY, credit INTEGER);
+            INSERT INTO releases VALUES (5,'{}'),(50,'{}');
+            INSERT INTO copies VALUES (1,'a'),(2,'b'),(3,'shared');
+            INSERT INTO release_copies VALUES (5,1,1),(50,2,1),(5,3,1),(50,3,1);
+            INSERT INTO published_references VALUES ('r','5-aaaa.djt','2024/5-aaaa.djt'),('r','50-bbbb.djt','2024/50-bbbb.djt');
+            INSERT INTO site_allowance VALUES ('lookup', 1);
+        """)
+        db.execute("INSERT INTO pages VALUES (?,?,1)", (self.address, json.dumps({"releases": [{"id": 5}]})))
+        db.commit()
+        db.close()
+
+    def test_a_fixture_loses_the_listed_releases_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            self.data(folder)
+            self.assertEqual(drops.releases_listed(folder / "doujin.sqlite", self.address), [5])
+            self.assertEqual(drops.take_out(folder, self.address, [5]), 3)
+            db = sqlite3.connect(folder / "doujin.sqlite")
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM releases")], [50])
+            self.assertEqual(sorted(row[0] for row in db.execute("SELECT id FROM copies")), [2, 3])   # 3 still serves release 50
+            self.assertEqual([row[0] for row in db.execute("SELECT filename FROM published_references")], ["50-bbbb.djt"])
+            self.assertEqual(db.execute("SELECT count(*) FROM pages").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM site_allowance").fetchone()[0], 0)
+            db.close()
+            self.assertEqual(sorted(path.name for path in (folder / "Artwork").iterdir()), ["50.jpg", "site-icon.img"])
+            self.assertEqual([path.name[:3] for path in (folder / "Tracks").rglob("*.djt")], ["50-"])
+            self.assertEqual((folder / "site-requests.tsv").read_bytes(), b"")
+
+    def test_a_pass_is_summed_from_its_rows_of_the_request_record(self):
+        rows = ["1000\t5\tplayer\t1\tlist page\tGET\t200\t0\t9\t/?p=search",
+                "2000\t5\tworker\t2\trelease page\tGET\t200\t0\t9\t/?p=page\t1\t1\t1",
+                "2500\t5\tworker\t2\tlookup\tPOST\t302\t0\t0\t/\t0\t0\t1",
+                "2600\t5\tworker\t2\tpicture\tGET\t304\t0\t0\t/thumbs/5.jpg\t0\t0\t0",
+                "2700\t5\tworker\t2\tlookup\tPOST\t0\t12030\t0\t/\t0\t0\t1",
+                "2800\t40\tworker\t2\tlookup job\t-\t0\t0\t0\trelease 5: waited 1 ms",
+                "2900\t0\tworker\t2\tnot asked\t-\t0\t0\t0\tpicture still fresh",
+                "not a row"]
+        told = drops.asked(rows)
+        self.assertEqual(told.requests, 5)
+        self.assertEqual(told.by_kind, {"list page": 1, "release page": 1, "lookup": 2, "picture": 1})
+        self.assertEqual((told.refused, told.connections, told.not_modified, told.named_page), (1, 1, 1, 3))
+        self.assertEqual(told.not_asked, {"picture still fresh": 1})
+        self.assertAlmostEqual(told.spread_seconds, 0.7)
+        self.assertIsNone(drops.asked(rows[:1]).named_page)   # a build that does not record it
 
 
 if __name__ == "__main__":
