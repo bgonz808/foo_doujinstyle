@@ -570,11 +570,18 @@ public:
                 }
             };
             // A release's page read ahead of its lookup: what it says and its download forms; nothing is submitted.
-            const PageFetch page = [artwork](std::int64_t id, const std::stop_token& stop) -> nlohmann::ordered_json {
+            // The list page each release was found on, where the request says: its page is read as coming from there.
+            std::map<std::int64_t, std::string> listed_on;
+            for (const auto& [id, address] : request.value("page_referrers", nlohmann::ordered_json::object()).items())
+                if (address.is_string() && doujin::discovery::site_url(address.get_ref<const std::string&>()))
+                    listed_on[std::strtoll(id.c_str(), nullptr, 10)] = address.get<std::string>();
+            const PageFetch page = [artwork, listed_on](std::int64_t id, const std::stop_token& stop) -> nlohmann::ordered_json {
                 const doujin::RequestStopScope stopping(stop);
                 if (stop.stop_requested()) throw std::runtime_error("Page read cancelled");
+                const auto from = listed_on.find(id);
                 const auto document = site_client().catalog_document(doujin::discovery::release_url(id), doujin::catalog_html_limit,
-                                                                      doujin::discovery::site_url);
+                                                                      doujin::discovery::site_url,
+                                                                      from == listed_on.end() ? std::string{} : from->second);
                 if (document.status == 429)
                     return {{"observation", nullptr}, {"error", "DoujinStyle release returned HTTP 429"}, {"rate_limited", true}};
                 if (document.status != 200)

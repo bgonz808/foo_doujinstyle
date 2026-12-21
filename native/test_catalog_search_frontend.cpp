@@ -202,8 +202,13 @@ int main() {
         auto indexing = [&](nlohmann::ordered_json cmd, const std::function<void(const nlohmann::ordered_json&)>& event) -> nlohmann::ordered_json {
             const auto op = cmd.at("operation").get<std::string>();
             if (op == "site_search_job") {
-                event(page);
-                return {{"pages", nlohmann::ordered_json::array({batch})}, {"late_error", ""}};
+                // The list page says where it was: each of its releases' pages is read as coming from there.
+                auto listed = batch;
+                listed["url"] = "https://doujinstyle.com/?p=search&source=1&type=blanket&result=m3&page=0";
+                auto listed_page = page;
+                listed_page["batch"] = listed;
+                event(listed_page);
+                return {{"pages", nlohmann::ordered_json::array({listed})}, {"late_error", ""}};
             }
             if (op == "publish_many") {
                 ++published;
@@ -212,6 +217,8 @@ int main() {
             if (op == "catalog_queue_dispatch") {
                 assert(cmd.value("pages_first", false) && cmd.at("page_allowance") == "100,1,0.25");
                 assert(cmd.at("lookup_reserve") == 5 && cmd.at("site_jitter") == 0.2);
+                assert((cmd.at("page_referrers") == nlohmann::ordered_json{
+                    {"52", "https://doujinstyle.com/?p=search&source=1&type=blanket&result=m3&page=0"}}));
                 const auto before = lines.size();
                 event({{"kind", "page"}, {"event", {{"id", 52}, {"had_observation", true}, {"error", nullptr}}}});
                 shown_by_page = lines.size() - before;
