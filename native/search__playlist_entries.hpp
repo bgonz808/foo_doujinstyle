@@ -424,6 +424,16 @@ private:
             }
             fb2k::inMainThread([entry = batch.page_entry, locations] { replace(entry, locations); });
         };
+        // A release's tracks, once all of them have been named, are its entry's replacement.
+        doujin::entry::Gathered gathered;
+        const auto take = [&](doujin::entry::Gathered::Tracks complete) {
+            for (auto& [release, names] : complete) {
+                if (!wanted(release)) continue;
+                for (auto& name : names)
+                    if (doujin::release_id_from_reference_path(name) == std::to_string(release) && seen.insert(name).second)
+                        reported[release].push_back(std::move(name));
+            }
+        };
         const auto read_lines = [&] {
             output += read_child_output(reader.value);
             for (auto end = output.find('\n'); end != output.npos; end = output.find('\n')) {
@@ -433,15 +443,9 @@ private:
                     ended = true;
                 } else if (const auto told = doujin::entry_outcome::read(line)) {
                     if (wanted(told->first)) outcomes[told->first] = told->second;
-                } else if (line.starts_with('\x1c')) {
-                    line.remove_prefix(1);
-                    const auto tab = line.find('\t');
-                    const std::string release(line.substr(0, tab == line.npos ? 0 : tab)), name(tab == line.npos ? "" : line.substr(tab + 1));
-                    if (!name.empty() && doujin::release_id_from_reference_path(name) == release && seen.insert(name).second) {
-                        std::int64_t number = 0;
-                        std::from_chars(release.data(), release.data() + release.size(), number);
-                        if (wanted(number)) reported[number].push_back(name);
-                    }
+                } else if (!line.empty() && static_cast<unsigned char>(line.front()) < 0x20 && line.front() != '\x1e' && line.front() != '\x16') {
+                    // A track of a release, or another note of the worker's: gathered, finishing nothing by itself.
+                    take(gathered.line(line, std::chrono::steady_clock::now()));
                 } else if (!placed_page && line.starts_with('\x1e')) {
                     // "<release>\t<album>\t<artist>\t..."
                     line.remove_prefix(1);
@@ -467,7 +471,8 @@ private:
                     }
                 } else {
                     if (!placed_page && !listed.empty() && !line.empty() && !line.starts_with('\x16')) place_page();
-                    swap_reported();  // a release's references are reported together
+                    if (!line.starts_with('\x16')) take(gathered.line(line, std::chrono::steady_clock::now()));
+                    swap_reported();
                     if (line.starts_with("  ")) {  // "  <release>   <what happened to it>"
                         std::int64_t number = 0;
                         const auto [stop, error] = std::from_chars(line.data() + 2, line.data() + line.size(), number);
@@ -479,6 +484,8 @@ private:
         };
         for (;;) {
             read_lines();
+            take(gathered.settled(std::chrono::steady_clock::now()));
+            swap_reported();
             std::int64_t play = 0;
             {
                 const std::lock_guard lock(guard_);
@@ -506,6 +513,7 @@ private:
             }
         }
         if (!placed_page && !listed.empty()) place_page();
+        take(gathered.all());
         swap_reported();
         if (!batch.page_entry.empty()) {
             const std::lock_guard lock(guard_);

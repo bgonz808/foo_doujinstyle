@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -121,6 +122,13 @@ def _published(releases: list[int]) -> int:
     return sum(any(tracks.rglob(f"{release}-*.djt")) for release in releases)
 
 
+def _on_playlist(releases: list[int]) -> tuple[int, int]:
+    """Tracks of the releases the saved playlists hold, and entries still standing for a release."""
+    text = "".join(path.read_bytes().decode("utf-8", "replace") for path in (paths.profile() / "playlists-v2.0").glob("*.fplite"))
+    tracks = sum(len(set(re.findall(rf"[\\/]({release}-[0-9a-f]{{24}}\.djt)", text))) for release in releases)
+    return tracks, len(set(re.findall(r"foo_doujinstyle:https://doujinstyle\.com/\?p=page&type=1&id=(\d+)", text)))
+
+
 def one_pass(address: str, releases: list[int], seconds: float) -> None:
     record = paths.data() / "site-requests.tsv"
     before = record.stat().st_size if record.exists() else 0
@@ -151,6 +159,10 @@ def one_pass(address: str, releases: list[int], seconds: float) -> None:
     last = next((at for at, count in samples if count == most), None) if most else None
     print(f"      releases with tracks: {most} of {len(releases)}" +
           (f"; the first at {first:.1f} s, the last at {last:.1f} s" if first is not None and last is not None else ""))
+    files = sum(len(list((paths.data() / "Tracks").rglob(f"{release}-*.djt"))) for release in releases)
+    tracks, entries = _on_playlist(releases)
+    print(f"      tracks on the playlist: {tracks} of the {files} published" + ("" if tracks == files else "  <-- NOT ALL") +
+          f"; entries left {entries}")
     print(f"      requests {told.requests}: " + ", ".join(f"{kind} {count}" for kind, count in sorted(told.by_kind.items())))
     print(f"      refused {told.refused}; connections opened {told.connections}; answered not modified {told.not_modified}; "
           f"named their page {'not recorded by this build' if told.named_page is None else told.named_page}; "
