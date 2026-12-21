@@ -164,7 +164,7 @@ inline nlohmann::ordered_json commit(sqlite3* db, const Completed& completed, st
         throw std::runtime_error("Malformed offer error");
     const auto copies = ingest(db, "offers", {{"id", completed.id}, {"now", now},
         {"observation", observation}, {"links", std::move(links)}, {"error", error},
-        {"observed_sources", nullptr}});
+        {"observed_sources", nullptr}, {"answered", answer.value("answered", false)}});
     return {{"id", completed.id}, {"offers", offers}, {"statuses", std::move(statuses)}, {"error", error},
             {"copies", copies}, {"had_observation", !observation.is_null()},
             {"rate_limited", answer.value("rate_limited", false)},

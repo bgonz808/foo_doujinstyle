@@ -252,6 +252,7 @@ public:
         auto offers = nlohmann::ordered_json::array();
         auto diagnostics = nlohmann::ordered_json::array();
         nlohmann::ordered_json error;
+        bool answered = !forms.empty();  // the site answered every form submitted, whatever was made of the answer
         if (forms.empty()) error = "No download offer was found";
         for (std::size_t index = 0; index < forms.size(); ++index) {
             const auto slot = forms[index].value("source", "0");
@@ -267,6 +268,7 @@ public:
                 diagnostics.push_back(diagnostic);
                 if (stop) break;
             } catch (const std::runtime_error& failure) {
+                if (!diagnostic.value("http_status", nlohmann::ordered_json()).is_number_integer()) answered = false;
                 diagnostics.push_back(diagnostic);
                 const std::string_view reason(failure.what());
                 // A policy/service stop takes precedence over any earlier form failure.
@@ -279,7 +281,8 @@ public:
             }
         }
         if (observation.is_object()) observation["offer_diagnostics"] = std::move(diagnostics);
-        return {{"observation", std::move(observation)}, {"offers", std::move(offers)}, {"error", std::move(error)}};
+        return {{"observation", std::move(observation)}, {"offers", std::move(offers)}, {"error", std::move(error)},
+                {"answered", answered}};
     }
 
     const nlohmann::ordered_json page;
@@ -311,6 +314,15 @@ inline nlohmann::ordered_json page_read(std::int64_t id, const ReleaseDocument& 
 
 // True when what is known of a release holds forms that can be submitted as they are: read from its own page, which
 // gives where and how to submit them. A list page's forms name the release and the slot only.
+// True when what is kept of a release's last lookup shows the site answered every form submitted then. A mark
+// left against submitting again is then no unknown: the submission arrived, whatever was made of its answer.
+inline bool forms_answered(const nlohmann::ordered_json& listing) {
+    const auto steps = listing.is_object() ? listing.value("offer_diagnostics", nlohmann::ordered_json()) : nlohmann::ordered_json();
+    if (!steps.is_array() || steps.empty()) return false;
+    for (const auto& step : steps)
+        if (!step.is_object() || !step.value("http_status", nlohmann::ordered_json()).is_number_integer()) return false;
+    return true;
+}
 inline bool has_kept_forms(const nlohmann::ordered_json& listing, std::int64_t id) {
     const auto forms = listing.is_object() ? listing.value("download_forms", nlohmann::ordered_json()) : nlohmann::ordered_json();
     if (!forms.is_array() || forms.empty()) return false;

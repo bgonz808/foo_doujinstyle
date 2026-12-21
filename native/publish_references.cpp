@@ -492,14 +492,20 @@ public:
                 // Refuse to replay a POST from an earlier interrupted worker.
                 // The SQLite read connection is released before network I/O.
                 nlohmann::ordered_json kept_forms;  // the release's forms as an earlier read of its page kept them
+                bool answered_mark = false;
                 {
                     auto audit = doujin::connect(db_path, SQLITE_OPEN_READONLY);
-                    if (doujin::post_attempt::pending(audit.get(), task.id))
-                        return {{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
-                            {"error", "Previous POST outcome unresolved; manual review required"}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
                     const auto listing = doujin::document(audit.get(), "SELECT listing FROM releases WHERE id=?", task.id);
+                    // A mark left by a submission the site is known to have answered is no unknown: it is taken away.
+                    if (doujin::post_attempt::pending(audit.get(), task.id)) {
+                        if (!doujin::discovery::forms_answered(listing))
+                            return {{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
+                                {"error", "Previous POST outcome unresolved; manual review required"}, {"diagnostics", {{"stage",stage},{"http",trace}}}};
+                        answered_mark = true;
+                    }
                     if (doujin::discovery::has_kept_forms(listing, task.id)) kept_forms = listing.at("download_forms");
                 }
+                if (answered_mark) doujin::post_attempt::clear_answered(db_path, task.id);
                 // Per-release owner is stable for multiple forms within this
                 // job, but cannot coincide with an owner from an earlier run.
                 stage = "post-owner";
