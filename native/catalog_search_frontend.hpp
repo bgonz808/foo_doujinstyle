@@ -282,7 +282,13 @@ Totals run_index(const Options& options, const std::map<std::int64_t, nlohmann::
         if (!options.page_allowance.empty()) wanted["page_allowance"] = options.page_allowance;
         if (options.site_jitter > 0) wanted["site_jitter"] = options.site_jitter;
         if (options.lookup_reserve > 0) wanted["lookup_reserve"] = options.lookup_reserve;
-        if (options.pages_first) wanted["pages_first"] = true;
+        if (options.pages_first) {
+            wanted["pages_first"] = true;
+            auto referrers = nlohmann::ordered_json::object();
+            for (const auto& [id, row] : found)
+                if (const auto listed_on = text(row, "_listed_on"); !listed_on.empty()) referrers[std::to_string(id)] = listed_on;
+            if (!referrers.empty()) wanted["page_referrers"] = std::move(referrers);
+        }
         wanted["site_pause_seconds"] = options.site_pause_seconds;
         emit("Indexing " + std::to_string(found.size()) + " releases.");
         const auto batch = request(wanted, [&](const nlohmann::ordered_json& told) {
@@ -475,6 +481,8 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
                     !event.at("ui_dates").contains(std::to_string(id)) ||
                     !event.at("ui_dates").at(std::to_string(id)).is_string())
                     throw std::runtime_error("Duplicate search ID or invalid date");
+                // The list page it was on: its own page is read as coming from there.
+                if (const auto listed_on = text(batch, "url"); !listed_on.empty()) found.at(id)["_listed_on"] = listed_on;
                 const auto merged = read_listing(id);
                 const auto& row = merged.is_object() ? merged : observed;
                 if (options.result_rows) emit(record(row, event.at("ui_dates").at(std::to_string(id)).template get<std::string>()));
