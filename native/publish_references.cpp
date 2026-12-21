@@ -1146,6 +1146,7 @@ private:
         options.queue.host_slots = request.value("host_slots", 3);
         options.headers = request.value("headers", true);
         options.cover = request.value("cover", false);
+        options.again = request.value("again", false);
         if (options.queue.site_slots < 1 || options.queue.site_slots > 4 || options.queue.host_slots < 1 || options.queue.host_slots > 3)
             throw std::runtime_error("Invalid queue slots");
         // What may be asked of the site: counted in the catalog, shared by every worker, reset by changed settings.
@@ -1990,7 +1991,8 @@ int native_foreground(const std::vector<std::string>& args) {
                 options.site_jitter = std::clamp(percent, 0, 50) / 100.0;
                 continue;
             }
-            if (name == "--pages-with-lookups") { options.pages_first = false; continue; }  // each page read with its lookup, for comparison
+            if (name == "--pages-with-lookups") { options.pages_first = false; continue; }
+            if (name == "--again") { options.again = true; continue; }  // the listener asked for these again  // each page read with its lookup, for comparison
             if (name.starts_with("--site-pause-minutes=")) {
                 int minutes = 0;
                 const auto text = name.substr(21);
@@ -2300,7 +2302,10 @@ int worker_main(const std::vector<std::string>& args) {
             std::fflush(stdout);
             const auto next = doujin::worker_control::searches().next(doujin::worker_stop().get_token());
             if (!next) break;
-            std::erase_if(search, [](const std::string& value) { return value.starts_with("--query=") || value.starts_with("--page-body="); });
+            std::erase_if(search, [](const std::string& value) {
+                return value.starts_with("--query=") || value.starts_with("--page-body=") || value == "--again";
+            });
+            if (next->again) search.push_back("--again");
             search.push_back("--query=" + next->query);
             if (!next->page.empty()) search.push_back("--page-body=" + next->page);
             code = native_foreground(search);

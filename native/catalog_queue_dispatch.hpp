@@ -48,6 +48,7 @@ struct Options {
     std::function<nlohmann::ordered_json(std::int64_t, const std::stop_token&)> page_fetch;
     std::function<bool(std::int64_t)> page_kept;  // the release's page was read before and need not be again
     std::function<void(const Timing&)> job_timed;  // told of each page read and lookup once it is done
+    bool again = false;  // the listener asked for these releases again: what failed lately is tried again now
     double turn_wait = 2;  // seconds a turn is held for a request waiting on its allowance before the other kind goes
     std::function<bool()> site_paused;     // the site is not to be asked anything for now
     std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
@@ -105,7 +106,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
     };
 
     std::map<std::int64_t, double> wanted_at, held_since;  // site jobs waiting: since when, and since when held by the allowance
-    auto plan = index_plan::select(db, ids, now, true);
+    auto plan = index_plan::select(db, ids, now, true, options.again);
     for (const auto& item : plan.at("offers")) {
         const auto release = item.template get<std::int64_t>();
         const bool read_first = options.page_fetch && !(options.page_kept && options.page_kept(release));
@@ -329,7 +330,7 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
                 auto event = offer_executor::commit(db, {job.release, std::move(item.reply)}, now);
                 queue.finish(item.key);
                 const auto one = nlohmann::ordered_json::array({job.release});
-                plan_archives(index_plan::select(db, one, now, false).at("archives"), one);
+                plan_archives(index_plan::select(db, one, now, false, options.again).at("archives"), one);
                 const auto saved_by = clock();
                 report(nlohmann::ordered_json{{"kind", "offer"}, {"event", event}});
                 offer_events.push_back(std::move(event));

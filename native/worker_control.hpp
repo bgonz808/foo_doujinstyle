@@ -61,15 +61,16 @@ struct Search {
     bool operator==(const Search&) const = default;
 };
 
-// "search <page>\t<query>". Anything else is not a search.
+// "search <page>\t<query>", or "again <page>\t<query>" for one the listener asked for again. Anything else is not a search.
 inline std::optional<Search> parse_search(std::string_view line) {
     if (line.ends_with('\r')) line.remove_suffix(1);
-    constexpr std::string_view verb = "search ";
-    if (!line.starts_with(verb)) return {};
-    line.remove_prefix(verb.size());
+    constexpr std::string_view verb = "search ", verb_again = "again ";
+    const bool again = line.starts_with(verb_again);
+    if (!again && !line.starts_with(verb)) return {};
+    line.remove_prefix(again ? verb_again.size() : verb.size());
     const auto tab = line.find('\t');
     if (tab == line.npos || line.find('\t', tab + 1) != line.npos || tab + 1 == line.size()) return {};
-    return Search{std::string(line.substr(0, tab)), std::string(line.substr(tab + 1))};
+    return Search{std::string(line.substr(0, tab)), std::string(line.substr(tab + 1)), again};
 }
 
 // Searches posted from the thread reading the worker's input, taken one at a time when the worker is ready.

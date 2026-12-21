@@ -85,6 +85,7 @@ public:
                 batch.address = doujin::discovery::release_url(release);
                 batch.releases = {release};
                 batch.places = places_;
+                batch.again = true;  // asked for by playing it: what failed lately is tried again now
                 batches_.push_front(std::move(batch));
                 if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
             }
@@ -137,6 +138,7 @@ private:
         SiteLinkLoader::Folders places;
         std::wstring allowance = doujin_site_allowance_arguments();  // the listener's settings when it was asked for
         std::string page_entry;  // the page entry this batch opens: its releases are learned from the worker
+        bool again = false;      // the listener asked for it again
     };
 
     void set(std::int64_t release, State state) {
@@ -349,7 +351,7 @@ private:
                              batch.allowance == worker_allowance_;
         if (running) {
             // The worker that served the last batch takes this one.
-            const auto line = "search " + utf8(page_file.wstring()) + "\t" + batch.address + "\n";
+            const auto line = std::string(batch.again ? "again " : "search ") + utf8(page_file.wstring()) + "\t" + batch.address + "\n";
             DWORD written = 0;
             if (!WriteFile(control.value, line.data(), static_cast<DWORD>(line.size()), &written, nullptr))
                 throw std::runtime_error("The indexing worker stopped taking addresses.");
@@ -357,7 +359,8 @@ private:
             let_worker_go();
             auto arguments = L" --output " + quote_command_arg(batch.places.tracks.wstring()) + L" --art-cache " +
                              quote_command_arg((profile_directory() / L"Artwork").wstring()) + L" --result-rows " +
-                             quote_command_arg(L"--query=" + wide(batch.address)) + L" --pages 1" + batch.allowance + L" --stay";
+                             quote_command_arg(L"--query=" + wide(batch.address)) + L" --pages 1" + batch.allowance + L" --stay" +
+                             (batch.again ? L" --again" : L"");
             if (!page_file.empty()) arguments += L" " + quote_command_arg(L"--page-body=" + page_file.wstring());
             fs::path worker;
             launch_child(batch.places.catalog, arguments, job, process, reader, worker, false, &control);
