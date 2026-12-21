@@ -28,6 +28,7 @@ struct Request {
     std::string target;        // the address without its origin
     int opened_connection = -1;  // 1: this request opened a connection; 0: it used one already open; -1: not known
     int cookies_set = -1;        // how many cookies the answer set (never what they were); -1: not known
+    int referer = -1;            // 1: the request named the page it came from; 0: it named none; -1: not known
     bool operator==(const Request&) const = default;
 };
 
@@ -59,10 +60,10 @@ inline std::string line(const Request& request) {
            std::to_string(request.process) + '\t' + clean(request.kind) + '\t' + clean(request.method) + '\t' +
            std::to_string(request.status) + '\t' + std::to_string(request.error) + '\t' + std::to_string(request.bytes) +
            '\t' + clean(request.target) +
-           (request.opened_connection < 0 && request.cookies_set < 0
+           (request.opened_connection < 0 && request.cookies_set < 0 && request.referer < 0
                 ? std::string{}
                 : '\t' + std::to_string(request.opened_connection) + '\t' + std::to_string(request.cookies_set)) +
-           '\n';
+           (request.referer < 0 ? std::string{} : '\t' + std::to_string(request.referer)) + '\n';
 }
 
 // One line without its line break; nothing for anything else.
@@ -74,7 +75,7 @@ inline std::optional<Request> read(std::string_view text) {
         if (tab == rest.npos) break;
         rest.remove_prefix(tab + 1);
     }
-    if (fields.size() != 10 && fields.size() != 12) return {};
+    if (fields.size() != 10 && fields.size() != 12 && fields.size() != 13) return {};
     Request request;
     const auto number = [&](std::size_t at, auto& value) {
         const auto [end, error] = std::from_chars(fields[at].data(), fields[at].data() + fields[at].size(), value);
@@ -87,7 +88,8 @@ inline std::optional<Request> read(std::string_view text) {
     request.kind = fields[4];
     request.method = fields[5];
     request.target = fields[9];
-    if (fields.size() == 12 && (!number(10, request.opened_connection) || !number(11, request.cookies_set))) return {};
+    if (fields.size() >= 12 && (!number(10, request.opened_connection) || !number(11, request.cookies_set))) return {};
+    if (fields.size() == 13 && !number(12, request.referer)) return {};
     return request;
 }
 
@@ -109,7 +111,41 @@ struct Summary {
     std::int64_t first = 0, last = 0, first_refused = 0;
     std::size_t connections = 0;                      // requests known to have opened a connection
     std::map<int, std::size_t> most_connections_in;   // seconds -> the most connections opened within any such stretch
+    struct Jobs {
+        std::size_t count = 0;
+        std::int64_t waited = 0, allowance = 0, ran = 0, saved = 0, told = 0;  // milliseconds, summed
+    };
+    std::map<std::string, Jobs> jobs;                 // "page job", "lookup job"
+    std::map<std::string, std::size_t> not_asked;     // why something was not asked of the site -> how often
+    std::size_t not_modified = 0, named_page = 0, named_no_page = 0;
+    std::int64_t bytes = 0;
 };
+
+// Rows that are not requests: where a site job's time went (catalog_queue_dispatch.hpp; seconds in, milliseconds
+// kept), and something that was not asked of the site because it was already known.
+inline constexpr std::string_view not_asked_kind = "not asked";
+inline Request job(bool page, std::int64_t release, std::int64_t started, double waited, double allowance, double ran,
+                   double saved, double told) {
+    const auto ms = [](double seconds) { return std::to_string(static_cast<std::int64_t>(seconds * 1000 + 0.5)); };
+    Request note;
+    note.started = started;
+    note.took = static_cast<std::int64_t>(ran * 1000 + 0.5);
+    note.who = "worker";
+    note.kind = page ? "page job" : "lookup job";
+    note.method = "-";
+    note.target = "release " + std::to_string(release) + ": waited " + ms(waited) + " ms, of which allowance " + ms(allowance) +
+                  " ms; ran " + ms(ran) + " ms; saved in " + ms(saved) + " ms; told in " + ms(told) + " ms";
+    return note;
+}
+inline Request not_asked(std::int64_t started, std::string_view why) {
+    Request note;
+    note.started = started;
+    note.who = "worker";
+    note.kind = not_asked_kind;
+    note.method = "-";
+    note.target = why;
+    return note;
+}
 
 // A request the site did not answer.
 inline bool refused(const Request& request) { return request.status == 0 && request.error != 0; }
@@ -117,8 +153,39 @@ inline bool refused(const Request& request) { return request.status == 0 && requ
 inline Summary summarise(std::vector<Request> history) {
     Summary seen;
     if (history.empty()) return seen;
+    // Rows that are not requests are counted apart and leave the history.
+    const auto after = [](std::string_view text, std::string_view word) {
+        std::int64_t value = 0;
+        if (const auto at = text.find(word); at != text.npos) {
+            const auto from = text.data() + at + word.size();
+            std::from_chars(from, text.data() + text.size(), value);
+        }
+        return value;
+    };
+    std::erase_if(history, [&](const Request& row) {
+        if (row.kind == not_asked_kind) {
+            ++seen.not_asked[row.target];
+            return true;
+        }
+        if (!row.kind.ends_with(" job")) return false;
+        auto& jobs = seen.jobs[row.kind];
+        ++jobs.count;
+        jobs.waited += after(row.target, "waited ");
+        jobs.allowance += after(row.target, "allowance ");
+        jobs.ran += after(row.target, "ran ");
+        jobs.saved += after(row.target, "saved in ");
+        jobs.told += after(row.target, "told in ");
+        return true;
+    });
+    if (history.empty()) return seen;
     std::ranges::sort(history, {}, &Request::started);
     seen.requests = history.size();
+    for (const auto& request : history) {
+        seen.not_modified += request.status == 304;
+        seen.named_page += request.referer == 1;
+        seen.named_no_page += request.referer == 0;
+        seen.bytes += std::max<std::int64_t>(request.bytes, 0);
+    }
     seen.first = history.front().started;
     seen.last = history.back().started;
     for (const auto& request : history) {
@@ -181,6 +248,14 @@ inline std::string report(const Summary& seen) {
     text += "connections opened: " + std::to_string(seen.connections) + "\n";
     for (const auto& [seconds, count] : seen.most_connections_in)
         text += "most connections opened within " + std::to_string(seconds) + " s: " + std::to_string(count) + "\n";
+    text += "answered not modified: " + std::to_string(seen.not_modified) + "\n";
+    text += "named the page they came from: " + std::to_string(seen.named_page) + ", did not: " + std::to_string(seen.named_no_page) + "\n";
+    text += "bytes received: " + std::to_string(seen.bytes) + "\n";
+    for (const auto& [why, count] : seen.not_asked) text += "not asked, " + why + ": " + std::to_string(count) + "\n";
+    for (const auto& [name, jobs] : seen.jobs)
+        text += name + ": " + std::to_string(jobs.count) + ", waited " + std::to_string(jobs.waited) + " ms in all, of which allowance " +
+                std::to_string(jobs.allowance) + " ms; ran " + std::to_string(jobs.ran) + " ms; saved in " + std::to_string(jobs.saved) +
+                " ms; told in " + std::to_string(jobs.told) + " ms\n";
     if (seen.first_refused) {
         text += "first refused at (ms since the epoch): " + std::to_string(seen.first_refused) + "\n";
         for (const auto& [seconds, count] : seen.before_first_refusal)

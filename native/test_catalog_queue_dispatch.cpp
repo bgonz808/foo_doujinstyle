@@ -70,6 +70,7 @@ int main() {
             }, nothing_raised);
         assert(result.at("offers").size() == 6 && result.at("archives").size() == 6);
         assert(result.at("unfinished") == 0 && result.at("cancelled") == false && result.at("rate_limited") == false);
+        assert(result.at("lookups_not_due") == 0);   // every one of the six needed its link looked up
         const auto first_archive = std::find(order.begin(), order.end(), "archive") - order.begin();
         const auto last_offer = static_cast<std::ptrdiff_t>(order.size()) - 1 -
                                 (std::find(order.rbegin(), order.rend(), "offer") - order.rbegin());

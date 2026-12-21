@@ -1168,7 +1168,12 @@ private:
                 return wait;
             };
             options.page_kept = [db](std::int64_t release) {
-                return doujin::discovery::has_kept_forms(doujin::document(db, "SELECT listing FROM releases WHERE id=?", release), release);
+                const bool kept = doujin::discovery::has_kept_forms(doujin::document(db, "SELECT listing FROM releases WHERE id=?", release), release);
+                if (kept && !doujin::site_ledger::file().empty())
+                    doujin::site_ledger::append(doujin::site_ledger::file(), doujin::site_ledger::not_asked(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
+                        "release page already read"));
+                return kept;
             };
         }
         options.site_paused = [&, db] { return doujin::site_allowance::paused_until(db, wall()) > 0; };
@@ -1186,21 +1191,20 @@ private:
         // Where each page read and lookup spent its time goes into the request record, beside the requests themselves.
         options.job_timed = [&](const doujin::queue_dispatch::Timing& timing) {
             if (doujin::site_ledger::file().empty()) return;
-            const auto ms = [](double seconds) { return std::to_string(static_cast<std::int64_t>(seconds * 1000 + 0.5)); };
-            doujin::site_ledger::Request note;
-            note.started = static_cast<std::int64_t>((wall() - timing.ran - timing.saved - timing.told) * 1000);
-            note.took = static_cast<std::int64_t>(timing.ran * 1000 + 0.5);
-            note.who = "worker";
-            note.kind = timing.page ? "page job" : "lookup job";
-            note.method = "-";
-            note.target = "release " + std::to_string(timing.release) + ": waited " + ms(timing.waited) + " ms, of which allowance " +
-                          ms(timing.allowance) + " ms; ran " + ms(timing.ran) + " ms; saved in " + ms(timing.saved) + " ms; told in " +
-                          ms(timing.told) + " ms";
-            doujin::site_ledger::append(doujin::site_ledger::file(), note);
+            const auto began = static_cast<std::int64_t>((wall() - timing.ran - timing.saved - timing.told) * 1000);
+            doujin::site_ledger::append(doujin::site_ledger::file(), doujin::site_ledger::job(timing.page, timing.release, began,
+                timing.waited, timing.allowance, timing.ran, timing.saved, timing.told));
+        };
+        // What is not asked of the site because it is already known is recorded too, so that a later pass over
+        // familiar releases can be seen to cost less.
+        const auto spared = [&](std::string_view why) {
+            if (!doujin::site_ledger::file().empty())
+                doujin::site_ledger::append(doujin::site_ledger::file(),
+                    doujin::site_ledger::not_asked(static_cast<std::int64_t>(wall() * 1000), why));
         };
         auto first = request.value("ranks", nlohmann::ordered_json::array());
         const bool streamed = request.value("stream_events", false) && on_event;
-        return doujin::queue_dispatch::run(db, request.at("ids"), now, options, offer_fetch,
+        const auto result = doujin::queue_dispatch::run(db, request.at("ids"), now, options, offer_fetch,
             [&](const doujin::archive_dispatch::Task& task, const std::stop_token& stop) {
                 return archive_reply(task, stop, false, request.at("host_zlib"), db_path);
             },
@@ -1218,6 +1222,9 @@ private:
                 for (const auto& asked : doujin::worker_control::mailbox().take()) raised.push_back(asked);
                 return raised;
             }, doujin::worker_stop().get_token());
+        for (std::int64_t known = result.value("lookups_not_due", std::int64_t{0}); known > 0; --known)
+            spared("download link already known");
+        return result;
     }
 
     // The pass over the open ZIP's tracks. Given a catalog to keep progress in, the headers an interrupted pass
@@ -1842,6 +1849,10 @@ private:
 #endif
                 };
                 bool ready = valid_cache();
+                if (ready && !doujin::site_ledger::file().empty())
+                    doujin::site_ledger::append(doujin::site_ledger::file(), doujin::site_ledger::not_asked(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
+                        "picture still fresh"));
                 if (!ready) {
                     const auto url = item.id
                         ? "https://doujinstyle.com/thumbs/" + std::to_string(item.id) + ".jpg"

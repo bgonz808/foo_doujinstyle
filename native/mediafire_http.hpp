@@ -194,6 +194,7 @@ class MediaFireHttp {
         const Handle connection(WinHttpConnect(session_.value, host.c_str(), parts.nPort, 0));
         if (!connection.value) fail("connection");
         const auto referer = wide(navigation_referrer(referring_url, url, policy));
+        if (site_note) site_note->request.referer = referer.empty() ? 0 : 1;
         DWORD flags = WINHTTP_FLAG_ESCAPE_DISABLE | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY;
         if (parts.nScheme == INTERNET_SCHEME_HTTPS) flags |= WINHTTP_FLAG_SECURE;
         const struct { HINTERNET value; } request{WinHttpOpenRequest(connection.value, method, path.c_str(), nullptr,
@@ -236,6 +237,11 @@ class MediaFireHttp {
             fail("status");
         if (site_note) {
             site_note->request.status = static_cast<int>(status);
+            // The body's size as the answer states it; an answer that does not state it leaves zero.
+            DWORD stated = 0, stated_bytes = sizeof stated;
+            if (WinHttpQueryHeaders(request.value, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                    WINHTTP_HEADER_NAME_BY_INDEX, &stated, &stated_bytes, WINHTTP_NO_HEADER_INDEX))
+                site_note->request.bytes = stated;
 #ifdef WINHTTP_OPTION_REQUEST_TIMES
             // Whether this request opened a connection of its own. The times of establishing a connection stay with
             // the connection, so a request that used one already open reports a time from before it began.

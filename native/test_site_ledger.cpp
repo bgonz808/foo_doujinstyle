@@ -97,4 +97,58 @@ int main(int argc, char** argv) {
     const auto report = ledger::report(seen);
     assert(report.find("requests: 24") != report.npos && report.find("refused: 3") != report.npos);
     assert(report.find("most at once: 3") != report.npos && report.find("lookup: 23") != report.npos);
+
+    // A row also says whether the request named the page it came from; rows written before that do not say.
+    {
+        ledger::Request named;
+        named.started = 5;
+        named.who = "worker";
+        named.kind = "picture";
+        named.method = "GET";
+        named.status = 304;
+        named.target = "/thumbs/5.jpg";
+        named.opened_connection = 0;
+        named.cookies_set = 0;
+        named.referer = 1;
+        auto written = ledger::line(named);
+        written.pop_back();
+        assert(ledger::read(written) == named);
+        const auto older = ledger::read("5\t0\tworker\t0\tpicture\tGET\t200\t0\t0\t/thumbs/5.jpg\t0\t0");
+        assert(older && older->referer == -1);
+    }
+
+    // The report sets what was asked beside how it was asked and what was spared: requests that named their page,
+    // answers of "not modified", what was not asked because it was already known, and where the site jobs' time went.
+    {
+        const auto request = [](const char* kind, int status, int referer, std::int64_t bytes) {
+            ledger::Request made;
+            made.started = 1000;
+            made.who = "worker";
+            made.kind = kind;
+            made.method = std::string(kind) == "lookup" ? "POST" : "GET";
+            made.status = status;
+            made.bytes = bytes;
+            made.target = "/";
+            made.opened_connection = 0;
+            made.cookies_set = 0;
+            made.referer = referer;
+            return made;
+        };
+        std::vector<ledger::Request> mixed{request("list page", 200, 0, 9000), request("picture", 200, 1, 30000),
+            request("picture", 304, 1, 0), request("release page", 200, 1, 12000), request("lookup", 302, 1, 0),
+            ledger::job(true, 5, 1000, 0.3, 0.2, 0.1, 0.004, 0.001), ledger::job(false, 5, 2000, 0.9, 0.5, 0.04, 0.007, 0.002),
+            ledger::not_asked(3000, "picture still fresh"), ledger::not_asked(3000, "picture still fresh"),
+            ledger::not_asked(3000, "page kept")};
+        const auto counted = ledger::summarise(mixed);
+        assert(counted.requests == 5 && counted.by_kind.at("picture") == 2 && !counted.by_kind.contains("page job"));
+        assert(counted.not_modified == 1 && counted.named_page == 4 && counted.named_no_page == 1 && counted.bytes == 51000);
+        assert(counted.jobs.at("page job").count == 1 && counted.jobs.at("page job").waited == 300 && counted.jobs.at("page job").allowance == 200);
+        assert(counted.jobs.at("lookup job").ran == 40 && counted.jobs.at("lookup job").saved == 7 && counted.jobs.at("lookup job").told == 2);
+        assert(counted.not_asked.at("picture still fresh") == 2 && counted.not_asked.at("page kept") == 1);
+        const auto said = ledger::report(counted);
+        for (const char* expected : {"requests: 5", "answered not modified: 1", "named the page they came from: 4, did not: 1",
+                                     "bytes received: 51000", "not asked, picture still fresh: 2", "not asked, page kept: 1",
+                                     "lookup job: 1, waited 900 ms in all, of which allowance 500 ms; ran 40 ms; saved in 7 ms; told in 2 ms"})
+            assert(said.find(expected) != said.npos);
+    }
 }
