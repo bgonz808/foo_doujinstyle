@@ -45,7 +45,8 @@ inline constexpr Timeouts timeouts(unsigned attempt, unsigned attempts) {
     if (attempt == 0 || attempt >= attempts) return full_timeouts;
     auto limits = full_timeouts;
     const auto shift = std::min(attempt - 1, 4u);
-    limits.connect_ms = std::min(500 << shift, full_timeouts.connect_ms);
+    // Not under 2 s: Windows needs up to about 1.6 s to fall back from an IPv6 address that does not connect.
+    limits.connect_ms = std::min(2000 << shift, full_timeouts.connect_ms);
     limits.first_byte_ms = std::min(2000 << shift, full_timeouts.first_byte_ms);
     return limits;
 }

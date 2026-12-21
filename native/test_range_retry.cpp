@@ -25,7 +25,9 @@ int main() {
     assert(timeouts(1, 1) == full_timeouts);
     assert(timeouts(max_attempts, max_attempts) == full_timeouts);
     const auto first = timeouts(1, max_attempts), second = timeouts(2, max_attempts);
-    assert(first.connect_ms == 500 && second.connect_ms == 1000);
+    // Opening a connection is given 2 s on the first attempt: Windows takes up to about 1.6 s to fall back from an
+    // IPv6 address that does not connect, and a shorter limit abandons the attempt just before it would succeed.
+    assert(first.connect_ms == 2000 && second.connect_ms == 4000);
     assert(first.first_byte_ms == 2000 && second.first_byte_ms == 4000);
     assert(second.first_byte_ms <= full_timeouts.first_byte_ms);
     // Only the wait for a connection and for the response to begin shortens: once bytes arrive, the limit on a

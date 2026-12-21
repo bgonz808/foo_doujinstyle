@@ -19,17 +19,20 @@ int main() {
     assert(!stalled(1.45, 0.167));  // under the floor
     assert(!stalled(6.0, 2.0));     // under the ratio
 
-    // Archive ranges use HTTP/3 only with hosts that advertised it; other requests unless the host stalled.
+    // HTTP/3 is tried only with a host that has advertised it, whatever the request: tried on a host that does not
+    // answer it, the first request waits out the attempt (20 to 30 s, seen on an API host). A host that stalled is
+    // not tried again.
     Registry hosts;
     assert(!hosts.allow("download1.example.com", true));
-    assert(hosts.allow("download1.example.com", false));
+    assert(!hosts.allow("download1.example.com", false));
+    assert(!hosts.allow("api.example.com", false));
     hosts.advertised("Download1.Example.com");
-    assert(hosts.allow("download1.example.com", true));
+    assert(hosts.allow("download1.example.com", true) && hosts.allow("download1.example.com", false));
     assert(hosts.stalled_host("download1.example.com"));
     assert(!hosts.stalled_host("DOWNLOAD1.example.com"));  // reported once
     assert(!hosts.allow("download1.example.com", true));
     assert(!hosts.allow("download1.example.com", false));
-    assert(hosts.allow("www.example.com", false));
+    assert(!hosts.allow("www.example.com", false));
 
     // Versions: a highest-allowed limit, never forced; HTTP/1.1 is always allowed.
     assert(label(Version::http1_1) == "HTTP/1.1" && label(Version::http2) == "HTTP/2" && label(Version::http3) == "HTTP/3");

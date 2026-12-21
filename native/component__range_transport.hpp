@@ -257,8 +257,7 @@ private:
                     protocols = allowed == doujin::http3::Version::http2 ? "HTTP/1.x, HTTP/2 (site limit)"
                                                                          : "HTTP/1.x (site limit)";
                 else
-                    protocols = archive_range ? "HTTP/1.x, HTTP/2 (host has not offered HTTP/3)"
-                                              : "HTTP/1.x, HTTP/2 (HTTP/3 stalled on this host)";
+                    protocols = "HTTP/1.x, HTTP/2 (host has not offered HTTP/3, or it stalled there)";
             }
         }
 #endif

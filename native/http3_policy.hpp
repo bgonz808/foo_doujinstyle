@@ -1,7 +1,7 @@
 #pragma once
 
-// Which hosts get HTTP/3: archive ranges only where a host advertised it (Alt-Svc, RFC 7838), and
-// no host that stalled before sending with it permitted. Host-agnostic, learned per process.
+// Which hosts get HTTP/3: only one that advertised it (Alt-Svc, RFC 7838), and none that stalled before
+// sending with it permitted. Host-agnostic, learned per process.
 // The highest HTTP version a request may use: the global limit, a site's limit and what was learned
 // (a limit, never forced). Sites remember the versions they offered and used, this session and latched.
 #include "connection_reuse.hpp"
@@ -105,11 +105,12 @@ public:
         return stalled_.insert(host_key(host)).second;
     }
 
-    bool allow(std::string_view host, bool archive_range) const {
+    // Only a host that has advertised HTTP/3, whatever the request: tried on one that does not answer it, the
+    // request waits out the attempt.
+    bool allow(std::string_view host, bool) const {
         const auto key = host_key(host);
         std::lock_guard lock(mutex_);
-        if (stalled_.contains(key)) return false;
-        return !archive_range || advertised_.contains(key);
+        return !stalled_.contains(key) && advertised_.contains(key);
     }
 
     void set_global(Version version) {
