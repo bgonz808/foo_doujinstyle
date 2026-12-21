@@ -52,6 +52,7 @@ inline ContentRange check_mediafire_range(std::string_view range, std::string_vi
 #include <windows.h>
 #include <shlwapi.h>
 #include <winhttp.h>
+#include "http_session.hpp"
 #include <array>
 #include <type_traits>
 #include <vector>
@@ -331,6 +332,7 @@ public:
             session_.value = WinHttpOpen(agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session_.value) fail("session");
+        race_address_families(session_.value);
         if (!WinHttpSetTimeouts(session_.value, 6000, timeout, timeout, timeout)) fail("timeout configuration");
         // The plugin's limits (http_settings.hpp); this client stops at HTTP/2 until the two WinHTTP clients are one.
         session_highest_ = std::min(limits().global(), http3::Version::http2);

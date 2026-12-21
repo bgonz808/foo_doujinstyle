@@ -46,6 +46,7 @@
 #include "link_estimate.hpp"
 #include "stream_policy.hpp"
 #include "http3_policy.hpp"
+#include "http_session.hpp"
 #include "http_settings.hpp"
 #include "fetched_ranges.hpp"
 #include "release_selection.hpp"
