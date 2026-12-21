@@ -99,4 +99,39 @@ int main() {
         awaited.keep(7, {}, start);
         assert(!awaited.take(7, start));
     }
+
+    // The worker names a release's tracks one line each, and may say other things of each in between (that its
+    // file was just written, that a cover is ready). All of a release's tracks are gathered before its entry is
+    // replaced: they are given out when something else is said in plain words, or when no more has come for a
+    // moment, and never one track at a time.
+    {
+        using Clock = std::chrono::steady_clock;
+        const Clock::time_point start{};
+        const auto ms = [&](int count) { return start + std::chrono::milliseconds(count); };
+        using Tracks = std::vector<std::pair<std::int64_t, std::vector<std::string>>>;
+        entry::Gathered gathered;
+        assert(gathered.line("\x1c" "5\t5-a.djt", ms(0)).empty());
+        assert(gathered.line("\x19" "5\t5-a.djt", ms(1)).empty());      // "just written": says nothing is finished
+        assert(gathered.line("\x1c" "5\t5-b.djt", ms(2)).empty());
+        assert(gathered.line("\x19" "5\t5-b.djt", ms(3)).empty());
+        assert(gathered.line("\x1d" "5", ms(4)).empty());                // a cover
+        assert(gathered.line("\x1c" "6\t6-a.djt", ms(5)).empty());
+        assert((gathered.line("  5   archive committed", ms(6)) == Tracks{{5, {"5-a.djt", "5-b.djt"}}, {6, {"6-a.djt"}}}));
+        assert(gathered.line("  7   Found offer", ms(7)).empty());       // given out once
+
+        // With nothing else said, a release's tracks are given out once no more has come for a moment.
+        assert(gathered.line("\x1c" "8\t8-a.djt", ms(100)).empty());
+        assert(gathered.settled(ms(150)).empty());
+        assert(gathered.line("\x1c" "8\t8-b.djt", ms(200)).empty());
+        assert(gathered.settled(ms(350)).empty());                       // the last came 150 ms ago
+        assert((gathered.settled(ms(200) + entry::Gathered::quiet) == Tracks{{8, {"8-a.djt", "8-b.djt"}}}));
+        assert(gathered.settled(ms(5000)).empty());
+
+        // The same track named twice is one track; a line that names nothing is nothing; the end gives out the rest.
+        assert(gathered.line("\x1c" "9\t9-a.djt", ms(6000)).empty());
+        assert(gathered.line("\x1c" "9\t9-a.djt", ms(6001)).empty());
+        assert(gathered.line("\x1c" "x\t9-b.djt", ms(6002)).empty() && gathered.line("\x1c" "9\t", ms(6003)).empty());
+        assert((gathered.all() == Tracks{{9, {"9-a.djt"}}}));
+        assert(gathered.all().empty());
+    }
 }

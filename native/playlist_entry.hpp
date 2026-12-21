@@ -136,4 +136,14 @@ inline std::string page_title(const discovery::SiteLink& link, bool and_after, s
            (and_after ? " and after: " : ": ") + std::string(target);
 }
 
+class Gathered {
+public:
+    using Clock = std::chrono::steady_clock;
+    using Tracks = std::vector<std::pair<std::int64_t, std::vector<std::string>>>;
+    static constexpr std::chrono::milliseconds quiet{300};
+    Tracks line(std::string_view, Clock::time_point) { return {}; }
+    Tracks settled(Clock::time_point) { return {}; }
+    Tracks all() { return {}; }
+};
+
 }  // namespace doujin::entry
