@@ -62,6 +62,7 @@ e2e/host/uia_probe.py
 e2e/host/windows_process.py
 e2e/sandbox/__init__.py
 e2e/sandbox/__main__.py
+e2e/sandbox/drops.py
 e2e/sandbox/lists.py
 e2e/sandbox/paths.py
 e2e/sandbox/player.py

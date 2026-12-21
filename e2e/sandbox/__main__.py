@@ -5,6 +5,8 @@
     capture NAME                    after a build has published the list's albums in the sandbox
     run NAME ARM [ARM ...]          ARM is a kept build's label; LABEL:keep leaves the files as the last arm left them
     compare NAME FIRST SECOND       two arms' results, start by start
+    compare-drop LABEL [LABEL ...]  one list address dropped by each kept build from the same starting state,
+                                    the catalog first knowing nothing of its releases and then again
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ import argparse
 from pathlib import Path
 import shutil
 
-from e2e.sandbox import lists, paths, player, report
+from e2e.sandbox import drops, lists, paths, player, report
 
 REPAIR_ON_PLAY = "doujinstyle.repair_played_release"
 
@@ -71,6 +73,10 @@ def main() -> None:
     comparing.add_argument("name")
     comparing.add_argument("first")
     comparing.add_argument("second")
+    dropping = commands.add_parser("compare-drop")
+    dropping.add_argument("labels", nargs="+")
+    dropping.add_argument("--address", default=drops.SEVEN_RELEASES)
+    dropping.add_argument("--seconds", type=float, default=75.0)
     args = parser.parse_args()
     if args.command == "make-list":
         print(lists.make(args.name, args.library, args.catalog, args.seed, args.albums))
@@ -80,6 +86,8 @@ def main() -> None:
         print(f"captured {lists.capture(args.name)} references")
     elif args.command == "run":
         run(args.name, args.arms, args.gap)
+    elif args.command == "compare-drop":
+        drops.compare(args.labels, args.address, args.seconds)
     else:
         compare(args.name, args.first, args.second)
 
