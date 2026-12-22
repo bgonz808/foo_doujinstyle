@@ -3,7 +3,9 @@
 
 class SiteCover : public album_art_extractor_instance_v2 {
 public:
-    explicit SiteCover(std::vector<std::string> releases = {}) : releases_(std::move(releases)) {}
+    // `kept_only`: pictures already kept are shown and the site is not asked, as for rows not indexed yet.
+    explicit SiteCover(std::vector<std::string> releases = {}, bool kept_only = false)
+        : releases_(std::move(releases)), kept_only_(kept_only) {}
 
     album_art_data_ptr query(const GUID& what, abort_callback& abort) override {
         if (releases_.empty() || what != album_art_ids::cover_front) throw exception_album_art_not_found();
@@ -15,8 +17,8 @@ public:
             if (auto picture = cached_site_picture((id + "-full.img").c_str(), false, abort); picture.is_valid())
                 return picture;
             // The site's default cover means the release has no art.
-            const auto link = recorded_cover_link(id);
-            if (!link || !link->starts_with("covers/default_cover.")) {
+            const auto link = kept_only_ ? std::optional<std::string>() : recorded_cover_link(id);
+            if (!kept_only_ && (!link || !link->starts_with("covers/default_cover."))) {
                 std::vector<std::string> paths;
                 if (link) paths.push_back("/" + *link);
                 else paths = {"/covers/" + id + ".jpg", "/covers/" + id + ".png"};
@@ -29,6 +31,7 @@ public:
             if (auto picture = cached_site_picture((id + "-page.img").c_str(), false, abort); picture.is_valid())
                 return picture;
             if (auto picture = cached_site_picture(name.c_str(), false, abort); picture.is_valid()) return picture;
+            if (kept_only_) continue;
             if (auto picture = remote_site_picture("/thumbs/" + name, referrer, false, abort); picture.is_valid())
                 return picture;
         }
@@ -41,4 +44,5 @@ public:
     }
 private:
     std::vector<std::string> releases_;
+    bool kept_only_ = false;
 };

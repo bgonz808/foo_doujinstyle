@@ -58,7 +58,10 @@ inline std::optional<discovery::SiteLink> read(std::string_view path) {
 }
 
 // The release an entry stands for; 0 for an entry that stands for a list or search page, and for any other path.
-inline std::int64_t release(std::string_view) { return 0; }
+inline std::int64_t release(std::string_view path) {
+    const auto link = read(path);
+    return link && link->kind == discovery::SiteLink::Kind::release ? link->release : 0;
+}
 
 // The entries that follow a list address's first page: one per later page up to `limit`, then one for every page
 // after those. With the number of pages unknown, one entry for all of them. Pages count from zero.

@@ -94,6 +94,7 @@
 #include <unordered_map>
 #include <vector>
 #include "site_links.hpp"
+#include "playlist_entry.hpp"
 #include "units.hpp"
 
 void doujin_lookup_on_playback(std::string id);
@@ -1732,6 +1733,10 @@ public:
         if (!front) return fb2k::service_new<SiteCover>();
         std::vector<std::string> releases;
         const auto paths = std::min<t_size>(items.get_count(), 32);
+        // An entry not indexed yet shows what the worker already keeps of its release.
+        if (paths)
+            if (const auto entered = doujin::entry::release(items[0]->get_path()))
+                return fb2k::service_new<SiteCover>(std::vector<std::string>{std::to_string(entered)}, true);
         for (t_size i = 0; i < paths && releases.size() < 3; ++i) {
             abort.check();
             const auto path = items[i]->get_path();
