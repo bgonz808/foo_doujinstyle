@@ -229,6 +229,14 @@ inline std::pair<std::string, std::string> release_date(const nlohmann::ordered_
 }
 
 // One CUE track of an indexed sheet, addressed to the audio member it plays from.
+// Where a RAR member's data lies and how it is packed, for its track file; nothing for a member that cannot be
+// played from its own bytes (no checksum, over 4 GiB, or compressed in a way the inventory did not accept).
+struct RarPlace {
+    MemberData data;
+    std::optional<MemberCoding> coding;
+};
+inline std::optional<RarPlace> rar_place(const nlohmann::ordered_json&) { return {}; }
+
 struct CueTrack {
     unsigned number = 0, disc = 0, discs = 0;
     std::uint64_t start = 0;
