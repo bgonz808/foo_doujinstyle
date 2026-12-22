@@ -221,9 +221,11 @@ std::pair<unsigned, unsigned> disc_and_track(const Descriptor& reference) {
     return {leading("DISCNUMBER"), leading("TRACKNUMBER")};
 }
 
-std::tuple<unsigned, unsigned, std::string> playing_place(const Descriptor& reference) {
+std::tuple<std::string, unsigned, unsigned, std::string> playing_place(const Descriptor& reference) {
     const auto [disc, track] = disc_and_track(reference);
-    return {disc, track, reference.member.empty() ? reference.filename : reference.member};
+    const auto& inside = reference.member.empty() ? reference.filename : reference.member;
+    const auto slash = inside.rfind('/');
+    return {slash == inside.npos ? std::string() : inside.substr(0, slash), disc, track, inside};
 }
 
 ZipLocator parse_zip_locator(std::string_view text) {

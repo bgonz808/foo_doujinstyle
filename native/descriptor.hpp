@@ -112,9 +112,9 @@ SingleMemberZip make_single_member_zip(const ZipMember& entry, std::string_view 
 Descriptor parse_descriptor(std::string_view text);
 // A reference's place in its release: disc, then track; zero where a number is not given ("3/12" is track 3).
 std::pair<unsigned, unsigned> disc_and_track(const Descriptor& reference);
-// Playing order within a release: disc, track, then where the file sits in its archive, so that tracks whose
-// numbers are not known keep the archive's own order.
-std::tuple<unsigned, unsigned, std::string> playing_place(const Descriptor& reference);
+// Playing order within a release: the file's folder in its archive, so that an archive of several albums keeps
+// each together; then disc, track, and the file's own place, so that tracks without numbers keep the archive's order.
+std::tuple<std::string, unsigned, unsigned, std::string> playing_place(const Descriptor& reference);
 std::string release_id_from_filename(std::string_view path);
 std::string release_id_from_reference_path(std::string_view path);
 std::string_view referrer_policy(std::string_view value);
