@@ -114,10 +114,12 @@ public:
         }
     }
 
-    // Playing order: folder in the archive, disc, track, then place in the archive.
+    // Playing order: folder in the archive, disc, track, then place in the archive; names as the player sorts them.
     static std::vector<fs::path> ordered(std::vector<Placed> found) {
         std::ranges::sort(found, [](const Placed& a, const Placed& b) {
-            return a.at != b.at ? a.at < b.at : a.path.filename() < b.path.filename();
+            if (doujin::plays_before(a.at, b.at, pfc::naturalSortCompare)) return true;
+            if (doujin::plays_before(b.at, a.at, pfc::naturalSortCompare)) return false;
+            return a.path.filename() < b.path.filename();
         });
         std::vector<fs::path> out;
         out.reserve(found.size());

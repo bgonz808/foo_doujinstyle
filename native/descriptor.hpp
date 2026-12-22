@@ -115,6 +115,16 @@ std::pair<unsigned, unsigned> disc_and_track(const Descriptor& reference);
 // Playing order within a release: the file's folder in its archive, so that an archive of several albums keeps
 // each together; then disc, track, and the file's own place, so that tracks without numbers keep the archive's order.
 std::tuple<std::string, unsigned, unsigned, std::string> playing_place(const Descriptor& reference);
+// Whether `a` plays before `b`, with names compared by `text` (negative, zero, positive): the player's own
+// comparison of names, which reads the numbers in them.
+template <class Text>
+bool plays_before(const std::tuple<std::string, unsigned, unsigned, std::string>& a,
+                  const std::tuple<std::string, unsigned, unsigned, std::string>& b, Text text) {
+    if (const int folder = text(std::get<0>(a).c_str(), std::get<0>(b).c_str())) return folder < 0;
+    if (std::get<1>(a) != std::get<1>(b)) return std::get<1>(a) < std::get<1>(b);
+    if (std::get<2>(a) != std::get<2>(b)) return std::get<2>(a) < std::get<2>(b);
+    return text(std::get<3>(a).c_str(), std::get<3>(b).c_str()) < 0;
+}
 std::string release_id_from_filename(std::string_view path);
 std::string release_id_from_reference_path(std::string_view path);
 std::string_view referrer_policy(std::string_view value);

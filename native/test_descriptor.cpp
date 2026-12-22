@@ -254,6 +254,15 @@ int main(int argc, char** argv) {
         };
         assert(place("Album/(02) b.flac", "") > place("Album/(01) a.flac", ""));               // no numbers: archive order
         assert(place("Album/(01) a.flac", "TRACKNUMBER=2\n") > place("Album/(02) b.flac", "TRACKNUMBER=1\n"));
+        // Names are compared as the player compares them: here a stand-in that reads a leading number.
+        const auto numbers = [](const char* a, const char* b) {
+            const auto last = [](const char* s) { const std::string t(s); return t.substr(t.rfind('/') + 1); };
+            const int x = std::atoi(last(a).c_str()), y = std::atoi(last(b).c_str());
+            return x != y ? (x < y ? -1 : 1) : std::strcmp(a, b);
+        };
+        assert(doujin::plays_before(place("A/2.flac", ""), place("A/10.flac", ""), numbers));
+        assert(!doujin::plays_before(place("A/10.flac", ""), place("A/2.flac", ""), numbers));
+        assert(doujin::plays_before(place("A/10.flac", "TRACKNUMBER=1\n"), place("A/2.flac", "TRACKNUMBER=3\n"), numbers));
         // An archive of several albums: each folder's tracks stay together.
         assert(place("Set/B/01.flac", "TRACKNUMBER=1\n") > place("Set/A/02.flac", "TRACKNUMBER=2\n"));
         assert(place("Set/A/CD2/01.flac", "DISCNUMBER=2\nTRACKNUMBER=1\n") > place("Set/A/CD1/09.flac", "DISCNUMBER=1\nTRACKNUMBER=9\n"));
