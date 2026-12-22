@@ -193,4 +193,7 @@ private:
     std::map<std::int64_t, Held> held_;
 };
 
+inline std::string heard_line(std::int64_t, double) { return {}; }
+inline std::optional<std::pair<std::int64_t, double>> read_heard(std::string_view) { return {}; }
+
 }  // namespace doujin::entry
