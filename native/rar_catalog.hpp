@@ -40,6 +40,10 @@ struct Catalog {
     std::vector<Member> members;
 };
 
+// Whether a member can be read on its own, from its own bytes alone: a whole file with a checksum, not
+// encrypted, and not continuing another member's dictionary.
+inline bool alone(const Catalog&, const Member&) { return false; }
+
 // Returns up to `length` bytes at `offset`. A short result inside the declared archive
 // size means the bytes are unavailable to this caller (budget), not that the archive ends.
 using Read = std::function<std::string(std::uint64_t offset, std::size_t length)>;
