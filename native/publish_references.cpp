@@ -29,6 +29,7 @@
 #include "catalog_queue_dispatch.hpp"
 #include "entry_outcome_catalog.hpp"
 #include "picture_dates.hpp"
+#include "playlist_entry.hpp"
 #include "site_allowance.hpp"
 #include "worker_control.hpp"
 #include "publication_lock.hpp"
@@ -80,6 +81,40 @@
 
 namespace {
 namespace fs = std::filesystem;
+
+// As the headers of an archive's tracks are read, the releases it serves are told each track's length, so that a
+// playlist entry can show how much of its release is known (playlist_entry.hpp, heard_line).
+namespace worker_progress {
+inline std::function<void(const std::string&)>& sink() {
+    static std::function<void(const std::string&)> to;
+    return to;
+}
+// The releases the archive being read on this thread serves. Held by value: the task's own list is of another
+// type, and a pointer to a conversion of it would outlive it.
+inline std::vector<std::int64_t>& releases() {
+    thread_local std::vector<std::int64_t> ids;
+    return ids;
+}
+struct For {
+    template <class Ids>
+    explicit For(const Ids& ids) : before(std::move(releases())) {
+        releases().clear();
+        for (const auto& id : ids)
+            if (id.is_number_integer()) releases().push_back(id.template get<std::int64_t>());
+    }
+    ~For() { releases() = std::move(before); }
+    For(const For&) = delete;
+    For& operator=(const For&) = delete;
+    std::vector<std::int64_t> before;
+};
+[[maybe_unused]] inline void heard(const nlohmann::ordered_json& probe) {  // its callers are Windows only
+    if (!sink() || releases().empty() || !probe.is_object()) return;
+    const auto metadata = probe.value("metadata", nlohmann::ordered_json());
+    const auto length = metadata.is_object() ? metadata.value("duration_seconds", nlohmann::ordered_json()) : nlohmann::ordered_json();
+    if (!length.is_number()) return;
+    for (const auto id : releases()) sink()(::doujin::entry::heard_line(id, length.get<double>()));
+}
+}  // namespace worker_progress
 
 constexpr std::size_t catalog_frame_limit = units::mebi{32};
 constexpr int catalog_json_depth_limit = 64;
@@ -1253,6 +1288,7 @@ private:
         if (catalog.empty() || !options.headers) {
             doujin::archive_inspection::Progress plain;
             plain.stop = doujin::request_stop();
+            plain.learned = [](const std::string&, const nlohmann::ordered_json& probe) { worker_progress::heard(probe); };
             return doujin::archive_inspection::inspect(*zip_, options, plain);
         }
         const auto db = doujin::connect(catalog, SQLITE_OPEN_READWRITE);
@@ -1273,6 +1309,7 @@ private:
         pass.known = &known;
         pass.stop = doujin::request_stop();
         pass.learned = [&](const std::string& name, const nlohmann::ordered_json& probe) {
+            worker_progress::heard(probe);
             kept[name] = probe;
             if (std::chrono::steady_clock::now() - last >= std::chrono::seconds(2)) save();
         };
@@ -1579,6 +1616,7 @@ private:
                                          const nlohmann::ordered_json& host_zlib, const std::string& db_path) {
         if (stop.stop_requested()) throw std::runtime_error("Archive job cancelled");
         const doujin::RequestStopScope stopping(stop);
+        const worker_progress::For reading(task.ids);
 #ifdef _WIN32
         // Every archive probe has its OWN transport/ZIP reader; the
         // publisher's IPC frontend remains on the coordinator thread.
@@ -2126,6 +2164,11 @@ int native_foreground(const std::vector<std::string>& args) {
 #ifndef _WIN32
         options.queue = false;
 #endif
+        worker_progress::sink() = options.result_rows ? std::function<void(const std::string&)>(serialized_emit)
+                                                               : std::function<void(const std::string&)>{};
+        struct Quiet {
+            ~Quiet() { worker_progress::sink() = {}; }
+        } quiet;
         const auto result = chart_period.empty()
             ? doujin::search_frontend::run(options, submit, serialized_emit,
                   read_listing, schedule_artwork, write_archive_art)

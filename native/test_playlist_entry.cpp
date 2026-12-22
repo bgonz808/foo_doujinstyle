@@ -134,4 +134,21 @@ int main() {
         assert((gathered.all() == Tracks{{9, {"9-a.djt"}}}));
         assert(gathered.all().empty());
     }
+
+    // As the worker reads each track's header inside a release's archive it says so, with the track's length. An
+    // entry's duration is the sum of what has been said of its release so far: it grows as the work is done, and
+    // every part of it is a length that was read.
+    {
+        const auto line = entry::heard_line(5, 214.373);
+        assert(line == "\x14" "5\t214373");
+        assert((entry::read_heard(line) == std::pair<std::int64_t, double>{5, 214.373}));
+        const auto silent = entry::read_heard("\x14" "5\t0");
+        assert(silent && silent->second == 0);
+        for (const char* other : {"", "\x14", "\x14" "5", "\x14" "x\t10", "\x14" "5\t-3", "\x14" "5\tten", "\x1c" "5\t10", "\x14" "0\t10"})
+            assert(!entry::read_heard(other));
+        // A note of the worker's own: it does not end the gathering of a release's tracks.
+        entry::Gathered gathered;
+        assert(gathered.line("\x1c" "5\t5-a.djt", {}).empty() && gathered.line(line, {}).empty());
+        assert(gathered.all().size() == 1);
+    }
 }

@@ -193,4 +193,25 @@ private:
     std::map<std::int64_t, Held> held_;
 };
 
+// The worker's note that one more track of a release has had its header read, with the track's length:
+// "\x14<release>\t<milliseconds>". An entry's duration is the sum of these for its release.
+inline constexpr char heard_mark = '\x14';
+inline std::string heard_line(std::int64_t release, double seconds) {
+    return std::string(1, heard_mark) + std::to_string(release) + "\t" +
+           std::to_string(static_cast<std::int64_t>(std::max(0.0, seconds) * 1000 + 0.5));
+}
+inline std::optional<std::pair<std::int64_t, double>> read_heard(std::string_view text) {
+    if (text.empty() || text.front() != heard_mark) return {};
+    text.remove_prefix(1);
+    const auto tab = text.find('\t');
+    if (tab == text.npos) return {};
+    std::int64_t release = 0, milliseconds = 0;
+    const auto [first, wrong] = std::from_chars(text.data(), text.data() + tab, release);
+    const auto [second, bad] = std::from_chars(text.data() + tab + 1, text.data() + text.size(), milliseconds);
+    if (wrong != std::errc{} || bad != std::errc{} || first != text.data() + tab || second != text.data() + text.size() ||
+        release <= 0 || milliseconds < 0)
+        return {};
+    return std::pair{release, static_cast<double>(milliseconds) / 1000};
+}
+
 }  // namespace doujin::entry
