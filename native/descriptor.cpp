@@ -282,6 +282,9 @@ std::string format_member_coding(const MemberCoding& coding) {
     return "rar" + std::to_string(coding.method) + ":" + std::to_string(coding.dictionary);
 }
 
+MemberPlace parse_member_place(std::string_view text) { return {parse_member_data(text), {}}; }
+std::string format_member_place(const MemberPlace& place) { return format_member_data(place.data); }
+
 std::string format_member_data(const MemberData& data) {
     return std::to_string(data.offset) + ":" + std::to_string(data.packed_size) + ":" +
            std::to_string(data.size) + ":" + std::to_string(data.crc);

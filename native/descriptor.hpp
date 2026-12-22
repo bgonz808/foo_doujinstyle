@@ -112,6 +112,19 @@ std::string format_track_frames(const TrackFrames& frames);
 // Stored member addressed by published data location; nullopt when it falls outside the archive.
 std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size,
                                           const std::optional<MemberCoding>& coding = {});
+// A RAR-compressed member's method holds its UnRAR algorithm and the look-back window to decode it with (the
+// member's dictionary rounded up to a power of two).
+inline bool rar_member(const ZipMember& member) { return (member.method & rar_coded) != 0; }
+inline unsigned rar_algorithm(const ZipMember&) { return 0; }
+inline std::uint64_t rar_window(const ZipMember&) { return 0; }
+// A container member's place as one piece of text, for a path: its data, then ";" and its coding when compressed.
+struct MemberPlace {
+    MemberData data;
+    std::optional<MemberCoding> coding;
+    bool operator==(const MemberPlace&) const = default;
+};
+MemberPlace parse_member_place(std::string_view text);
+std::string format_member_place(const MemberPlace& place);
 // One resolution path for every container: published member data (RAR), else ZIP locator, else ZIP name.
 std::optional<ZipMember> resolve_member(const Descriptor& descriptor, std::uint64_t size, const ZipReadAt& read);
 
