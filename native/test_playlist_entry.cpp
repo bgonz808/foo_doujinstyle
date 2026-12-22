@@ -20,6 +20,9 @@ int main() {
     // What an entry stands for, for every kind of address the component reads.
     const auto one = entry::read(made);
     assert(one && one->kind == SiteLink::Kind::release && one->release == 31795);
+    assert(entry::release(made) == 31795);
+    assert(entry::release(entry::make("https://doujinstyle.com/?p=search&type=blanket&result=c99")) == 0);
+    assert(entry::release("C:\\Tracks\\31795-0123456789abcdef01234567.djt") == 0 && entry::release("") == 0);
     const auto kind_of = [](const char* target) {
         const auto link = entry::read(entry::make(target));
         return link ? std::optional(link->kind) : std::nullopt;

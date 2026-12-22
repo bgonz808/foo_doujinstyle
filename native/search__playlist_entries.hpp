@@ -29,10 +29,7 @@ inline void fill(file_info& info, const Row& row, const std::string& address) {
     info.set_length(row.seconds);
 }
 
-inline std::int64_t release_of(const char* path) {
-    const auto link = doujin::entry::read(path ? path : "");
-    return link && link->kind == doujin::discovery::SiteLink::Kind::release ? link->release : 0;
-}
+inline std::int64_t release_of(const char* path) { return doujin::entry::release(path ? path : ""); }
 
 class Service {
 public:
