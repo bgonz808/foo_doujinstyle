@@ -248,9 +248,9 @@ int main(int argc, char** argv) {
             return doujin::disc_and_track(doujin::parse_descriptor(
                 "DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=a.flac\n" + fields));
         };
-        const auto place = [](const std::string& member, const std::string& fields) {
+        const auto place = [](const std::string& inside, const std::string& fields) {
             return doujin::playing_place(doujin::parse_descriptor(
-                "DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=" + member + "\n" + fields));
+                "DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=" + inside + "\n" + fields));
         };
         assert(place("Album/(02) b.flac", "") > place("Album/(01) a.flac", ""));               // no numbers: archive order
         assert(place("Album/(01) a.flac", "TRACKNUMBER=2\n") > place("Album/(02) b.flac", "TRACKNUMBER=1\n"));
