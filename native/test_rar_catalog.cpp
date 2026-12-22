@@ -100,6 +100,9 @@ int main() {
     const auto& cue = cat4->members[1];  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cue.name == "Album/Disc-1.cue" && !cue.stored && cue.method == 0x33 && cue.size == 1939 && cue.packed == 10);
     assert(rar4.substr(static_cast<std::size_t>(cue.header_offset), cue.header_size).size() == cue.header_size);
+    // What the unpacker must hold to read a member: RAR4 says it in three bits of the flags.
+    assert(cue.dictionary == 64 * 1024);
+    assert(cat4->members[4].dictionary == 64 * 1024 && cat4->members[7].directory && cat4->members[7].dictionary == 0);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat4->members[2].name == "a\xef\xbc\x8f" "b.jpg");  // NOLINT(bugprone-unchecked-optional-access): asserted above; encoded Unicode: U+FF0F
     assert(cat4->members[3].name == "utf8\xef\xbc\x8fname.log");  // NOLINT(bugprone-unchecked-optional-access): asserted above; Unicode flag, no NUL: UTF-8
     assert(cat4->members[4].solid && !cat4->members[4].encrypted);  // NOLINT(bugprone-unchecked-optional-access): asserted above
@@ -150,6 +153,7 @@ int main() {
     assert(rar5.substr(static_cast<std::size_t>(track.data_offset), track.packed) == "FLAC5");
     assert(!cat5->members[1].stored && cat5->members[1].method == 3 && !cat5->members[1].solid);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[2].solid);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(cat5->members[1].dictionary == 512 * 1024);  // RAR5: 128 KiB doubled twice  NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[3].encrypted);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[4].directory);  // NOLINT(bugprone-unchecked-optional-access): asserted above
 

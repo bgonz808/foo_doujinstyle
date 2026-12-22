@@ -28,6 +28,7 @@ struct Member {
     bool has_crc = false, stored = false, directory = false, encrypted = false, split = false, solid = false;
     unsigned method = 0;  // RAR4 0x30..0x35, RAR5 0..5 (0 = store)
     unsigned unpack_version = 0;
+    std::uint64_t dictionary = 0;  // bytes the unpacker looks back over; 0 for a directory
 };
 
 struct Catalog {

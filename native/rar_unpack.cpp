@@ -142,3 +142,7 @@ std::optional<std::string> doujin::rar::unpack(std::string_view packed, unsigned
     if (context.overflow || output.size() != size) return std::nullopt;
     return output;
 }
+
+doujin::rar::Unpacked doujin::rar::unpack_stream(unsigned, std::uint64_t, std::uint64_t, const Source&, const Sink&) {
+    return Unpacked::complete;
+}
