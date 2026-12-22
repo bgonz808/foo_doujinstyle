@@ -97,7 +97,9 @@ private:
             const auto entry = descriptor.member_data
                 ? doujin::member_from_data(*descriptor.member_data, job.archive->size())
                 : locate_member(*job.archive, member, abort, descriptor.zip_locator, descriptor.member_at);
-            if (!entry || (entry->method != 0 && (entry->method != 8 || !host_deflate_api()))) {
+            const auto* packed = entry ? doujin::packing::of(entry->method) : nullptr;
+            if (!packed || packed->prewarm != doujin::packing::Support::yes ||
+                !doujin::packing::readable(entry->method, host_deflate_api() != nullptr)) {
                 ++skipped;
                 continue;
             }
@@ -110,7 +112,7 @@ private:
             const auto codec = descriptor.technical_text.find("CODEC");
             const auto format = doujin::stats::format_of(codec == descriptor.technical_text.end()
                                                              ? std::string_view{} : std::string_view(codec->second));
-            const auto storage = entry->method == 0 ? doujin::stats::Storage::stored : doujin::stats::Storage::compressed;
+            const auto storage = packed->stats;
             const auto record = [&](int category) {
                 job.archive->record_prewarm(category, std::chrono::steady_clock::now() - began,
                                             job.archive->range_count() - ranges_before,
@@ -119,7 +121,8 @@ private:
             };
             bool any = false, warmed_tail = false;
             try {
-                const auto deflated = entry->method == 8 ? shared_deflated_member(job.archive, *entry, abort) : nullptr;
+                const auto deflated = packed->kind == doujin::packing::Kind::deflate
+                    ? shared_deflated_member(job.archive, *entry, abort) : nullptr;
                 for (const auto& extent : doujin::predict_sibling(job.learned, job.size, entry->size)) {
                     if (fetched + extent.size > budget) break;
                     const bool tail = extent.at > 0;

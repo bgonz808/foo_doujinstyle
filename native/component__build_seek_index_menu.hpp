@@ -57,7 +57,8 @@ class BuildSeekIndexMenu : public contextmenu_item_simple {
                         const auto resource = shared_range_object(track.url, track.referrer, abort);
                         const auto body_at_start = resource->body_bytes();
                         const auto entry = locate_member(*resource, track.member, abort, track.zip_locator);
-                        if (!entry || entry->method != 8) {
+                        const auto* packed = entry ? doujin::packing::of(entry->method) : nullptr;
+                        if (!packed || packed->restore_points != doujin::packing::Support::yes) {
                             ++skipped;
                             console::print(("DoujinStyle: seek index | " + track.member +
                                             " | not a compressed ZIP member; it seeks without an index").c_str());
