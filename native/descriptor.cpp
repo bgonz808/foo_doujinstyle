@@ -270,6 +270,9 @@ MemberData parse_member_data(std::string_view text) {
             static_cast<std::uint32_t>(crc)};
 }
 
+MemberCoding parse_member_coding(std::string_view) { return {0, 0}; }
+std::string format_member_coding(const MemberCoding&) { return {}; }
+
 std::string format_member_data(const MemberData& data) {
     return std::to_string(data.offset) + ":" + std::to_string(data.packed_size) + ":" +
            std::to_string(data.size) + ":" + std::to_string(data.crc);
@@ -290,7 +293,8 @@ std::string format_track_frames(const TrackFrames& frames) {
     return std::to_string(frames.start) + ":" + (frames.end ? std::to_string(*frames.end) : std::string());
 }
 
-std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size) {
+std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size,
+                                          const std::optional<MemberCoding>&) {
     if (data.offset > archive_size || data.packed_size > archive_size - data.offset) return {};
     return ZipMember{data.offset, data.packed_size, data.size, data.crc, 0};
 }

@@ -33,6 +33,16 @@ struct MemberData {
     bool operator==(const MemberData&) const = default;
 };
 
+// How a container member's bytes are packed: an UnRAR algorithm (rar_unpack.hpp, unpack_method) and the
+// look-back it needs. Absent for a stored member.
+struct MemberCoding {
+    unsigned method;
+    std::uint64_t dictionary;
+    bool operator==(const MemberCoding&) const = default;
+};
+// In ZipMember::method: a RAR-compressed member, with the UnRAR algorithm in the bits below.
+inline constexpr std::uint16_t rar_coded = 0x8000;
+
 // CUE track range in CD frames (1/75 s) from the start of the member; open end = member end.
 struct TrackFrames {
     std::uint64_t start;
@@ -47,6 +57,7 @@ struct Descriptor {
     std::optional<ZipLocator> zip_locator;
     std::optional<MemberAt> member_at;
     std::string container;  // empty = ZIP (located by name or ZIP locator); "rar" requires member_data
+    std::optional<MemberCoding> member_coding;  // a compressed "rar" member
     std::optional<MemberData> member_data;
     std::optional<TrackFrames> track_frames;
     std::string filename;
@@ -94,10 +105,13 @@ MemberAt parse_member_at(std::string_view text);
 std::string format_member_at(const MemberAt& at);
 MemberData parse_member_data(std::string_view text);
 std::string format_member_data(const MemberData& data);
+MemberCoding parse_member_coding(std::string_view text);  // "rar29:4194304"
+std::string format_member_coding(const MemberCoding& coding);
 TrackFrames parse_track_frames(std::string_view text);
 std::string format_track_frames(const TrackFrames& frames);
 // Stored member addressed by published data location; nullopt when it falls outside the archive.
-std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size);
+std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size,
+                                          const std::optional<MemberCoding>& coding = {});
 // One resolution path for every container: published member data (RAR), else ZIP locator, else ZIP name.
 std::optional<ZipMember> resolve_member(const Descriptor& descriptor, std::uint64_t size, const ZipReadAt& read);
 
