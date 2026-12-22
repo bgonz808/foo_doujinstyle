@@ -107,7 +107,7 @@ struct For {
     For& operator=(const For&) = delete;
     std::vector<std::int64_t> before;
 };
-inline void heard(const nlohmann::ordered_json& probe) {
+[[maybe_unused]] inline void heard(const nlohmann::ordered_json& probe) {  // its callers are Windows only
     if (!sink() || releases().empty() || !probe.is_object()) return;
     const auto metadata = probe.value("metadata", nlohmann::ordered_json());
     const auto length = metadata.is_object() ? metadata.value("duration_seconds", nlohmann::ordered_json()) : nlohmann::ordered_json();
