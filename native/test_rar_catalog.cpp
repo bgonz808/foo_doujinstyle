@@ -100,6 +100,9 @@ int main() {
     const auto& cue = cat4->members[1];  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cue.name == "Album/Disc-1.cue" && !cue.stored && cue.method == 0x33 && cue.size == 1939 && cue.packed == 10);
     assert(rar4.substr(static_cast<std::size_t>(cue.header_offset), cue.header_size).size() == cue.header_size);
+    // Read on its own: stored or compressed, but not continuing another's dictionary, locked, split or a folder.
+    assert(doujin::rar::alone(*cat4, flac) && doujin::rar::alone(*cat4, cue));  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    for (const std::size_t other : {4u, 5u, 6u, 7u}) assert(!doujin::rar::alone(*cat4, cat4->members[other]));  // NOLINT(bugprone-unchecked-optional-access): asserted above
     // What the unpacker must hold to read a member: RAR4 says it in three bits of the flags.
     assert(cue.dictionary == 65536u);
     assert(cat4->members[4].dictionary == 65536u && cat4->members[7].directory && cat4->members[7].dictionary == 0);  // NOLINT(bugprone-unchecked-optional-access): asserted above
@@ -153,6 +156,8 @@ int main() {
     assert(rar5.substr(static_cast<std::size_t>(track.data_offset), track.packed) == "FLAC5");
     assert(!cat5->members[1].stored && cat5->members[1].method == 3 && !cat5->members[1].solid);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[2].solid);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    // In an archive marked solid, only a stored member is read on its own.
+    assert(doujin::rar::alone(*cat5, track) && !doujin::rar::alone(*cat5, cat5->members[1]));  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[1].dictionary == 524288u);  // RAR5: 128 KiB doubled twice  NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[3].encrypted);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[4].directory);  // NOLINT(bugprone-unchecked-optional-access): asserted above
