@@ -157,14 +157,15 @@ public:
                     : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator, descriptor_.member_at);
                 if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
                     throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
-                const bool streaming = entry && (entry->method == 0 || doujin::rar_member(*entry) || host_deflate_api());
+                const auto* packed = entry ? doujin::packing::of(entry->method) : nullptr;
+                const bool streaming = entry && doujin::packing::readable(entry->method, host_deflate_api() != nullptr);
                 if (entry) {
                     locator += "~" + doujin::encode_hex(descriptor_.member);
                     if (descriptor_.zip_locator) locator += "!" + doujin::format_zip_locator(*descriptor_.zip_locator);
                     else if (descriptor_.member_data)
                         locator += "@" + doujin::format_member_place({*descriptor_.member_data, descriptor_.member_coding});
-                    const auto detail = entry->method == 0 ? "stored slice" : doujin::rar_member(*entry) ? "compressed RAR member" :
-                        (streaming ? "streaming DEFLATE" : "deflate member only (host reader fallback)");
+                    const auto detail = streaming ? std::string(packed->name)
+                                                  : std::string("member only (host reader fallback)");
                     console::print((std::string("DoujinStyle: ZIP ") + detail +
                                     " (" + std::to_string(entry->packed_size) + " of " +
                                     std::to_string(resource->size()) + " archive bytes)").c_str());
@@ -179,22 +180,19 @@ public:
                     start_set_key_ = start_set_key(descriptor_.url, descriptor_.member, entry->size, entry->crc);
                     start_set_size_ = entry->size;
                     path = std::string(member_prefix) + locator + "/" + descriptor_.filename;
-                    if (entry->method == 8 && playback_)
+                    if (packed->kind == doujin::packing::Kind::deflate && playback_)
                         playback_member_ = shared_deflated_member(resource, *entry, abort);
                     if (playback_member_) playback_member_->describe(member_format_, descriptor_path_);
                     // Bounded decoder startup for every audio format and member storage. CUE tracks
                     // are excluded: their track-start seek is deliberate and bounded by seek points.
-                    const auto storage = entry->method == 0 ? doujin::MemberStorage::stored
-                                                            : doujin::MemberStorage::compressed;
-                    storage_ = descriptor_.container == "rar" ? doujin::stats::Storage::rar
-                             : entry->method == 0             ? doujin::stats::Storage::stored
-                                                              : doujin::stats::Storage::compressed;
+                    const auto storage = packed->startup;
+                    storage_ = descriptor_.container == "rar" ? doujin::stats::Storage::rar : packed->stats;
                     {
                         member_format_ = stats_format();
                         archive_resource_->stats_context(storage_, member_format_);
                     }
                     if (metadata_pending_ && !descriptor_.track_frames &&
-                        (entry->method == 0 || playback_member_) &&
+                        (!packed->decoded || playback_member_) &&
                         doujin::startup_budget_needed(storage, entry->packed_size)) {
                         if (playback_member_) (void)sniff_member(abort);  // logs a content/name conflict
                         budgeted_member_ = *entry;
@@ -205,7 +203,7 @@ public:
                     if (playback_member_) {
                         playback_deflate_ = fb2k::service_new<DeflateCursor>(playback_member_);
                         source = playback_deflate_;
-                    } else if (entry->method == 0 && descriptor_.track_frames) {
+                    } else if (packed->exact_ranges && descriptor_.track_frames) {
                         // Playback heals the reference library: the image's map goes to the catalog,
                         // keyed by this reference's URL and MEMBER and this member's identity.
                         SeekMapSaved heal;

@@ -18,6 +18,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include "descriptor.hpp"
+#include "member_packing.hpp"
 #include "rar_catalog.hpp"
 #include "rar_unpack.hpp"
 #include "menu_label.hpp"
@@ -1198,7 +1199,7 @@ std::shared_ptr<DeflatedMember> shared_deflated_member(const std::shared_ptr<Ran
 // An open compressed member's format and the track that opened it (its distant reads' attribution); none open, none.
 void describe_deflated_member(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
                               doujin::stats::Format format, const std::string& track) {
-    if (entry.method != 8) return;
+    if (const auto* packed = doujin::packing::of(entry.method); !packed || packed->kind != doujin::packing::Kind::deflate) return;
     std::shared_ptr<DeflatedMember> member;
     {
         auto& held = deflated_members();
@@ -1214,11 +1215,18 @@ void describe_deflated_member(const std::shared_ptr<RangeObject>& resource, cons
 
 file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
                              abort_callback& abort, doujin::ReaderRole role = doujin::ReaderRole::playback) {
-    if (entry.method == 0)
+    const auto* packed = doujin::packing::of(entry.method);
+    if (!packed) throw exception_io_data("This archive member's packing is not read");
+    switch (packed->kind) {
+    case doujin::packing::Kind::stored:
         return fb2k::service_new<RangeCursor>(resource, entry.offset, entry.size, doujin::SingleMemberZip{},
                                               std::nullopt, role);
-    if (doujin::rar_member(entry)) return fb2k::service_new<RarCursor>(shared_rar_member(resource, entry));
-    return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
+    case doujin::packing::Kind::deflate:
+        return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
+    case doujin::packing::Kind::rar:
+        return fb2k::service_new<RarCursor>(shared_rar_member(resource, entry));
+    }
+    throw exception_io_data("This archive member's packing is not read");
 }
 
 #include "component__start_set_file.hpp"
@@ -1598,7 +1606,7 @@ private:
 
 file::ptr archive_art_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::Descriptor& track,
                              const doujin::ZipMember& member, const std::string& name, abort_callback& abort) {
-    if (member.method == 0 || doujin::rar_member(member) || host_deflate_api())
+    if (doujin::packing::readable(member.method, host_deflate_api() != nullptr))
         return open_member_cursor(resource, member, abort, doujin::ReaderRole::metadata);
     auto locator = doujin::encode_hex(track.url);
     if (!track.referrer.empty()) locator += "." + doujin::encode_hex(track.referrer);
@@ -1622,9 +1630,12 @@ album_art_data_ptr extract_member_picture(const doujin::Descriptor& track,
             const auto entry = track.member_data
                 ? doujin::member_from_data(*track.member_data, resource->size(), track.member_coding)
                 : locate_member(*resource, track.member, abort, track.zip_locator);
-            // A compressed RAR track's own pictures are not read: reaching them means decoding the track.
-            if (!entry || doujin::rar_member(*entry) || (entry->method == 8 && !host_deflate_api())) return {};
-            compressed = entry->method == 8;
+            if (!entry) return {};
+            const auto* packed = doujin::packing::of(entry->method);
+            if (!packed || packed->embedded_pictures != doujin::packing::Support::yes ||
+                !doujin::packing::readable(entry->method, host_deflate_api() != nullptr))
+                return {};
+            compressed = packed->decoded;
             source = open_member_cursor(resource, *entry, abort, doujin::ReaderRole::metadata);
         } else {
             filesystem::g_open_read(source, track.url.c_str(), abort);
