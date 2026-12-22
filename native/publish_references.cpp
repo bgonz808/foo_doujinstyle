@@ -1147,6 +1147,7 @@ private:
     nlohmann::ordered_json queue_dispatch(const nlohmann::ordered_json& request, const std::string& db_path, sqlite3* db,
                                           std::int64_t now, const OfferFetch& offer_fetch, const PageFetch& page_fetch,
                                           const std::function<void(const nlohmann::ordered_json&)>& on_event) {
+        (void)doujin::offer_executor::repair_mediafire_fragments(db);  // links recorded before a '#' in a name was understood
         doujin::queue_dispatch::Options options;
         options.queue.site_slots = request.value("site_slots", 3);
         options.queue.host_slots = request.value("host_slots", 3);
