@@ -100,7 +100,7 @@ public:
     }
 
     struct Placed {
-        std::pair<unsigned, unsigned> at;
+        std::tuple<unsigned, unsigned, std::string> at;
         fs::path path;
     };
 
@@ -108,13 +108,13 @@ public:
         try {
             std::ifstream text(reference, std::ios::binary);
             const std::string content((std::istreambuf_iterator<char>(text)), std::istreambuf_iterator<char>());
-            return Placed{doujin::disc_and_track(doujin::parse_descriptor(content)), reference};
+            return Placed{doujin::playing_place(doujin::parse_descriptor(content)), reference};
         } catch (const std::exception&) {
             return std::nullopt;  // not one of ours after all
         }
     }
 
-    // Playing order: disc, track, then name.
+    // Playing order: disc, track, then place in the archive.
     static std::vector<fs::path> ordered(std::vector<Placed> found) {
         std::ranges::sort(found, [](const Placed& a, const Placed& b) {
             return a.at != b.at ? a.at < b.at : a.path.filename() < b.path.filename();
