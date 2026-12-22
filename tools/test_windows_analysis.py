@@ -46,7 +46,7 @@ class WindowsAnalysisTests(unittest.TestCase):
 
     def test_production_inventory(self):
         self.assertEqual({p.name for p in project_units(NATIVE / "foo_doujinstyle.vcxproj")},
-                         {"component.cpp", "descriptor.cpp", "search.cpp"})
+                         {"component.cpp", "descriptor.cpp", "search.cpp", "rar_unpack.cpp"})
         self.assertEqual({p.name for p in project_units(NATIVE / "publish_references.vcxproj")},
                          {"publish_references.cpp", "descriptor.cpp", "worker_build_identity.cpp", "rar_unpack.cpp"})
 

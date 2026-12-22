@@ -96,6 +96,10 @@
     <ClCompile Include="host_trace_etw.cpp" Condition="'$(DoujinE2ETrace)' == 'true'" />
     <ClCompile Include="host_pcm_observer.cpp" Condition="'$(DoujinE2ETrace)' == 'true'" />
     <ClCompile Include="descriptor.cpp" />
+    <!-- First-party UnRAR bridge: upstream headers are external (warnings suppressed); own code stays /WX. -->
+    <ClCompile Include="rar_unpack.cpp">
+      <AdditionalOptions>/external:I &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot; /external:W0 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="search.cpp">
       <!-- The UI (search window, preferences, charts) runs on clicks and repaints, not per audio buffer: built for size. -->
       <Optimization>MinSpace</Optimization>
@@ -111,6 +115,12 @@
       <LinkLibraryDependencies>true</LinkLibraryDependencies>
       <UseLibraryDependencyInputs>false</UseLibraryDependencyInputs>
     </ProjectReference>
+    <ProjectReference Include="unrar_shared.vcxproj">
+      <Project>{0827DF98-5C81-4C2A-95CE-248E6999C512}</Project>
+      <AdditionalProperties>DoujinUnrarRuntime=MultiThreadedDLL</AdditionalProperties>
+      <LinkLibraryDependencies>true</LinkLibraryDependencies>
+      <UseLibraryDependencyInputs>false</UseLibraryDependencyInputs>
+    </ProjectReference>
     <ProjectReference Include="$(FoobarSdkRoot)\foobar2000\foobar2000_component_client\foobar2000_component_client.vcxproj">
       <Project>{71AD2674-065B-48F5-B8B0-E1F9D3892081}</Project>
     </ProjectReference>
@@ -122,6 +132,10 @@
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- Idempotent: the bridge needs the pinned upstream headers even when the library is up to date. -->
+  <Target Name="PrepareComponentUnrar" BeforeTargets="ClCompile">
+    <Exec Command="py -3 &quot;$(MSBuildProjectDirectory)\unrar_source.py&quot; &quot;$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar&quot;" />
+  </Target>
   <!-- Isolated experiment only: the workflow verifies a same-run artifact before invoking MSBuild. -->
   <Target Name="ValidateVerifiedSqlitePilot" BeforeTargets="PrepareForBuild" Condition="'$(DoujinVerifiedSqlitePilot)' == 'true'">
     <Error Condition="'$(GITHUB_ACTIONS)' != 'true' or '$(SQLITE_CACHE_PILOT)' != '1' or '$(Platform)' != 'x64' or '$(Configuration)' != 'Release' or '$(PlatformToolset)' != 'v143' or '$(VCToolsVersion)' != '14.44.35207' or '$(WindowsTargetPlatformVersion)' != '10.0.26100.0'" Text="Verified SQLite input is restricted to the isolated pinned x64 pilot." />

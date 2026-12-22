@@ -33,6 +33,16 @@ struct MemberData {
     bool operator==(const MemberData&) const = default;
 };
 
+// How a container member's bytes are packed: an UnRAR algorithm (rar_unpack.hpp, unpack_method) and the
+// look-back it needs. Absent for a stored member.
+struct MemberCoding {
+    unsigned method;
+    std::uint64_t dictionary;
+    bool operator==(const MemberCoding&) const = default;
+};
+// In ZipMember::method: a RAR-compressed member, with the UnRAR algorithm in the bits below.
+inline constexpr std::uint16_t rar_coded = 0x8000;
+
 // CUE track range in CD frames (1/75 s) from the start of the member; open end = member end.
 struct TrackFrames {
     std::uint64_t start;
@@ -47,6 +57,7 @@ struct Descriptor {
     std::optional<ZipLocator> zip_locator;
     std::optional<MemberAt> member_at;
     std::string container;  // empty = ZIP (located by name or ZIP locator); "rar" requires member_data
+    std::optional<MemberCoding> member_coding;  // a compressed "rar" member
     std::optional<MemberData> member_data;
     std::optional<TrackFrames> track_frames;
     std::string filename;
@@ -94,10 +105,26 @@ MemberAt parse_member_at(std::string_view text);
 std::string format_member_at(const MemberAt& at);
 MemberData parse_member_data(std::string_view text);
 std::string format_member_data(const MemberData& data);
+MemberCoding parse_member_coding(std::string_view text);  // "rar29:4194304"
+std::string format_member_coding(const MemberCoding& coding);
 TrackFrames parse_track_frames(std::string_view text);
 std::string format_track_frames(const TrackFrames& frames);
 // Stored member addressed by published data location; nullopt when it falls outside the archive.
-std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size);
+std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size,
+                                          const std::optional<MemberCoding>& coding = {});
+// A RAR-compressed member's method holds its UnRAR algorithm and the look-back window to decode it with (the
+// member's dictionary rounded up to a power of two).
+inline bool rar_member(const ZipMember& member) { return (member.method & rar_coded) != 0; }
+inline unsigned rar_algorithm(const ZipMember& member) { return member.method & 0x7fu; }
+inline std::uint64_t rar_window(const ZipMember& member) { return std::uint64_t{1} << ((member.method >> 7) & 0x3fu); }
+// A container member's place as one piece of text, for a path: its data, then ";" and its coding when compressed.
+struct MemberPlace {
+    MemberData data;
+    std::optional<MemberCoding> coding;
+    bool operator==(const MemberPlace&) const = default;
+};
+MemberPlace parse_member_place(std::string_view text);
+std::string format_member_place(const MemberPlace& place);
 // One resolution path for every container: published member data (RAR), else ZIP locator, else ZIP name.
 std::optional<ZipMember> resolve_member(const Descriptor& descriptor, std::uint64_t size, const ZipReadAt& read);
 

@@ -9,7 +9,15 @@ int main() {
     assert(stored && stored->kind == Kind::stored && !stored->decoded && stored->exact_ranges);
     assert(deflate && deflate->kind == Kind::deflate && deflate->decoded && !deflate->exact_ranges);
     // A packing with no row is not read: bzip2 (12), LZMA (14), and anything else.
-    assert(!of(12) && !of(14) && !of(0x8000));
+    assert(!of(12) && !of(14));
+    // A compressed RAR member carries its algorithm and window in its method; it is decoded by the bundled
+    // decoder, whole, with none of the extras yet.
+    const auto* rar = of(static_cast<std::uint16_t>(doujin::rar_coded | (22u << 7) | 29u));
+    assert(rar && rar->kind == Kind::rar && rar->decoded && !rar->host_decoder && !rar->exact_ranges);
+    assert(rar->restore_points == Support::not_yet && rar->prewarm == Support::not_yet &&
+           rar->embedded_pictures == Support::not_yet && rar->tail_alone == Support::not_yet);
+    assert(readable(doujin::rar_coded | 29u, false));
+    assert(deflate->host_decoder && !stored->host_decoder);
     // A stored member seeks by exact ranges and needs no restore points; a deflated one has them.
     assert(stored->restore_points == Support::never && deflate->restore_points == Support::yes);
     // Startup limits and the Stats category follow the packing.

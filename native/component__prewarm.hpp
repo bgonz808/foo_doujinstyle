@@ -95,7 +95,7 @@ private:
             abort.check();
             const auto& [descriptor, reference] = references.at(member);
             const auto entry = descriptor.member_data
-                ? doujin::member_from_data(*descriptor.member_data, job.archive->size())
+                ? doujin::member_from_data(*descriptor.member_data, job.archive->size(), descriptor.member_coding)
                 : locate_member(*job.archive, member, abort, descriptor.zip_locator, descriptor.member_at);
             const auto* packed = entry ? doujin::packing::of(entry->method) : nullptr;
             if (!packed || packed->prewarm != doujin::packing::Support::yes ||

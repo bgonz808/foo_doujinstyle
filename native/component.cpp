@@ -19,6 +19,8 @@
 #include <bcrypt.h>
 #include "descriptor.hpp"
 #include "member_packing.hpp"
+#include "rar_catalog.hpp"
+#include "rar_unpack.hpp"
 #include "menu_label.hpp"
 #include "open_tracks.hpp"
 #include "live_view.hpp"
@@ -1209,6 +1211,7 @@ void describe_deflated_member(const std::shared_ptr<RangeObject>& resource, cons
 }
 
 #include "component__deflate_cursor.hpp"
+#include "component__rar_member.hpp"
 
 file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
                              abort_callback& abort, doujin::ReaderRole role = doujin::ReaderRole::playback) {
@@ -1220,6 +1223,8 @@ file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const
                                               std::nullopt, role);
     case doujin::packing::Kind::deflate:
         return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
+    case doujin::packing::Kind::rar:
+        return fb2k::service_new<RarCursor>(shared_rar_member(resource, entry));
     }
     throw exception_io_data("This archive member's packing is not read");
 }
@@ -1622,10 +1627,15 @@ album_art_data_ptr extract_member_picture(const doujin::Descriptor& track,
         file::ptr source;
         bool compressed = false;
         if (resource) {
-            const auto entry = track.member_data ? doujin::member_from_data(*track.member_data, resource->size())
-                                                 : locate_member(*resource, track.member, abort, track.zip_locator);
-            if (!entry || !doujin::packing::readable(entry->method, host_deflate_api() != nullptr)) return {};
-            compressed = doujin::packing::of(entry->method)->decoded;
+            const auto entry = track.member_data
+                ? doujin::member_from_data(*track.member_data, resource->size(), track.member_coding)
+                : locate_member(*resource, track.member, abort, track.zip_locator);
+            if (!entry) return {};
+            const auto* packed = doujin::packing::of(entry->method);
+            if (!packed || packed->embedded_pictures != doujin::packing::Support::yes ||
+                !doujin::packing::readable(entry->method, host_deflate_api() != nullptr))
+                return {};
+            compressed = packed->decoded;
             source = open_member_cursor(resource, *entry, abort, doujin::ReaderRole::metadata);
         } else {
             filesystem::g_open_read(source, track.url.c_str(), abort);

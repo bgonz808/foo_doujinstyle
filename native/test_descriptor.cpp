@@ -279,6 +279,38 @@ int main(int argc, char** argv) {
         "ARCHIVE_CONTAINER=rar\nMEMBER_DATA=154022:408975157:408975157:3735928559\nCUE_FRAMES=14430:31574\n");
     assert(rar_track.member_data && rar_track.member_data->offset == 154022 && rar_track.member_data->crc == 3735928559u);
     assert(doujin::format_member_data(*rar_track.member_data) == "154022:408975157:408975157:3735928559");
+    assert(!rar_track.member_coding);
+    // A compressed RAR member says how it is packed; its packed size then differs from its size.
+    const auto packed_track = doujin::parse_descriptor(
+        "DOUJIN-TRACK 1\nURL=https://download.example/album.rar\nMEMBER=Album/01.flac\n"
+        "ARCHIVE_CONTAINER=rar\nMEMBER_DATA=135:30000000:30100000:3735928559\nMEMBER_CODING=rar29:4194304\n");
+    assert(packed_track.member_coding && packed_track.member_coding->method == 29 && packed_track.member_coding->dictionary == 4194304);
+    assert(doujin::format_member_coding(*packed_track.member_coding) == "rar29:4194304");
+    assert(packed_track.member_data && rar_track.member_data);
+    const auto coded = doujin::member_from_data(*packed_track.member_data, 40000000, packed_track.member_coding);
+    assert(coded && doujin::rar_member(*coded) && doujin::rar_algorithm(*coded) == 29 && doujin::rar_window(*coded) == 4194304);
+    assert(coded->packed_size == 30000000 && coded->size == 30100000);
+    // A look-back that is not a power of two (RAR 7.0) is decoded with the next one up.
+    const auto wide = doujin::member_from_data(*packed_track.member_data, 40000000, doujin::MemberCoding{70, 5242880u});
+    assert(wide && doujin::rar_algorithm(*wide) == 70 && doujin::rar_window(*wide) == 8388608u);
+    const auto plain_member = doujin::member_from_data(*rar_track.member_data, 500000000);
+    assert(plain_member && plain_member->method == 0 && !doujin::rar_member(*plain_member));
+    // The same place as one piece of text, for a path.
+    const doujin::MemberPlace there{*packed_track.member_data, packed_track.member_coding};
+    assert(doujin::format_member_place(there) == "135:30000000:30100000:3735928559;rar29:4194304");
+    assert(doujin::parse_member_place("135:30000000:30100000:3735928559;rar29:4194304") == there);
+    assert(doujin::format_member_place({*rar_track.member_data, {}}) == "154022:408975157:408975157:3735928559");
+    expect_error([] { (void)doujin::parse_member_place("135:30000000:30100000:3735928559"); });
+    for (const char* bad : {"MEMBER_CODING=rar30:4194304\n", "MEMBER_CODING=rar29:0\n", "MEMBER_CODING=zip8:1\n", "MEMBER_CODING=rar29\n",
+                            "MEMBER_CODING=rar29:1\nMEMBER_CODING=rar29:1\n"})
+        expect_error([&] {
+            doujin::parse_descriptor(std::string("DOUJIN-TRACK 1\nURL=https://download.example/album.rar\nMEMBER=a.flac\n"
+                                                 "ARCHIVE_CONTAINER=rar\nMEMBER_DATA=1:2:3:4\n") + bad);
+        });
+    // How a member is packed belongs to a container member only.
+    expect_error([] {
+        doujin::parse_descriptor("DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=a.flac\nMEMBER_CODING=rar29:4194304\n");
+    });
     assert(rar_track.track_frames && rar_track.track_frames->start == 14430 && rar_track.track_frames->end == 31574u);
     assert(doujin::format_track_frames(*rar_track.track_frames) == "14430:31574");
     const auto last_track = doujin::parse_descriptor(

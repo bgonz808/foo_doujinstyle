@@ -12,8 +12,9 @@
   identical to rarlab.com and Ubuntu's signed `unrar-nonfree_7.3.2.orig.tar.gz`). Rule-based
   vendoring, no patches: `native/unrar_source.py` verifies SHA-256/SHA3-256 and extracts only
   the declaration headers and decompression translation units; the I/O bridge
-  (`native/rar_unpack.cpp`) is first-party. Linked into the worker only, for bounded
-  in-memory decoding of small members (CUE sheets, covers). License: UnRAR license (freeware;
+  (`native/rar_unpack.cpp`) is first-party. Linked into the worker, for bounded
+  in-memory decoding of small members (CUE sheets, covers) and of the first bytes of compressed tracks, and into
+  the component, which decodes a compressed RAR track while it plays. License: UnRAR license (freeware;
   may not be used to re-create the RAR compression algorithm); its text
   (`native/third_party/unrar/license.txt`, pinned to the archive's `license.txt`) ships in the
   component package as `LICENSE.unrar`. **Not yet in the generated SPDX source inventory**

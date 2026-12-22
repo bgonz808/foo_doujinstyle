@@ -263,11 +263,35 @@ MemberData parse_member_data(std::string_view text) {
         text = colon == text.npos ? std::string_view{} : text.substr(colon + 1);
     }
     const auto [offset, packed, size, crc] = fields;
-    // Stored members only: packed bytes are the member bytes.
-    if (packed > UINT32_MAX || size > UINT32_MAX || crc > UINT32_MAX || packed != size)
-        throw std::runtime_error("invalid member data");
+    if (packed > UINT32_MAX || size > UINT32_MAX || crc > UINT32_MAX) throw std::runtime_error("invalid member data");
     return {offset, static_cast<std::uint32_t>(packed), static_cast<std::uint32_t>(size),
             static_cast<std::uint32_t>(crc)};
+}
+
+MemberCoding parse_member_coding(std::string_view text) {
+    const auto colon = text.find(':');
+    if (!text.starts_with("rar") || colon == text.npos || colon <= 3) throw std::runtime_error("invalid member coding");
+    const auto method = number(text.substr(3, colon - 3));
+    const auto dictionary = number(text.substr(colon + 1));
+    constexpr std::array<std::uint64_t, 6> known{15, 20, 26, 29, 50, 70};
+    if (std::ranges::find(known, method) == known.end() || dictionary == 0) throw std::runtime_error("invalid member coding");
+    return {static_cast<unsigned>(method), dictionary};
+}
+
+std::string format_member_coding(const MemberCoding& coding) {
+    return "rar" + std::to_string(coding.method) + ":" + std::to_string(coding.dictionary);
+}
+
+MemberPlace parse_member_place(std::string_view text) {
+    const auto semicolon = text.find(';');
+    MemberPlace place{parse_member_data(text.substr(0, semicolon)), {}};
+    if (semicolon != text.npos) place.coding = parse_member_coding(text.substr(semicolon + 1));
+    if (!place.coding && place.data.packed_size != place.data.size) throw std::runtime_error("invalid member data");
+    return place;
+}
+
+std::string format_member_place(const MemberPlace& place) {
+    return format_member_data(place.data) + (place.coding ? ";" + format_member_coding(*place.coding) : std::string());
 }
 
 std::string format_member_data(const MemberData& data) {
@@ -290,13 +314,19 @@ std::string format_track_frames(const TrackFrames& frames) {
     return std::to_string(frames.start) + ":" + (frames.end ? std::to_string(*frames.end) : std::string());
 }
 
-std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size) {
+std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t archive_size,
+                                          const std::optional<MemberCoding>& coding) {
     if (data.offset > archive_size || data.packed_size > archive_size - data.offset) return {};
-    return ZipMember{data.offset, data.packed_size, data.size, data.crc, 0};
+    if (!coding && data.packed_size != data.size) return {};
+    if (!coding) return ZipMember{data.offset, data.packed_size, data.size, data.crc, 0};
+    const auto exponent = static_cast<unsigned>(std::bit_width(coding->dictionary - 1));  // rounded up to a power of two
+    if (coding->method > 0x7f || exponent > 0x3f) return {};
+    return ZipMember{data.offset, data.packed_size, data.size, data.crc,
+                     static_cast<std::uint16_t>(rar_coded | (exponent << 7) | coding->method)};
 }
 
 std::optional<ZipMember> resolve_member(const Descriptor& descriptor, std::uint64_t size, const ZipReadAt& read) {
-    if (descriptor.member_data) return member_from_data(*descriptor.member_data, size);
+    if (descriptor.member_data) return member_from_data(*descriptor.member_data, size, descriptor.member_coding);
     return descriptor.zip_locator ? find_zip_member(size, *descriptor.zip_locator, read)
                                   : find_zip_member(size, descriptor.member, read);
 }
@@ -675,6 +705,10 @@ Descriptor parse_descriptor(std::string_view text) {
             if (result.member_data) throw std::runtime_error("duplicate member data");
             result.member_data = parse_member_data(value);
         }
+        else if (key == "MEMBER_CODING") {
+            if (result.member_coding) throw std::runtime_error("duplicate member coding");
+            result.member_coding = parse_member_coding(value);
+        }
         else if (key == "CUE_FRAMES") {
             if (result.track_frames) throw std::runtime_error("duplicate CUE track frames");
             result.track_frames = parse_track_frames(value);
@@ -700,6 +734,10 @@ Descriptor parse_descriptor(std::string_view text) {
     if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
         (result.member_data && result.zip_locator))
         throw std::runtime_error("archive container requires member data and a member");
+    // A stored member's packed bytes are its bytes; a compressed one says how it is packed.
+    if (result.member_coding && !result.member_data) throw std::runtime_error("member coding requires member data");
+    if (result.member_data && !result.member_coding && result.member_data->packed_size != result.member_data->size)
+        throw std::runtime_error("invalid member data");
     if (result.track_frames && result.member.empty()) throw std::runtime_error("CUE track frames require an archive member");
     if (result.member.empty()) validate_url(result.url);
     else validate_archive_url(result.url);

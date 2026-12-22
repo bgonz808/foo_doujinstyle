@@ -153,7 +153,7 @@ public:
                 const auto& resource = archive_resource_;
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data
-                    ? doujin::member_from_data(*descriptor_.member_data, resource->size())
+                    ? doujin::member_from_data(*descriptor_.member_data, resource->size(), descriptor_.member_coding)
                     : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator, descriptor_.member_at);
                 if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
                     throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
@@ -162,7 +162,8 @@ public:
                 if (entry) {
                     locator += "~" + doujin::encode_hex(descriptor_.member);
                     if (descriptor_.zip_locator) locator += "!" + doujin::format_zip_locator(*descriptor_.zip_locator);
-                    else if (descriptor_.member_data) locator += "@" + doujin::format_member_data(*descriptor_.member_data);
+                    else if (descriptor_.member_data)
+                        locator += "@" + doujin::format_member_place({*descriptor_.member_data, descriptor_.member_coding});
                     const auto detail = streaming ? std::string(packed->name)
                                                   : std::string("member only (host reader fallback)");
                     console::print((std::string("DoujinStyle: ZIP ") + detail +

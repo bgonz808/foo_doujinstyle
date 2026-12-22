@@ -131,6 +131,8 @@ inline nlohmann::ordered_json project(const nlohmann::ordered_json& members) {
                        {"uncompressed_bytes", size}, {"zip_method", method},
                        {"zip_header_offset", offset}, {"crc32", crc_buffer},
                        {"encrypted", (flags & 1u) != 0}};
+        // How a container other than ZIP packed this member, when it can be played (reference_projection, rar_place).
+        if (const auto coding = member.value("coding", std::string()); !coding.empty() && coding.size() <= 64) record["coding"] = coding;
         const auto raw = member.value("raw_name", std::string());
         if (raw.size() > 8192 || member.value("encoding", std::string()).size() > 64 ||
             member.value("alternate_name", std::string()).size() > 4096)
