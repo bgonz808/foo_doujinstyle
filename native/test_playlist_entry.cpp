@@ -142,7 +142,8 @@ int main() {
         const auto line = entry::heard_line(5, 214.373);
         assert(line == "\x14" "5\t214373");
         assert((entry::read_heard(line) == std::pair<std::int64_t, double>{5, 214.373}));
-        assert(entry::read_heard("\x14" "5\t0")->second == 0);
+        const auto silent = entry::read_heard("\x14" "5\t0");
+        assert(silent && silent->second == 0);
         for (const char* other : {"", "\x14", "\x14" "5", "\x14" "x\t10", "\x14" "5\t-3", "\x14" "5\tten", "\x1c" "5\t10", "\x14" "0\t10"})
             assert(!entry::read_heard(other));
         // A note of the worker's own: it does not end the gathering of a release's tracks.

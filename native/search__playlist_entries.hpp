@@ -11,6 +11,7 @@ using doujin::entry::State;
 struct Row {
     State state = State::waiting;
     std::string album, artist;
+    double seconds = 0;  // the lengths of the release's tracks whose headers have been read so far
 };
 
 // The fields of an entry's row.
@@ -19,8 +20,13 @@ inline void fill(file_info& info, const Row& row, const std::string& address) {
     if (!row.album.empty()) info.meta_set("album", row.album.c_str());
     if (!row.artist.empty()) info.meta_set("artist", row.artist.c_str());
     info.meta_set("doujinstyle address", address.c_str());
-    info.meta_set("doujinstyle status", row.state == State::waiting ? "waiting" : row.state == State::indexing ? "indexing" : "will retry");
-    info.set_length(0);
+    std::string status = row.state == State::waiting ? "waiting" : row.state == State::indexing ? "indexing" : "will retry";
+    if (row.seconds > 0) {  // how much of the release is known so far
+        const auto whole = static_cast<long long>(row.seconds);
+        status += ", " + std::to_string(whole / 60) + ":" + (whole % 60 < 10 ? "0" : "") + std::to_string(whole % 60) + " read";
+    }
+    info.meta_set("doujinstyle status", status.c_str());
+    info.set_length(row.seconds);
 }
 
 inline std::int64_t release_of(const char* path) {
@@ -86,6 +92,7 @@ public:
                 batch.releases = {release};
                 batch.places = places_;
                 batch.again = true;  // asked for by playing it: what failed lately is tried again now
+                (void)rows_[release];  // so that its row follows the work, as a dropped link's does
                 batches_.push_front(std::move(batch));
                 if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
             }
@@ -147,6 +154,17 @@ private:
             auto& row = rows_[release];
             if (row.state == state) return;
             row.state = state;
+        }
+        fb2k::inMainThread([release] { Service::get().refresh(release); });
+    }
+
+    // One more track's length is known: the release's entries show the sum so far as their duration.
+    void add_length(std::int64_t release, double seconds) {
+        {
+            const std::lock_guard lock(guard_);
+            const auto at = rows_.find(release);
+            if (at == rows_.end()) return;
+            at->second.seconds += seconds;
         }
         fb2k::inMainThread([release] { Service::get().refresh(release); });
     }
@@ -221,7 +239,12 @@ private:
             metadb::get()->handle_create(track, make_playable_location(location, 0));
             tracks.add_item(track);
         }
-        return swap([release](const char* path) { return release_of(path) == release; }, tracks);
+        const bool held = swap([release](const char* path) { return release_of(path) == release; }, tracks);
+        // Their rows show their tags at once, not their file names until something else reads them.
+        if (held)
+            metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_default, core_api::get_main_window(),
+                                                metadb_io_v2::op_flag_silent, nullptr);
+        return held;
     }
 
     // Main thread: a page entry becomes what its page lists.
@@ -446,6 +469,8 @@ private:
                     ended = true;
                 } else if (const auto told = doujin::entry_outcome::read(line)) {
                     if (wanted(told->first)) outcomes[told->first] = told->second;
+                } else if (const auto heard = doujin::entry::read_heard(line)) {
+                    if (wanted(heard->first)) add_length(heard->first, heard->second);
                 } else if (!line.empty() && static_cast<unsigned char>(line.front()) < 0x20 && line.front() != '\x1e' && line.front() != '\x16') {
                     // A track of a release, or another note of the worker's: gathered, finishing nothing by itself.
                     take(gathered.line(line, std::chrono::steady_clock::now()));
