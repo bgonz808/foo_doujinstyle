@@ -36,9 +36,16 @@ inline constexpr std::array<Traits, 2> table{{
 }};
 
 // The row for a ZIP method number; none for a packing the component does not read.
-inline const Traits* of(std::uint16_t) { return nullptr; }
+inline const Traits* of(std::uint16_t zip_method) {
+    for (const auto& row : table)
+        if (row.zip_method == zip_method) return &row;
+    return nullptr;
+}
 
 // Whether a member can be read now: its packing has a row and, when it is decoded, the decoder is there.
-inline bool readable(std::uint16_t, bool) { return false; }
+inline bool readable(std::uint16_t zip_method, bool decoder_present) {
+    const auto* row = of(zip_method);
+    return row && (!row->decoded || decoder_present);
+}
 
 }  // namespace doujin::packing
