@@ -235,7 +235,27 @@ struct RarPlace {
     MemberData data;
     std::optional<MemberCoding> coding;
 };
-inline std::optional<RarPlace> rar_place(const nlohmann::ordered_json&) { return {}; }
+inline std::optional<RarPlace> rar_place(const nlohmann::ordered_json& item) {
+    const auto& bytes = get(item, "uncompressed_bytes");
+    const auto& packed = get(item, "compressed_bytes");
+    const auto crc_text = text(get(item, "crc32"));
+    std::uint32_t crc = 0;
+    const auto parsed = std::from_chars(crc_text.data(), crc_text.data() + crc_text.size(), crc, 16);
+    if (!bytes.is_number_unsigned() || !packed.is_number_unsigned() || bytes.get<std::uint64_t>() > UINT32_MAX ||
+        packed.get<std::uint64_t>() > UINT32_MAX || parsed.ec != std::errc{} ||
+        parsed.ptr != crc_text.data() + crc_text.size() || !item.contains("zip_header_offset") ||
+        !item.at("zip_header_offset").is_number_unsigned())
+        return {};
+    RarPlace place{{item.at("zip_header_offset").get<std::uint64_t>(), static_cast<std::uint32_t>(packed.get<std::uint64_t>()),
+                    static_cast<std::uint32_t>(bytes.get<std::uint64_t>()), crc}, {}};
+    if (get(item, "zip_method") == 0) return bytes == packed ? std::optional(place) : std::nullopt;
+    try {
+        place.coding = parse_member_coding(text(get(item, "coding")));
+    } catch (const std::runtime_error&) {
+        return {};
+    }
+    return place;
+}
 
 struct CueTrack {
     unsigned number = 0, disc = 0, discs = 0;
@@ -439,20 +459,13 @@ public:
         const auto& bytes = get(item, "uncompressed_bytes");
         const auto& packed = get(item, "compressed_bytes");
         if (text(get(archive_, "format")) == "rar") {
-            // No central directory to search at playback: publish the stored member's exact
-            // data location. Compressed, CRC-less or >4 GiB members are not streamable yet.
-            const auto crc_text = text(get(item, "crc32"));
-            std::uint32_t crc = 0;
-            const auto parsed = std::from_chars(crc_text.data(), crc_text.data() + crc_text.size(), crc, 16);
-            if (method != 0 || !bytes.is_number_unsigned() || !packed.is_number_unsigned() ||
-                bytes != packed || bytes.get<std::uint64_t>() > UINT32_MAX ||
-                parsed.ec != std::errc{} || parsed.ptr != crc_text.data() + crc_text.size() ||
-                !item.contains("zip_header_offset") || !item.at("zip_header_offset").is_number_unsigned())
-                return {};
+            // No central directory to search at playback: publish the member's exact data location, and how it
+            // is packed when it is.
+            const auto place = rar_place(item);
+            if (!place) return {};
             add_text("ARCHIVE_CONTAINER", "rar");
-            add_text("MEMBER_DATA", format_member_data({item.at("zip_header_offset").get<std::uint64_t>(),
-                static_cast<std::uint32_t>(packed.get<std::uint64_t>()),
-                static_cast<std::uint32_t>(bytes.get<std::uint64_t>()), crc}));
+            add_text("MEMBER_DATA", format_member_data(place->data));
+            if (place->coding) add_text("MEMBER_CODING", format_member_coding(*place->coding));
         } else if (!raw.empty() && decode_hex(raw) != member && (method == 0 || method == 8) &&
             bytes.is_number_unsigned() && packed.is_number_unsigned() &&
             bytes.get<std::uint64_t>() <= UINT32_MAX && packed.get<std::uint64_t>() <= UINT32_MAX) {

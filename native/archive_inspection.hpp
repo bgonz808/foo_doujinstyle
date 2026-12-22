@@ -112,7 +112,9 @@ inline nlohmann::ordered_json rar_summary(const rar::Catalog& catalog) {
 
 // RAR members in the shared inventory record schema (zip_inventory::project input).
 // Stored members map to method 0 with the data offset as locator; compressed members get
-// an out-of-ZIP-range method (never streamable yet); split or CRC-less members are unsupported.
+// an out-of-ZIP-range method, and say how they are packed when they can be read on their own;
+// split or CRC-less members are unsupported.
+inline bool rar_header_readable(const rar::Catalog& catalog, const rar::Member& m);
 inline nlohmann::ordered_json rar_records(const rar::Catalog& catalog) {
     nlohmann::ordered_json records = nlohmann::ordered_json::array();
     for (const auto& m : catalog.members) {
@@ -120,6 +122,9 @@ inline nlohmann::ordered_json rar_records(const rar::Catalog& catalog) {
         records.push_back({{"filename", m.directory ? m.name + "/" : m.name}, {"compress_size", m.packed},
             {"file_size", m.size}, {"CRC", m.crc32}, {"header_offset", m.data_offset},
             {"compress_type", method}, {"flag_bits", m.encrypted ? 1u : 0u}, {"encoding", m.name_encoding}});
+        if (!m.stored && rar_header_readable(catalog, m))
+            records.back()["coding"] = format_member_coding(
+                {rar::unpack_method(catalog.version == rar::Version::rar5, m.unpack_version), m.dictionary});
     }
     return records;
 }
