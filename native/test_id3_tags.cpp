@@ -44,4 +44,17 @@ int main() {
     const auto four = doujin::catalog_audio_prefix(v4, ".mp3", v4.size() + 1000);
     assert(text(four.at("tags"), "DATE") == "2014-12-29");
     assert(text(four.at("tags"), "TRACKNUMBER") == "7" && !four.at("tags").contains("TOTALTRACKS"));
+    // A FLAC file that begins with an ID3v2 tag is still FLAC: its length and format are read from behind the tag.
+    std::string stream = "fLaC";
+    stream += std::string("\x80\0\0\x22", 4);                    // last block, STREAMINFO, 34 bytes
+    stream += std::string("\x10\0\x10\0\0\0\0\0\0\0", 10);       // block and frame sizes
+    stream += std::string("\x0a\xc4\x42\xf0\0\x0a\xc4\x40", 8);  // 44100 Hz, 2 channels, 16 bits, 705600 samples
+    stream += std::string(16, '\0');                             // MD5
+    const auto led = tag(frame("TIT2", "Child of Are", 3), 3) + stream;
+    const auto behind = doujin::catalog_audio_prefix(led, ".flac", led.size() + 1000);
+    assert(behind.contains("metadata") && behind.at("metadata").at("codec") == "FLAC");
+    assert(behind.at("metadata").at("sample_rate_hz") == 44100 && behind.at("metadata").at("duration_seconds") == 16.0);
+    assert(!behind.contains("extension_mismatch") && !behind.contains("prefix_status"));
+    assert(doujin::content::sniff(led, "a.flac").kind == doujin::content::Kind::flac);
+    assert(doujin::content::sniff(led, "a.mp3").extension_conflict());
 }
