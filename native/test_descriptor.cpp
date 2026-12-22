@@ -254,6 +254,9 @@ int main(int argc, char** argv) {
         };
         assert(place("Album/(02) b.flac", "") > place("Album/(01) a.flac", ""));               // no numbers: archive order
         assert(place("Album/(01) a.flac", "TRACKNUMBER=2\n") > place("Album/(02) b.flac", "TRACKNUMBER=1\n"));
+        // An archive of several albums: each folder's tracks stay together.
+        assert(place("Set/B/01.flac", "TRACKNUMBER=1\n") > place("Set/A/02.flac", "TRACKNUMBER=2\n"));
+        assert(place("Set/A/CD2/01.flac", "DISCNUMBER=2\nTRACKNUMBER=1\n") > place("Set/A/CD1/09.flac", "DISCNUMBER=1\nTRACKNUMBER=9\n"));
         assert((placed("DISCNUMBER=2\nTRACKNUMBER=11\n") == std::pair<unsigned, unsigned>{2, 11}));
         assert((placed("TRACKNUMBER=3/12\n") == std::pair<unsigned, unsigned>{0, 3}));
         assert((placed("") == std::pair<unsigned, unsigned>{0, 0}));
