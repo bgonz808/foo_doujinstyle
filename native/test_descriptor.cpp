@@ -291,12 +291,12 @@ int main(int argc, char** argv) {
     assert(doujin::member_from_data(*rar_track.member_data, 500000000)->method == 0);
     for (const char* bad : {"MEMBER_CODING=rar30:4194304\n", "MEMBER_CODING=rar29:0\n", "MEMBER_CODING=zip8:1\n", "MEMBER_CODING=rar29\n",
                             "MEMBER_CODING=rar29:1\nMEMBER_CODING=rar29:1\n"})
-        assert_throws([&] {
+        expect_error([&] {
             doujin::parse_descriptor(std::string("DOUJIN-TRACK 1\nURL=https://download.example/album.rar\nMEMBER=a.flac\n"
                                                  "ARCHIVE_CONTAINER=rar\nMEMBER_DATA=1:2:3:4\n") + bad);
         });
     // How a member is packed belongs to a container member only.
-    assert_throws([] {
+    expect_error([] {
         doujin::parse_descriptor("DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=a.flac\nMEMBER_CODING=rar29:4194304\n");
     });
     assert(rar_track.track_frames && rar_track.track_frames->start == 14430 && rar_track.track_frames->end == 31574u);
