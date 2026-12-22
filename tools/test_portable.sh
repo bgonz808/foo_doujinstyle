@@ -216,6 +216,8 @@ timed host_gate_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=
 timed host_gate_run build-linux/test_host_gate
 timed art_sources_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_art_sources.cpp -o build-linux/test_art_sources
 timed art_sources_run build-linux/test_art_sources
+timed member_packing_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_member_packing.cpp -o build-linux/test_member_packing
+timed member_packing_run build-linux/test_member_packing
 timed flac_frames_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
 timed flac_frames_run build-linux/test_flac_frames
 timed flac_seek_points_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_seek_points.cpp -o build-linux/test_flac_seek_points
