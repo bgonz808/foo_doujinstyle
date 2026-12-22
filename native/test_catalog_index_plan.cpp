@@ -131,4 +131,8 @@ int main() {
         assert((again["offers"] == nlohmann::json::array({40})));
         assert(again["archives"].size() == 1 && again["archives"][0]["id"] == 5000);
     }
+
+    // A MediaFire file link is one we can read whatever the uploader named the file.
+    assert(doujin::index_plan::usable("https://www.mediafire.com/file/abc123/[C94]+%E3%82%B3+%E2%80%94+Floating+world+%7Bno+cat#%7D+%5BCD-FLAC%5D.zip/file", "mediafire.com", "{}"));
+    assert(!doujin::index_plan::usable("https://www.mediafire.com/folder/abc123/Album", "mediafire.com", "{}"));
 }

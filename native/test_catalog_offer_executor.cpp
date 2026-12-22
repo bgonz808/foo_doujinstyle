@@ -94,6 +94,11 @@ int main() {
             "mediafire:file:ABC12");
         assert(doujin::offer_executor::destination_key(
             "https://www.mediafire.com/file/ABC12/extra/invalid/path", "www.mediafire.com").starts_with("url:"));
+        // What follows the file's id is only its name, as the uploader wrote it: brackets, a plus, even a '#'
+        // (seen on a release named "{no cat#}"). The file is the same file.
+        assert(doujin::offer_executor::destination_key(
+            "https://www.mediafire.com/file/abc123/[C94]+%E3%82%B3+%E2%80%94+Floating+world+%7Bno+cat#%7D+%5BCD-FLAC%5D.zip/file", "www.mediafire.com") ==
+            "mediafire:file:abc123");
         bool bad_source = false;
         try { (void)doujin::offer_executor::link(nlohmann::ordered_json::array({"evil-source",
             nlohmann::ordered_json{{"host","www.mediafire.com"}}, "https://www.mediafire.com/file/ABC"})); }
