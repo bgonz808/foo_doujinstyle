@@ -94,6 +94,32 @@ int main() {
             "mediafire:file:ABC12");
         assert(doujin::offer_executor::destination_key(
             "https://www.mediafire.com/file/ABC12/extra/invalid/path", "www.mediafire.com").starts_with("url:"));
+        // What follows the file's id is only its name, as the uploader wrote it: brackets, a plus, even a '#'
+        // (seen on a release named "{no cat#}"). The file is the same file.
+        assert(doujin::offer_executor::destination_key(
+            "https://www.mediafire.com/file/abc123/[C94]+%E3%82%B3+%E2%80%94+Floating+world+%7Bno+cat#%7D+%5BCD-FLAC%5D.zip/file", "www.mediafire.com") ==
+            "mediafire:file:abc123");
+        {
+            const std::string named = "https://www.mediafire.com/file/abc123/[C94]+%E3%82%B3+%E2%80%94+Floating+world+%7Bno+cat#%7D+%5BCD-FLAC%5D.zip/file";
+            // A looked-up link is kept without what follows the '#'.
+            const auto kept = doujin::offer_executor::link(nlohmann::ordered_json::array({"doujinstyle",
+                nlohmann::ordered_json{{"host", "www.mediafire.com"}}, named}));
+            assert(kept.at("destination") == "mediafire:file:abc123");
+            assert(kept.at("url") == "https://www.mediafire.com/file/abc123/[C94]+%E3%82%B3+%E2%80%94+Floating+world+%7Bno+cat");
+            // A copy recorded before that was understood is put right once; a file already known is left alone.
+            auto fixing = doujin::connect(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+            doujin::execute(fixing.get(), "CREATE TABLE copies(id INTEGER PRIMARY KEY, destination TEXT UNIQUE NOT NULL, share_url TEXT, host TEXT, offer TEXT)");
+            doujin::write(fixing.get(), "INSERT INTO copies VALUES (1,?,?,'mediafire.com','{}')", {"url:" + named, named});
+            const std::string twin = "https://www.mediafire.com/file/known9/name#x.zip/file";
+            doujin::write(fixing.get(), "INSERT INTO copies VALUES (2,?,?,'mediafire.com','{}')", {"url:" + twin, twin});
+            doujin::write(fixing.get(), "INSERT INTO copies VALUES (3,'mediafire:file:known9','https://www.mediafire.com/file/known9/name','mediafire.com','{}')", {});
+            assert(doujin::offer_executor::repair_mediafire_fragments(fixing.get()) == 1);
+            auto fixed = doujin::query(fixing.get(), "SELECT destination, share_url FROM copies WHERE id=1", {});
+            assert(doujin::next(fixed.get()) && doujin::string_column(fixed.get(), 0) == "mediafire:file:abc123" &&
+                   doujin::string_column(fixed.get(), 1) == "https://www.mediafire.com/file/abc123/[C94]+%E3%82%B3+%E2%80%94+Floating+world+%7Bno+cat");
+            fixed.reset();
+            assert(doujin::offer_executor::repair_mediafire_fragments(fixing.get()) == 0);
+        }
         bool bad_source = false;
         try { (void)doujin::offer_executor::link(nlohmann::ordered_json::array({"evil-source",
             nlohmann::ordered_json{{"host","www.mediafire.com"}}, "https://www.mediafire.com/file/ABC"})); }

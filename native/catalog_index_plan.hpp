@@ -25,7 +25,9 @@ inline bool usable(const std::string& url, const std::string& host, const std::s
     const auto record = nlohmann::json::parse(offer, nullptr, false);
     if (!record.is_object()) return false;
     if (host == "mediafire.com") {
-        try { return mediafire_index_url(url, true) || mediafire_index_url(url, false); }
+        // What follows a '#' is not part of a MediaFire file's address (an uploader's file name may hold one).
+        const auto address = url.substr(0, url.find('#'));
+        try { return mediafire_index_url(address, true) || mediafire_index_url(address, false); }
         catch (const std::exception&) { return false; }
     }
     if (host == "mega.nz") {

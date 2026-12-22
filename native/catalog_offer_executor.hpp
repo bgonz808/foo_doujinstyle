@@ -60,7 +60,15 @@ inline std::vector<Task> candidates(sqlite3* db, const nlohmann::ordered_json& i
 
 // Match the Python catalog's MediaFire destination identity: URLs to the same
 // public file collapse to one copy, but two distinct archives never do.
-inline std::string destination_key(std::string_view url, std::string_view host) {
+// A MediaFire link without what follows a '#': the file is named by the id in its path, and an uploader's file
+// name with a '#' in it ("{no cat#}") otherwise reads as an address cut short.
+inline std::string_view mediafire_without_fragment(std::string_view url, std::string_view host) {
+    if (host != "mediafire.com" && host != "www.mediafire.com") return url;
+    return url.substr(0, url.find('#'));
+}
+
+inline std::string destination_key(std::string_view whole, std::string_view host) {
+    const auto url = mediafire_without_fragment(whole, host);
     if (host == "mediafire.com" || host == "www.mediafire.com") {
         // This is exactly the public /file/<id> identity accepted by the
         // legacy catalog, not arbitrary extra path components.
@@ -89,6 +97,35 @@ inline std::string destination_key(std::string_view url, std::string_view host) 
         }
     }
     return "url:" + std::string(url);
+}
+
+// Copies recorded before a '#' in a MediaFire file's name was understood: their link is cut at the '#' and they are
+// known by the file's id, unless a copy of that file is already known. Returns how many were put right.
+inline int repair_mediafire_fragments(sqlite3* db) {
+    struct Found {
+        std::int64_t id;
+        std::string url;
+    };
+    std::vector<Found> found;
+    {
+        auto rows = query(db, "SELECT id, share_url FROM copies WHERE host='mediafire.com' AND destination LIKE 'url:%' "
+                              "AND share_url LIKE '%#%'", {});
+        while (next(rows.get())) found.push_back({sqlite3_column_int64(rows.get(), 0), string_column(rows.get(), 1)});
+    }
+    int repaired = 0;
+    for (const auto& copy : found) {
+        if (!copy.url.starts_with("https://")) continue;
+        const auto host = discovery::offer_host(copy.url);
+        const auto url = std::string(mediafire_without_fragment(copy.url, host));
+        const auto key = destination_key(url, host);
+        if (!key.starts_with("mediafire:file:")) continue;
+        auto taken = query(db, "SELECT 1 FROM copies WHERE destination=?", {key});
+        if (next(taken.get())) continue;
+        taken.reset();
+        write(db, "UPDATE copies SET share_url=?, destination=? WHERE id=?", {url, key, copy.id});
+        ++repaired;
+    }
+    return repaired;
 }
 
 inline std::string catalog_hint(std::string_view filename) {
@@ -123,7 +160,7 @@ inline nlohmann::ordered_json link(const nlohmann::ordered_json& offer_record) {
     std::string family = hostname;
     if (hostname == "www.mediafire.com" || hostname.ends_with(".mediafire.com")) family = "mediafire.com";
     else if (hostname == "mega.nz" || hostname.ends_with(".mega.nz") || hostname == "mega.co.nz") family = "mega.nz";
-    return {{"source", offer_record[0]}, {"offer", offer}, {"url", url},
+    return {{"source", offer_record[0]}, {"offer", offer}, {"url", std::string(mediafire_without_fragment(url, actual))},
             {"destination", destination_key(url, actual)}, {"host", family}};
 }
 
