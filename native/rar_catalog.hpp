@@ -28,6 +28,7 @@ struct Member {
     bool has_crc = false, stored = false, directory = false, encrypted = false, split = false, solid = false;
     unsigned method = 0;  // RAR4 0x30..0x35, RAR5 0..5 (0 = store)
     unsigned unpack_version = 0;
+    std::uint64_t dictionary = 0;  // bytes the unpacker looks back over; 0 for a directory
 };
 
 struct Catalog {
@@ -251,6 +252,7 @@ inline Catalog walk4(const Read& read, std::uint64_t size, std::size_t max_membe
                 m.encrypted = flags & 0x0004;
                 m.split = flags & 0x0003;
                 m.solid = flags & 0x0010;
+                if (!m.directory) m.dictionary = units::kibi{64} << ((flags >> 5) & 0x7);
                 check_member_bounds(m, size);
                 cat.members.push_back(std::move(m));
             }
@@ -330,6 +332,11 @@ inline Catalog walk5(const Read& read, std::uint64_t size, std::size_t max_membe
                 m.solid = compression & 0x40;
                 m.directory = file_flags & 0x1;
                 m.split = hflags & (0x8 | 0x10);
+                if (!m.directory) {
+                    // RAR 5.0 gives four bits of doublings; RAR 7.0 five, and thirty-seconds on top.
+                    m.dictionary = std::uint64_t{units::kibi{128}} << ((compression >> 10) & (m.unpack_version == 0 ? 0x0f : 0x1f));
+                    if (m.unpack_version == 1) m.dictionary += m.dictionary / 32 * ((compression >> 15) & 0x1f);
+                }
                 check_member_bounds(m, size);
                 cat.members.push_back(std::move(m));
             }

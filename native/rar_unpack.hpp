@@ -3,6 +3,7 @@
 // unmodified UnRAR 7.3.2 decompression subset). Only non-solid, unencrypted members are
 // accepted; the caller supplies the complete packed bytes and the exact unpacked size.
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,5 +29,15 @@ inline unsigned unpack_method(bool rar5, unsigned unpack_version) {
 // corrupt or truncated data, unsupported methods, sizes above unpack_limit, or allocation
 // failure; never writes past `size`.
 std::optional<std::string> unpack(std::string_view packed, unsigned method, std::uint64_t size);
+
+// The same decoding for a member of any size, a piece at a time: `source` fills the room it is given with the
+// next packed bytes (0 when there are no more) and is asked only as the decoder needs them; `sink` takes each
+// run of decoded bytes in order and answers false when it has enough, which ends the decoding there.
+enum class Unpacked : std::uint8_t { complete, stopped, failed };
+using Source = std::function<std::size_t(char* to, std::size_t room)>;
+using Sink = std::function<bool(std::string_view decoded)>;
+// Largest look-back a member may ask for; the decoder holds that much in memory while it runs.
+inline constexpr std::uint64_t dictionary_limit = units::mebi{64};
+Unpacked unpack_stream(unsigned method, std::uint64_t dictionary, std::uint64_t size, const Source& source, const Sink& sink);
 
 }  // namespace doujin::rar
