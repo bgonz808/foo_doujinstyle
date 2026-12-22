@@ -286,12 +286,13 @@ int main(int argc, char** argv) {
         "ARCHIVE_CONTAINER=rar\nMEMBER_DATA=135:30000000:30100000:3735928559\nMEMBER_CODING=rar29:4194304\n");
     assert(packed_track.member_coding && packed_track.member_coding->method == 29 && packed_track.member_coding->dictionary == 4194304);
     assert(doujin::format_member_coding(*packed_track.member_coding) == "rar29:4194304");
+    assert(packed_track.member_data && rar_track.member_data);
     const auto coded = doujin::member_from_data(*packed_track.member_data, 40000000, packed_track.member_coding);
     assert(coded && doujin::rar_member(*coded) && doujin::rar_algorithm(*coded) == 29 && doujin::rar_window(*coded) == 4194304);
     assert(coded->packed_size == 30000000 && coded->size == 30100000);
     // A look-back that is not a power of two (RAR 7.0) is decoded with the next one up.
-    const auto wide = doujin::member_from_data(*packed_track.member_data, 40000000, doujin::MemberCoding{70, 5 * 1048576});
-    assert(wide && doujin::rar_algorithm(*wide) == 70 && doujin::rar_window(*wide) == 8 * 1048576);
+    const auto wide = doujin::member_from_data(*packed_track.member_data, 40000000, doujin::MemberCoding{70, 5242880u});
+    assert(wide && doujin::rar_algorithm(*wide) == 70 && doujin::rar_window(*wide) == 8388608u);
     const auto plain_member = doujin::member_from_data(*rar_track.member_data, 500000000);
     assert(plain_member && plain_member->method == 0 && !doujin::rar_member(*plain_member));
     // The same place as one piece of text, for a path.

@@ -18,6 +18,8 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include "descriptor.hpp"
+#include "rar_catalog.hpp"
+#include "rar_unpack.hpp"
 #include "menu_label.hpp"
 #include "open_tracks.hpp"
 #include "live_view.hpp"
@@ -1208,12 +1210,14 @@ void describe_deflated_member(const std::shared_ptr<RangeObject>& resource, cons
 }
 
 #include "component__deflate_cursor.hpp"
+#include "component__rar_member.hpp"
 
 file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::ZipMember& entry,
                              abort_callback& abort, doujin::ReaderRole role = doujin::ReaderRole::playback) {
     if (entry.method == 0)
         return fb2k::service_new<RangeCursor>(resource, entry.offset, entry.size, doujin::SingleMemberZip{},
                                               std::nullopt, role);
+    if (doujin::rar_member(entry)) return fb2k::service_new<RarCursor>(shared_rar_member(resource, entry));
     return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
 }
 
@@ -1594,7 +1598,7 @@ private:
 
 file::ptr archive_art_cursor(const std::shared_ptr<RangeObject>& resource, const doujin::Descriptor& track,
                              const doujin::ZipMember& member, const std::string& name, abort_callback& abort) {
-    if (member.method == 0 || host_deflate_api())
+    if (member.method == 0 || doujin::rar_member(member) || host_deflate_api())
         return open_member_cursor(resource, member, abort, doujin::ReaderRole::metadata);
     auto locator = doujin::encode_hex(track.url);
     if (!track.referrer.empty()) locator += "." + doujin::encode_hex(track.referrer);
@@ -1615,9 +1619,11 @@ album_art_data_ptr extract_member_picture(const doujin::Descriptor& track,
         file::ptr source;
         bool compressed = false;
         if (resource) {
-            const auto entry = track.member_data ? doujin::member_from_data(*track.member_data, resource->size())
-                                                 : locate_member(*resource, track.member, abort, track.zip_locator);
-            if (!entry || (entry->method == 8 && !host_deflate_api())) return {};
+            const auto entry = track.member_data
+                ? doujin::member_from_data(*track.member_data, resource->size(), track.member_coding)
+                : locate_member(*resource, track.member, abort, track.zip_locator);
+            // A compressed RAR track's own pictures are not read: reaching them means decoding the track.
+            if (!entry || doujin::rar_member(*entry) || (entry->method == 8 && !host_deflate_api())) return {};
             compressed = entry->method == 8;
             source = open_member_cursor(resource, *entry, abort, doujin::ReaderRole::metadata);
         } else {

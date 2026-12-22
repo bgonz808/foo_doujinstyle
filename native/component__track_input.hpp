@@ -153,16 +153,17 @@ public:
                 const auto& resource = archive_resource_;
                 // Containers without a central directory (RAR) carry the stored member's data location.
                 const auto entry = descriptor_.member_data
-                    ? doujin::member_from_data(*descriptor_.member_data, resource->size())
+                    ? doujin::member_from_data(*descriptor_.member_data, resource->size(), descriptor_.member_coding)
                     : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator, descriptor_.member_at);
                 if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
                     throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
-                const bool streaming = entry && (entry->method == 0 || host_deflate_api());
+                const bool streaming = entry && (entry->method == 0 || doujin::rar_member(*entry) || host_deflate_api());
                 if (entry) {
                     locator += "~" + doujin::encode_hex(descriptor_.member);
                     if (descriptor_.zip_locator) locator += "!" + doujin::format_zip_locator(*descriptor_.zip_locator);
-                    else if (descriptor_.member_data) locator += "@" + doujin::format_member_data(*descriptor_.member_data);
-                    const auto detail = entry->method == 0 ? "stored slice" :
+                    else if (descriptor_.member_data)
+                        locator += "@" + doujin::format_member_place({*descriptor_.member_data, descriptor_.member_coding});
+                    const auto detail = entry->method == 0 ? "stored slice" : doujin::rar_member(*entry) ? "compressed RAR member" :
                         (streaming ? "streaming DEFLATE" : "deflate member only (host reader fallback)");
                     console::print((std::string("DoujinStyle: ZIP ") + detail +
                                     " (" + std::to_string(entry->packed_size) + " of " +

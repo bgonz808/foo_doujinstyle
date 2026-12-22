@@ -22,9 +22,13 @@
     <SpectreMitigation Condition="'$(PlatformToolset)' != 'ClangCL'">Spectre</SpectreMitigation>
   </PropertyGroup>
   <PropertyGroup>
-    <TargetName>doujinstyle_unrar</TargetName>
+    <!-- Built once for the worker (static C runtime) and once for the component (the player's DLL runtime):
+         C++ objects of the two runtimes cannot be linked together. -->
+    <DoujinUnrarRuntime Condition="'$(DoujinUnrarRuntime)' == ''">MultiThreaded</DoujinUnrarRuntime>
+    <DoujinUnrarSuffix Condition="'$(DoujinUnrarRuntime)' == 'MultiThreadedDLL'">_component</DoujinUnrarSuffix>
+    <TargetName>doujinstyle_unrar$(DoujinUnrarSuffix)</TargetName>
     <OutDir>$(MSBuildProjectDirectory)\build\shared-lib\$(Platform)\</OutDir>
-    <IntDir>$(MSBuildProjectDirectory)\build\shared-obj\unrar\$(Platform)\</IntDir>
+    <IntDir>$(MSBuildProjectDirectory)\build\shared-obj\unrar$(DoujinUnrarSuffix)\$(Platform)\</IntDir>
     <DoujinUnrarSource>$(MSBuildProjectDirectory)\build\generated\$(Platform)\unrar</DoujinUnrarSource>
   </PropertyGroup>
   <ItemDefinitionGroup>
@@ -35,7 +39,7 @@
       <TreatWarningAsError>false</TreatWarningAsError>
       <ExceptionHandling>Sync</ExceptionHandling>
       <Optimization>MaxSpeed</Optimization>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary>$(DoujinUnrarRuntime)</RuntimeLibrary>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <DebugInformationFormat Condition="'$(PlatformToolset)' != 'ClangCL'">OldStyle</DebugInformationFormat>
       <SDLCheck>true</SDLCheck>
