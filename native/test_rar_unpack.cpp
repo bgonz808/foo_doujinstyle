@@ -28,7 +28,7 @@ int main() {
         for (const std::size_t piece : {std::size_t{1}, std::size_t{7}, std::size_t{4096}}) {
             const std::string junk(4096, '\x5a');
             std::size_t given = 0;
-            const auto outcome = doujin::rar::unpack_stream(method, 64 * 1024, 1 << 20,
+            const auto outcome = doujin::rar::unpack_stream(method, 65536u, 1048576u,
                 [&](char* to, std::size_t room) {
                     const auto count = std::min({room, piece, junk.size() - given});
                     junk.copy(to, count, given);
@@ -43,11 +43,11 @@ int main() {
     bool asked = false;
     const auto never = [&](char*, std::size_t) { asked = true; return std::size_t{0}; };
     const auto any = [](std::string_view) { return true; };
-    assert(doujin::rar::unpack_stream(0, 64 * 1024, 16, never, any) == Unpacked::failed && !asked);
+    assert(doujin::rar::unpack_stream(0, 65536u, 16, never, any) == Unpacked::failed && !asked);
     assert(doujin::rar::unpack_stream(29, doujin::rar::dictionary_limit + 1, 16, never, any) == Unpacked::failed && !asked);
     // A member of no bytes is complete without a sink call.
     bool told = false;
-    assert(doujin::rar::unpack_stream(29, 64 * 1024, 0, never, [&](std::string_view) { told = true; return true; }) ==
+    assert(doujin::rar::unpack_stream(29, 65536u, 0, never, [&](std::string_view) { told = true; return true; }) ==
            Unpacked::complete && !told);
     // Zero-length members decode to nothing.
     const auto empty = unpack({}, 29, 0);

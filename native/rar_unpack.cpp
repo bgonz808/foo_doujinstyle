@@ -18,7 +18,12 @@ struct Context {
     std::string* output = nullptr;
     std::uint64_t size = 0;
     bool overflow = false;
+    // A piece at a time (unpack_stream): where packed bytes come from and decoded bytes go.
+    const doujin::rar::Source* source = nullptr;
+    const doujin::rar::Sink* sink = nullptr;
+    std::uint64_t written = 0;
 };
+struct Enough {};  // the sink has what it wanted
 thread_local Context* active = nullptr;
 
 struct Activation {
@@ -62,6 +67,7 @@ ComprDataIO::~ComprDataIO() = default;
 
 int ComprDataIO::UnpRead(byte* Addr, size_t Count) {
     if (active == nullptr) return -1;
+    if (active->source) return static_cast<int>((*active->source)(reinterpret_cast<char*>(Addr), std::min<size_t>(Count, 1u << 20)));
     const auto left = active->input.size() - active->consumed;
     const auto count = std::min(left, Count);
     if (count != 0) std::memcpy(Addr, active->input.data() + active->consumed, count);
@@ -71,6 +77,16 @@ int ComprDataIO::UnpRead(byte* Addr, size_t Count) {
 
 void ComprDataIO::UnpWrite(byte* Addr, size_t Count) {
     if (active == nullptr) return;
+    if (active->sink) {
+        const auto left = active->size - active->written;
+        if (Count > left) {
+            active->overflow = true;
+            Count = static_cast<size_t>(left);
+        }
+        active->written += Count;
+        if (Count != 0 && !(*active->sink)(std::string_view(reinterpret_cast<const char*>(Addr), Count))) throw Enough{};
+        return;
+    }
     const auto room = static_cast<std::size_t>(active->size - active->output->size());
     if (Count > room) {
         active->overflow = true;
@@ -126,7 +142,10 @@ std::optional<std::string> doujin::rar::unpack(std::string_view packed, unsigned
     if (method == 0 || size > unpack_limit) return std::nullopt;
     std::string output;
     output.reserve(static_cast<std::size_t>(size));
-    Context context{packed, 0, &output, size, false};
+    Context context;
+    context.input = packed;
+    context.output = &output;
+    context.size = size;
     try {
         const auto io = std::make_unique<ComprDataIO>();
         const auto unpacker_owner = std::make_unique<Unpack>(io.get());
@@ -143,6 +162,25 @@ std::optional<std::string> doujin::rar::unpack(std::string_view packed, unsigned
     return output;
 }
 
-doujin::rar::Unpacked doujin::rar::unpack_stream(unsigned, std::uint64_t, std::uint64_t, const Source&, const Sink&) {
-    return Unpacked::complete;
+doujin::rar::Unpacked doujin::rar::unpack_stream(unsigned method, std::uint64_t dictionary, std::uint64_t size,
+                                                 const Source& source, const Sink& sink) {
+    if (method == 0 || dictionary > dictionary_limit || !source || !sink) return Unpacked::failed;
+    Context context;
+    context.source = &source;
+    context.sink = &sink;
+    context.size = size;
+    try {
+        const auto io = std::make_unique<ComprDataIO>();
+        const auto unpacker_owner = std::make_unique<Unpack>(io.get());
+        auto& unpacker = *unpacker_owner;
+        unpacker.Init(static_cast<uint64>(std::max<std::uint64_t>(dictionary, units::kibi{256})), false);
+        unpacker.SetDestSize(static_cast<int64>(size));
+        const Activation activation(context);
+        unpacker.DoUnpack(method, false);
+    } catch (const Enough&) {
+        return Unpacked::stopped;
+    } catch (...) {
+        return Unpacked::failed;
+    }
+    return !context.overflow && context.written == size ? Unpacked::complete : Unpacked::failed;
 }
