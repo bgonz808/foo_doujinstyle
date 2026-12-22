@@ -21,7 +21,7 @@ class WindowsProjectLayoutTests(unittest.TestCase):
                 self.assertEqual(len(root.findall(".//" + NS + "ProjectReference/" + NS + "Target")), 0)
         component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
         refs = component.findall(".//" + NS + "ProjectReference")
-        self.assertEqual(len(refs), 4)
+        self.assertEqual(len(refs), 5)
         self.assertTrue(all(ref.find(NS + "Project") is not None and
                             (ref.find(NS + "Project").text or "").startswith("{")
                             for ref in refs))
@@ -52,9 +52,9 @@ class WindowsProjectLayoutTests(unittest.TestCase):
             self.assertEqual(refs[0].find(NS + "Project").text, guid)
             self.assertEqual(refs[0].find(NS + "LinkLibraryDependencies").text, "true")
 
-    def test_unrar_subset_is_a_worker_only_static_library(self):
-        # Vendored UnRAR decompression units compile once, with the shared mitigation baseline,
-        # and link only into the worker (the component DLL never parses archives itself).
+    def test_unrar_subset_is_a_static_library_for_the_worker_and_the_component(self):
+        # Vendored UnRAR decompression units compile with the shared mitigation baseline, once for the worker and
+        # once for the component, which decodes compressed RAR tracks itself.
         import sys
         sys.path.insert(0, str(ROOT))
         import unrar_source
@@ -62,7 +62,10 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         units = [Path(n.get("Include").replace("\\", "/")).name for n in shared.findall(".//" + NS + "ClCompile") if n.get("Include")]
         self.assertEqual(units, list(unrar_source.COMPILE))
         self.assertEqual(shared.find(".//" + NS + "ConfigurationType").text, "StaticLibrary")
-        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "MultiThreaded")  # the worker's (#179)
+        # The worker's static runtime (#179) unless the component asks for its own.
+        self.assertEqual(shared.find(".//" + NS + "RuntimeLibrary").text, "$(DoujinUnrarRuntime)")
+        defaults = [n for n in shared.findall(".//" + NS + "DoujinUnrarRuntime")]
+        self.assertEqual([(n.text, n.get("Condition")) for n in defaults], [("MultiThreaded", "'$(DoujinUnrarRuntime)' == ''")])
         self.assertEqual(shared.find(".//" + NS + "ControlFlowGuard").text, "Guard")
         self.assertEqual(shared.find(".//" + NS + "SDLCheck").text, "true")
         self.assertEqual(shared.find(".//" + NS + "BufferSecurityCheck").text, "true")
@@ -77,12 +80,17 @@ class WindowsProjectLayoutTests(unittest.TestCase):
         bridge = [n for n in worker.findall(".//" + NS + "ClCompile") if n.get("Include") == "rar_unpack.cpp"]
         self.assertEqual(len(bridge), 1)
         self.assertIn("/external:W0", bridge[0].find(NS + "AdditionalOptions").text)
+        component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
+        refs = [n for n in component.findall(".//" + NS + "ProjectReference") if n.get("Include") == "unrar_shared.vcxproj"]
+        self.assertEqual(len(refs), 1)
+        self.assertEqual(refs[0].find(NS + "Project").text, guid)
+        self.assertEqual(refs[0].find(NS + "AdditionalProperties").text, "DoujinUnrarRuntime=MultiThreadedDLL")
+        bridge = [n for n in component.findall(".//" + NS + "ClCompile") if n.get("Include") == "rar_unpack.cpp"]
+        self.assertEqual(len(bridge), 1)
+        self.assertIn("/external:W0", bridge[0].find(NS + "AdditionalOptions").text)
         # The packaged license notice is the pinned archive's own license.txt, byte for byte.
         notice = dict(unrar_source.members())["license.txt"]
         self.assertEqual((ROOT / "third_party/unrar/license.txt").read_bytes(), notice)
-        component = ET.parse(ROOT / "foo_doujinstyle.vcxproj").getroot()
-        self.assertFalse(any(n.get("Include") == "unrar_shared.vcxproj"
-                             for n in component.findall(".//" + NS + "ProjectReference")))
 
     def test_msvc_tu_concurrency_retains_debug_info_and_mitigations(self):
         for name in ("foo_doujinstyle.vcxproj", "publish_references.vcxproj"):
