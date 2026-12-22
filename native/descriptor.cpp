@@ -282,8 +282,17 @@ std::string format_member_coding(const MemberCoding& coding) {
     return "rar" + std::to_string(coding.method) + ":" + std::to_string(coding.dictionary);
 }
 
-MemberPlace parse_member_place(std::string_view text) { return {parse_member_data(text), {}}; }
-std::string format_member_place(const MemberPlace& place) { return format_member_data(place.data); }
+MemberPlace parse_member_place(std::string_view text) {
+    const auto semicolon = text.find(';');
+    MemberPlace place{parse_member_data(text.substr(0, semicolon)), {}};
+    if (semicolon != text.npos) place.coding = parse_member_coding(text.substr(semicolon + 1));
+    if (!place.coding && place.data.packed_size != place.data.size) throw std::runtime_error("invalid member data");
+    return place;
+}
+
+std::string format_member_place(const MemberPlace& place) {
+    return format_member_data(place.data) + (place.coding ? ";" + format_member_coding(*place.coding) : std::string());
+}
 
 std::string format_member_data(const MemberData& data) {
     return std::to_string(data.offset) + ":" + std::to_string(data.packed_size) + ":" +
@@ -309,12 +318,15 @@ std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t 
                                           const std::optional<MemberCoding>& coding) {
     if (data.offset > archive_size || data.packed_size > archive_size - data.offset) return {};
     if (!coding && data.packed_size != data.size) return {};
+    if (!coding) return ZipMember{data.offset, data.packed_size, data.size, data.crc, 0};
+    const auto exponent = static_cast<unsigned>(std::bit_width(coding->dictionary - 1));  // rounded up to a power of two
+    if (coding->method > 0x7f || exponent > 0x3f) return {};
     return ZipMember{data.offset, data.packed_size, data.size, data.crc,
-                     coding ? static_cast<std::uint16_t>(rar_coded | coding->method) : std::uint16_t{0}};
+                     static_cast<std::uint16_t>(rar_coded | (exponent << 7) | coding->method)};
 }
 
 std::optional<ZipMember> resolve_member(const Descriptor& descriptor, std::uint64_t size, const ZipReadAt& read) {
-    if (descriptor.member_data) return member_from_data(*descriptor.member_data, size);
+    if (descriptor.member_data) return member_from_data(*descriptor.member_data, size, descriptor.member_coding);
     return descriptor.zip_locator ? find_zip_member(size, *descriptor.zip_locator, read)
                                   : find_zip_member(size, descriptor.member, read);
 }

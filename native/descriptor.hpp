@@ -115,8 +115,8 @@ std::optional<ZipMember> member_from_data(const MemberData& data, std::uint64_t 
 // A RAR-compressed member's method holds its UnRAR algorithm and the look-back window to decode it with (the
 // member's dictionary rounded up to a power of two).
 inline bool rar_member(const ZipMember& member) { return (member.method & rar_coded) != 0; }
-inline unsigned rar_algorithm(const ZipMember&) { return 0; }
-inline std::uint64_t rar_window(const ZipMember&) { return 0; }
+inline unsigned rar_algorithm(const ZipMember& member) { return member.method & 0x7fu; }
+inline std::uint64_t rar_window(const ZipMember& member) { return std::uint64_t{1} << ((member.method >> 7) & 0x3fu); }
 // A container member's place as one piece of text, for a path: its data, then ";" and its coding when compressed.
 struct MemberPlace {
     MemberData data;
