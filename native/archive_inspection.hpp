@@ -214,6 +214,43 @@ inline std::string rar_stored_prefix(CatalogZipRange& reader, const rar::Member&
     return data;
 }
 
+// What is fetched of a compressed track to read its header: these tracks hardly compress, so the first bytes of
+// the result come from the first bytes fetched.
+inline constexpr std::size_t rar_packed_probe_bytes = units::kibi{64};
+
+// Whether a track's header can be read: stored, or compressed on its own by a supported algorithm with a
+// look-back the decoder accepts.
+inline bool rar_header_readable(const rar::Catalog& catalog, const rar::Member& m) {
+    if (!rar::alone(catalog, m)) return false;
+    return m.stored || (m.dictionary <= rar::dictionary_limit &&
+                        rar::unpack_method(catalog.version == rar::Version::rar5, m.unpack_version) != 0);
+}
+
+// The first `limit` bytes of a compressed member, decoded from the first bytes of its packed data.
+inline std::string rar_compressed_prefix(CatalogZipRange& reader, const rar::Catalog& catalog, const rar::Member& m, std::size_t limit) {
+    const auto fetch = static_cast<std::size_t>(std::min<std::uint64_t>(m.packed, rar_packed_probe_bytes));
+    const auto packed = reader.available(m.data_offset, fetch);
+    if (packed.size() != fetch) throw std::runtime_error("RAR member bytes unavailable within the probe budget");
+    const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(m.size, limit));
+    std::string decoded;
+    std::size_t given = 0;
+    (void)rar::unpack_stream(
+        rar::unpack_method(catalog.version == rar::Version::rar5, m.unpack_version), m.dictionary, m.size,
+        [&](char* to, std::size_t room) {
+            const auto count = std::min(room, packed.size() - given);
+            packed.copy(to, count, given);
+            given += count;
+            return count;
+        },
+        [&](std::string_view piece) {
+            decoded.append(piece.substr(0, want - decoded.size()));
+            return decoded.size() < want;
+        });
+    if (decoded.size() != want) throw std::runtime_error("RAR member decode failed within the probe");
+    if (want == m.size && rar::crc32(decoded) != m.crc32) throw std::runtime_error("RAR member decode or CRC mismatch");
+    return decoded;
+}
+
 // A small member whose whole content can be materialized: stored, or compressed in a
 // non-solid, unencrypted, single-volume archive with a supported algorithm.
 inline bool rar_small_readable(const rar::Catalog& catalog, const rar::Member& m, std::uint64_t limit) {
@@ -259,9 +296,7 @@ inline nlohmann::ordered_json head_probe(CatalogZipRange& reader, std::string_vi
                 for (const auto* key : {"members", "audio_members", "audio", "inventory", "member_types", "unknown_suffixes"})
                     result[key] = projected.at(key);
                 result["artwork"] = projected.at("artwork");
-                const auto usable = [](const rar::Member& m) {
-                    return m.stored && !m.encrypted && !m.split && !m.directory && m.has_crc;
-                };
+                const auto usable = [&](const rar::Member& m) { return rar_header_readable(*catalog, m); };
                 if (options.headers) {
                     result["audio_probes"] = nlohmann::ordered_json::object();
                     bool complete = catalog->complete;
@@ -270,7 +305,8 @@ inline nlohmann::ordered_json head_probe(CatalogZipRange& reader, std::string_vi
                         if (!usable(m)) continue;
                         reader.begin_probe(4096 + 128 * 1024, options.member_requests);
                         try {
-                            const auto prefix = rar_stored_prefix(reader, m, 4096);
+                            const auto prefix = m.stored ? rar_stored_prefix(reader, m, 4096)
+                                                         : rar_compressed_prefix(reader, *catalog, m, 4096);
                             result["audio_probes"][m.name] = catalog_audio_prefix(
                                 prefix, zip_inventory::suffix(m.name), m.size);
                         } catch (const CatalogRangeChanged&) {
