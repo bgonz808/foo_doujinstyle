@@ -147,6 +147,12 @@ inline Sniffed sniff(std::string_view prefix, std::string_view filename) {
     // MPEG audio: two consecutive valid Layer III frames (after any ID3v2 tag) is magic;
     // a tag whose frames lie beyond the probe, or a single frame, is weak magic.
     const auto tag_end = id3v2_end(prefix);
+    // FLAC behind an ID3v2 tag is FLAC.
+    if (tag_end && tag_end < prefix.size() && prefix.substr(tag_end).starts_with("fLaC")) {
+        out.kind = Kind::flac;
+        out.evidence = Evidence::magic;
+        return out;
+    }
     if (tag_end && tag_end >= prefix.size()) {
         out.kind = Kind::mp3;
         out.evidence = Evidence::weak_magic;

@@ -286,7 +286,11 @@ inline nlohmann::json catalog_audio_prefix(std::string_view data, std::string_vi
     // Content decides; the suffix only breaks ties when the probe bytes are inconclusive.
     const auto sniffed = content::sniff(data, suffix);
     nlohmann::json result;
-    if (sniffed.kind == Kind::flac) result = audio_probe::flac(data);
+    if (sniffed.kind == Kind::flac) {
+        const auto lead = data.starts_with("fLaC") ? 0 : std::min(content::id3v2_end(data), data.size());
+        result = audio_probe::flac(data.substr(lead));
+        if (lead && !result.is_null()) result["id3v2_bytes"] = lead;
+    }
     else if (sniffed.kind == Kind::wave && data.starts_with("RIFF")) result = wave_prefix(data, file_size);
     else if (sniffed.kind == Kind::ogg) result = audio_probe::ogg(data);
     else if (sniffed.kind == Kind::mp3) result = audio_probe::mp3(data, file_size);

@@ -239,7 +239,7 @@ private:
         const bool held = swap([release](const char* path) { return release_of(path) == release; }, tracks);
         // Their rows show their tags at once, not their file names until something else reads them.
         if (held)
-            metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_default, core_api::get_main_window(),
+            metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_force, core_api::get_main_window(),
                                                 metadb_io_v2::op_flag_silent, nullptr);
         return held;
     }
