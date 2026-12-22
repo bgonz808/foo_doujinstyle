@@ -115,6 +115,13 @@ std::pair<unsigned, unsigned> disc_and_track(const Descriptor& reference);
 // Playing order within a release: the file's folder in its archive, so that an archive of several albums keeps
 // each together; then disc, track, and the file's own place, so that tracks without numbers keep the archive's order.
 std::tuple<std::string, unsigned, unsigned, std::string> playing_place(const Descriptor& reference);
+// Whether `a` plays before `b`, with names compared by `text` (negative, zero, positive): the player's own
+// comparison of names, which reads the numbers in them.
+template <class Text>
+bool plays_before(const std::tuple<std::string, unsigned, unsigned, std::string>& a,
+                  const std::tuple<std::string, unsigned, unsigned, std::string>& b, Text) {
+    return a < b;
+}
 std::string release_id_from_filename(std::string_view path);
 std::string release_id_from_reference_path(std::string_view path);
 std::string_view referrer_policy(std::string_view value);
