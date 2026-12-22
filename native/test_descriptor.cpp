@@ -248,6 +248,12 @@ int main(int argc, char** argv) {
             return doujin::disc_and_track(doujin::parse_descriptor(
                 "DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=a.flac\n" + fields));
         };
+        const auto place = [](const std::string& member, const std::string& fields) {
+            return doujin::playing_place(doujin::parse_descriptor(
+                "DOUJIN-TRACK 1\nURL=https://download.example/a.zip\nMEMBER=" + member + "\n" + fields));
+        };
+        assert(place("Album/(02) b.flac", "") > place("Album/(01) a.flac", ""));               // no numbers: archive order
+        assert(place("Album/(01) a.flac", "TRACKNUMBER=2\n") > place("Album/(02) b.flac", "TRACKNUMBER=1\n"));
         assert((placed("DISCNUMBER=2\nTRACKNUMBER=11\n") == std::pair<unsigned, unsigned>{2, 11}));
         assert((placed("TRACKNUMBER=3/12\n") == std::pair<unsigned, unsigned>{0, 3}));
         assert((placed("") == std::pair<unsigned, unsigned>{0, 0}));
