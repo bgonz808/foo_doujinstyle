@@ -119,8 +119,11 @@ std::tuple<std::string, unsigned, unsigned, std::string> playing_place(const Des
 // comparison of names, which reads the numbers in them.
 template <class Text>
 bool plays_before(const std::tuple<std::string, unsigned, unsigned, std::string>& a,
-                  const std::tuple<std::string, unsigned, unsigned, std::string>& b, Text) {
-    return a < b;
+                  const std::tuple<std::string, unsigned, unsigned, std::string>& b, Text text) {
+    if (const int folder = text(std::get<0>(a).c_str(), std::get<0>(b).c_str())) return folder < 0;
+    if (std::get<1>(a) != std::get<1>(b)) return std::get<1>(a) < std::get<1>(b);
+    if (std::get<2>(a) != std::get<2>(b)) return std::get<2>(a) < std::get<2>(b);
+    return text(std::get<3>(a).c_str(), std::get<3>(b).c_str()) < 0;
 }
 std::string release_id_from_filename(std::string_view path);
 std::string release_id_from_reference_path(std::string_view path);
