@@ -100,7 +100,7 @@ public:
     }
 
     struct Placed {
-        std::tuple<unsigned, unsigned, std::string> at;
+        std::tuple<std::string, unsigned, unsigned, std::string> at;
         fs::path path;
     };
 
@@ -114,7 +114,7 @@ public:
         }
     }
 
-    // Playing order: disc, track, then place in the archive.
+    // Playing order: folder in the archive, disc, track, then place in the archive.
     static std::vector<fs::path> ordered(std::vector<Placed> found) {
         std::ranges::sort(found, [](const Placed& a, const Placed& b) {
             return a.at != b.at ? a.at < b.at : a.path.filename() < b.path.filename();
