@@ -195,6 +195,7 @@ struct Start {
     std::array<std::uint32_t, priors> stages{};
     std::uint32_t timeline = 0;  // its timeline in timeline::book() (0: none kept)
     Reader reader = Reader::none;  // in the record's padding
+    std::uint64_t unit = 0;        // the size of what was played, for its share fetched (policy::Measured); 0: not known
 };
 
 // A start's time and prior alone (what the zoomable chart draws).
