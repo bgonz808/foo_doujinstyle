@@ -10,9 +10,8 @@ public:
                 doujin::SingleMemberZip envelope = {}, Overlay overlay = std::nullopt,
                 doujin::ReaderRole role = doujin::ReaderRole::playback, Observer observer = {}) :
         resource_(std::move(resource)), start_(start), length_(length), envelope_(std::move(envelope)),
-        overlay_(std::move(overlay)), role_(role), observer_(std::move(observer)) {
-        if (role_ == doujin::ReaderRole::playback)
-            membership_.emplace(resource_->follow(), start_, start_ + length_);
+        overlay_(std::move(overlay)), role_(role), observer_(std::move(observer)),
+        front_(resource_->follow(), role, start_, start_ + length_) {
         if (resource_) resource_->reader_opened();
     }
     ~RangeCursor() {
@@ -23,7 +22,7 @@ public:
     }
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
         abort.check();
-        const doujin::timeline::Following following(started_by_);
+        const doujin::timeline::Following following(front_.started_by());
         const doujin::timeline::ReadTimer timer;
         auto* output = static_cast<unsigned char*>(buffer);
         const auto wanted = std::min<std::uint64_t>(bytes, get_size(abort) - position_);
@@ -47,11 +46,7 @@ public:
                 // A background reader of a member being played reads behind playback (+ an 8 MiB
                 // lead) with playback's streaming class, since playback consumes those bytes; once
                 // the playback it followed has left, its reads are cancelled.
-                if (role_ == doujin::ReaderRole::background) {
-                    const auto decision = resource_->follow().wait(at, at + count, [&] { abort.check(); }, follower_);
-                    if (decision == doujin::PlaybackFollow::Decision::orphaned) cancel_orphan();
-                    klass = doujin::follower_class(decision);
-                }
+                if (const auto behind = front_.behind_playback(at, at + count, abort)) klass = *behind;
                 // Cursor move: 0 sequential, 1 forward, 2 backward, 3 new.
                 const int move = !last_end_ ? 3 : at == *last_end_ ? 0 : at > *last_end_ ? 1 : 2;
                 const auto distance = !last_end_ ? 0 : at > *last_end_ ? at - *last_end_ : *last_end_ - at;
@@ -71,7 +66,7 @@ public:
                     resource_->record_cursor(move, window ? window : count, distance);
                 last_end_ = at + count;
                 tracker_.consumed(at, count);
-                if (membership_) membership_->played(at, at + count);
+                front_.played(at, at + count);
                 if (observer_) observer_(at - start_, std::span<const std::uint8_t>(output + written, count));
                 if (overlay_)
                     doujin::flac::apply_overlay(at - start_, std::span(output + written, count), overlay_->first,
@@ -106,18 +101,8 @@ private:
     t_filesize position_ = 0;
     doujin::StoredReadTracker tracker_;
     std::optional<std::uint64_t> last_end_;  // where the previous read ended (cursor statistics)
-    [[noreturn]] void cancel_orphan() {
-        if (!reported_)
-            console::print("DoujinStyle: background reader cancelled (the playback it followed moved on)");
-        reported_ = true;
-        throw exception_aborted();
-    }
-
     Overlay overlay_;
     doujin::ReaderRole role_;
     Observer observer_;
-    doujin::PlaybackFollow::Follower follower_;
-    bool reported_ = false;
-    std::optional<FollowMembership> membership_;  // after resource_: leaves before it is released
-    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
+    CursorFront front_;  // after resource_: leaves playback's place before the archive is released
 };
