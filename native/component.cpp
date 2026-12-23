@@ -19,6 +19,8 @@
 #include <bcrypt.h>
 #include "descriptor.hpp"
 #include "member_packing.hpp"
+#include "picture_absence.hpp"
+#include "site_ledger.hpp"
 #include "rar_catalog.hpp"
 #include "rar_unpack.hpp"
 #include "menu_label.hpp"
@@ -1437,8 +1439,31 @@ bool cover_image(const void* bytes, std::size_t size) {
                         std::memcmp(bytes, "\x89PNG\r\n\x1a\n", 8) == 0);
 }
 
+std::filesystem::path artwork_folder();
+
+// The player's own requests to the site for pictures are in the site's request record with the worker's.
+void note_site_picture(const std::string& path, const std::string& referrer, int status, std::size_t bytes,
+                       std::chrono::system_clock::time_point began) noexcept {
+    try {
+        doujin::site_ledger::Request asked;
+        asked.started = std::chrono::duration_cast<std::chrono::milliseconds>(began.time_since_epoch()).count();
+        asked.took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now() - began).count();
+        asked.who = "player";
+        asked.process = GetCurrentProcessId();
+        asked.method = "GET";
+        asked.kind = doujin::site_ledger::kind("GET", "https://doujinstyle.com" + path);
+        asked.status = status;
+        asked.bytes = static_cast<std::int64_t>(bytes);
+        asked.target = path;
+        asked.referer = referrer.empty() ? 0 : 1;
+        doujin::site_ledger::append(artwork_folder().parent_path() / L"site-requests.tsv", asked);
+    } catch (...) {
+    }
+}
+
+// `answered`: the site's status for this ask; left alone when nothing was asked (an answer held from before).
 album_art_data_ptr remote_site_picture(const std::string& path, const std::string& referrer,
-                                      bool icon, abort_callback& abort) {
+                                      bool icon, abort_callback& abort, int* answered = nullptr) {
     using Clock = std::chrono::steady_clock;
     struct Entry { album_art_data_ptr cover; Clock::time_point retry; };
     static std::mutex mutex;
@@ -1456,8 +1481,13 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
     try {
         RangeTransport transport("https://doujinstyle.com" + path, referrer, abort);
         HttpResponse response;
+        const auto began = std::chrono::system_clock::now();
         transport.open_site_image(abort, response);
-        if (response.status != 200) return {};
+        if (answered) *answered = static_cast<int>(response.status);
+        if (response.status != 200) {
+            note_site_picture(path, referrer, static_cast<int>(response.status), 0, began);
+            return {};
+        }
         const auto limit = icon ? doujin::site_icon_bytes : doujin::page_art_bytes;
         const auto length = query_header(response.request.value, WINHTTP_QUERY_CONTENT_LENGTH);
         std::size_t expected = 0;
@@ -1483,6 +1513,7 @@ album_art_data_ptr remote_site_picture(const std::string& path, const std::strin
             if (!count) break;
             size += count;
         }
+        note_site_picture(path, referrer, 200, size, began);
         auto cover = doujin::site_art(std::span(data).first(size), icon);
         if (cover.is_empty()) return {};
         std::lock_guard lock(mutex);

@@ -55,11 +55,11 @@ public:
     }
 
     // `final`: nothing more to try (the site does not have it); any other failure is tried once more, after the rest.
-    void finished(std::int64_t id, bool fetched, bool = false) {
+    void finished(std::int64_t id, bool fetched, bool final = false) {
         const auto found = state_.find(id);
         if (found == state_.end()) return;
         auto& entry = found->second;
-        if (fetched || entry.attempts >= 2) {
+        if (fetched || final || entry.attempts >= 2) {
             entry.state = State::settled;
             return;
         }

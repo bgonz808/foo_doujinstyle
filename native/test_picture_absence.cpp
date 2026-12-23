@@ -28,9 +28,11 @@ int main() {
     // In the worker's queue a picture the site does not have is settled at once; any other failure is tried once more.
     doujin::art_queue::Queue queue;
     assert(queue.push(1, "") && queue.push(2, ""));
-    assert(queue.pop()->id == 1);
+    const auto first = queue.pop();
+    assert(first && first->id == 1);
     queue.finished(1, false, true);
-    assert(queue.pop()->id == 2);
+    const auto second = queue.pop();
+    assert(second && second->id == 2);
     queue.finished(2, false);
     const auto again = queue.pop();
     assert(again && again->id == 2);

@@ -17,8 +17,11 @@ public:
             if (auto picture = cached_site_picture((id + "-full.img").c_str(), false, abort); picture.is_valid())
                 return picture;
             // The site's default cover means the release has no art.
-            const auto link = kept_only_ ? std::optional<std::string>() : recorded_cover_link(id);
-            if (!kept_only_ && (!link || !link->starts_with("covers/default_cover."))) {
+            // The site said lately that it has no picture for this release: only what is kept is looked at.
+            const auto none = artwork_folder() / http_wide(doujin::picture_absence::marker(id));
+            const bool ask = !kept_only_ && !doujin::picture_absence::recent(none);
+            const auto link = ask ? recorded_cover_link(id) : std::optional<std::string>();
+            if (ask && (!link || !link->starts_with("covers/default_cover."))) {
                 std::vector<std::string> paths;
                 if (link) paths.push_back("/" + *link);
                 else paths = {"/covers/" + id + ".jpg", "/covers/" + id + ".png"};
@@ -31,9 +34,11 @@ public:
             if (auto picture = cached_site_picture((id + "-page.img").c_str(), false, abort); picture.is_valid())
                 return picture;
             if (auto picture = cached_site_picture(name.c_str(), false, abort); picture.is_valid()) return picture;
-            if (kept_only_) continue;
-            if (auto picture = remote_site_picture("/thumbs/" + name, referrer, false, abort); picture.is_valid())
+            if (!ask) continue;
+            int answered = 0;
+            if (auto picture = remote_site_picture("/thumbs/" + name, referrer, false, abort, &answered); picture.is_valid())
                 return picture;
+            if (answered == 404) doujin::picture_absence::mark(none);
         }
         // Never the site icon.
         throw exception_album_art_not_found();
