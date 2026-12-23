@@ -32,7 +32,8 @@ enum class Prior : std::uint8_t { nothing, warm_session, known_start, cached };
 inline constexpr std::size_t categories = 8;
 inline constexpr std::size_t priors = categories;
 enum class Host : std::uint8_t { mediafire, mega, direct };
-enum class Storage : std::uint8_t { stored, compressed, rar, plain };
+// `host_reader`: a member the component has no reader for, unpacked by the player's own archive reader.
+enum class Storage : std::uint8_t { stored, compressed, rar, plain, host_reader };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
 enum class Kind : std::uint8_t {
