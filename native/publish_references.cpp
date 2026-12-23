@@ -28,6 +28,7 @@
 #include "catalog_archive_dispatch.hpp"
 #include "catalog_queue_dispatch.hpp"
 #include "entry_outcome_catalog.hpp"
+#include "picture_absence.hpp"
 #include "picture_dates.hpp"
 #include "playlist_entry.hpp"
 #include "site_allowance.hpp"
@@ -1877,36 +1878,24 @@ private:
                 if (!next) return;
                 item = std::move(*next);
             }
-            bool fetched = false;
+            bool fetched = false, absent = false;
             try {
                 const auto name = item.id
                     ? std::to_string(item.id) + ".jpg" : std::string("site-icon.img");
                 const auto target = root_ / std::u8string(name.begin(), name.end());
-                const auto valid_cache = [&] {
-                    if (!fs::is_regular_file(target)) return false;
-#ifdef _WIN32
-                    // Win32 timestamp directly; MSVC STL last_write_time combines
-                    // flag enumerators that Clang's EnumCastOutOfRange rejects.
-                    WIN32_FILE_ATTRIBUTE_DATA data{};
-                    if (!GetFileAttributesExW(target.c_str(), GetFileExInfoStandard, &data)) return false;
-                    FILETIME now{};
-                    GetSystemTimeAsFileTime(&now);
-                    const auto ticks = [](FILETIME t) -> std::uint64_t {
-                        return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
-                    };
-                    const auto modified = ticks(data.ftLastWriteTime), current = ticks(now);
-                    return modified <= current && current - modified < 7ull * 24 * 60 * 60 * 10000000;
-#else
-                    const auto age = fs::file_time_type::clock::now() - fs::last_write_time(target);
-                    return age >= decltype(age)::zero() && age < std::chrono::hours(24 * 7);
-#endif
-                };
-                bool ready = valid_cache();
+                bool ready = doujin::picture_absence::recent(target);
+                // The site said lately that it has no picture for this release: it is not asked again yet.
+                const auto none = root_ / doujin::picture_absence::marker(std::to_string(item.id));
+                absent = item.id && !ready && doujin::picture_absence::recent(none);
+                if (absent && !doujin::site_ledger::file().empty())
+                    doujin::site_ledger::append(doujin::site_ledger::file(), doujin::site_ledger::not_asked(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
+                        "the site has no picture for it"));
                 if (ready && !doujin::site_ledger::file().empty())
                     doujin::site_ledger::append(doujin::site_ledger::file(), doujin::site_ledger::not_asked(
                         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
                         "picture still fresh"));
-                if (!ready) {
+                if (!ready && !absent) {
                     const auto url = item.id
                         ? "https://doujinstyle.com/thumbs/" + std::to_string(item.id) + ".jpg"
                         : (item.url.empty() ? "https://doujinstyle.com/favicon.ico" : item.url);
@@ -1920,6 +1909,11 @@ private:
                         asked["etag"] = known.etag;
                     }
                     const auto response = fetcher.run(asked);
+                    if (item.id && response.value("status", 0) == 404) {
+                        std::lock_guard files(file_lock_);
+                        doujin::picture_absence::mark(none);
+                        absent = true;
+                    }
                     if (held && response.value("status", 0) == 304) {
                         std::lock_guard files(file_lock_);
                         checked_now(target);  // the site says it is still what we hold
@@ -1960,7 +1954,7 @@ private:
             {
                 // A failure is tried once more, after the rest.
                 std::lock_guard lock(lock_);
-                queue_.finished(item.id, fetched);
+                queue_.finished(item.id, fetched, absent);
             }
             ready_.notify_one();
         }

@@ -1,0 +1,55 @@
+#pragma once
+// A picture the site said it does not have is not asked for again for a week: a small marker file beside the kept
+// pictures says so, to the worker and to the player alike. The same week is how long a kept picture stays fresh.
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace doujin::picture_absence {
+
+inline constexpr std::chrono::hours kept{24 * 7};
+
+// The marker's file name for a release.
+inline std::string marker(std::string_view release) { return std::string(release) + ".none"; }
+
+// Whether a file exists and was written within the week, and not in the future.
+inline bool recent(const std::filesystem::path& file) {
+#ifdef _WIN32
+    // Win32 timestamp directly; MSVC STL last_write_time combines flag enumerators that Clang's
+    // EnumCastOutOfRange rejects.
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    const auto ticks = [](FILETIME t) -> std::uint64_t {
+        return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+    };
+    const auto modified = ticks(data.ftLastWriteTime), current = ticks(now);
+    return modified <= current &&
+           current - modified < static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(kept).count()) * 10000000;
+#else
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(file, error)) return false;
+    const auto written = std::filesystem::last_write_time(file, error);
+    if (error) return false;
+    const auto age = std::filesystem::file_time_type::clock::now() - written;
+    return age >= decltype(age)::zero() && age < kept;
+#endif
+}
+
+// Writes the marker, or moves its date to now.
+inline void mark(const std::filesystem::path& file) noexcept {
+    try {
+        std::ofstream(file, std::ios::binary | std::ios::trunc) << '-';
+    } catch (...) {
+    }
+}
+
+}  // namespace doujin::picture_absence
