@@ -20,6 +20,12 @@ int main() {
     assert(!recent(file));
     fs::last_write_time(file, fs::file_time_type::clock::now() + std::chrono::hours(2));
     assert(!recent(file));
+    // How long is the listener's to set, and applies to what is already kept: two days old is held for a week and
+    // for a month, not for a day.
+    fs::last_write_time(file, fs::file_time_type::clock::now() - std::chrono::hours(48));
+    assert(recent(file) && recent(file, days(30)) && !recent(file, days(1)));
+    assert(days(7) == kept && days(1) == std::chrono::hours(24) && days(0) == std::chrono::hours(24) &&
+           days(-3) == std::chrono::hours(24) && days(100000) == std::chrono::hours(24 * 365));
     // Marking again brings it back to now.
     mark(file);
     assert(recent(file));
