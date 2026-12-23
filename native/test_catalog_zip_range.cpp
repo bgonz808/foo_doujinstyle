@@ -79,8 +79,8 @@ int main() {
     const std::string first=left.header+audio;
     const std::string second=right.header+packed;
     assert(left.trailer.size()>22 && right.trailer.size()>22);
-    auto dir1=left.trailer.substr(0,left.trailer.size()-22);
-    auto dir2=right.trailer.substr(0,right.trailer.size()-22);
+    auto dir1=left.trailer.substr(0,46+11);  // each one's directory entry alone ("disc/0N.wav")
+    auto dir2=right.trailer.substr(0,46+11);
     put(dir2,42,first.size(),4);
     auto end=right.trailer.substr(right.trailer.size()-22);
     put(end,8,2,2);put(end,10,2,2);
