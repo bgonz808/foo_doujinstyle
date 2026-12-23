@@ -27,12 +27,14 @@ inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
 // A member decoded in long runs (RAR): its decoder hands nothing on until it has read a run of up to 4 MiB of
 // output, or the member's end, so what one run needs is asked for at once and not in growing windows.
 inline constexpr std::uint64_t decoded_run = units::mebi{4} + units::kibi{64};
-inline std::uint64_t decoded_member_window(std::uint64_t, std::uint64_t) { return 0; }
+inline std::uint64_t decoded_member_window(std::uint64_t packed, std::uint64_t taken) {
+    return taken >= packed ? 0 : std::min(packed - taken, decoded_run);
+}
 
 inline std::optional<std::pair<std::uint64_t, std::uint64_t>> member_opening_window(std::uint64_t offset,
-                                                                                    std::uint64_t packed, bool = false) {
+                                                                                    std::uint64_t packed, bool decoded = false) {
     if (packed == 0) return std::nullopt;
-    return std::pair{offset, std::min<std::uint64_t>(packed, units::kibi{128})};
+    return std::pair{offset, decoded ? decoded_member_window(packed, 0) : std::min<std::uint64_t>(packed, units::kibi{128})};
 }
 
 // Contiguity tracker for one cursor: any non-contiguous read (seek, bisection probe) restarts it.
