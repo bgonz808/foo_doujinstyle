@@ -54,8 +54,10 @@ private:
                 [&](char* to, std::size_t room) -> std::size_t {
                     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(room, entry_.packed_size - taken));
                     if (count == 0 || stop_.is_aborting()) return 0;
-                    const auto got = resource_->read_at(entry_.offset + taken, to, count, stop_, block_size, end,
-                                                        stream_block_size, doujin::ReadClass::streaming);
+                    // What the decoder's next run needs, in one request.
+                    const auto run = static_cast<std::size_t>(doujin::decoded_member_window(entry_.packed_size, taken));
+                    const auto got = resource_->read_at(entry_.offset + taken, to, count, stop_, run, end, run,
+                                                        doujin::ReadClass::streaming);
                     taken += got;
                     return got;
                 },

@@ -1009,9 +1009,9 @@ void link_breaker_result(doujin::links::Host host, bool worked) {
 using OpeningWindow = std::optional<std::pair<std::uint64_t, std::size_t>>;
 
 // First window of a stored member addressed by published member data (no ZIP tail needed).
-OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
+OpeningWindow member_opening(const std::optional<doujin::MemberData>& data, bool decoded = false) {
     if (!data) return std::nullopt;
-    const auto window = doujin::member_opening_window(data->offset, data->packed_size);
+    const auto window = doujin::member_opening_window(data->offset, data->packed_size, decoded);
     if (!window) return std::nullopt;
     return std::pair{window->first, static_cast<std::size_t>(window->second)};
 }
@@ -1019,7 +1019,7 @@ OpeningWindow member_opening(const std::optional<doujin::MemberData>& data) {
 // A session's first request for a track: published member data (RAR), or a ZIP member's header position, whose header
 // and first audio then arrive together and the archive's directory is not read first.
 OpeningWindow member_opening(const doujin::Descriptor& descriptor) {
-    if (descriptor.member_data) return member_opening(descriptor.member_data);
+    if (descriptor.member_data) return member_opening(descriptor.member_data, descriptor.member_coding.has_value());
     if (!descriptor.container.empty() || !open_at_member_header.get()) return std::nullopt;
     if (descriptor.zip_locator)
         return std::pair{descriptor.zip_locator->local_header, static_cast<std::size_t>(doujin::start_window)};

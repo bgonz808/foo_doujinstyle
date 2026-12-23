@@ -62,7 +62,7 @@ public:
             return std::tuple{std::move(value), std::move(source), std::move(member), std::move(zip_locator),
                               member_data, member_coding};
         });
-        auto resource = as_io([&] { return shared_range_object(url, referrer, abort, member_opening(member_data)); });
+        auto resource = as_io([&] { return shared_range_object(url, referrer, abort, member_opening(member_data, member_coding.has_value())); });
         if (member.empty()) {
             doujin::host_trace::emit("component.archive.whole_outer.open");
             out = fb2k::service_new<RangeCursor>(resource, 0, resource->size());
