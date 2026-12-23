@@ -1,35 +1,24 @@
 #pragma once
 // Part of component.cpp, included there once (#166): not a standalone header.
 
-// The one cursor over a decoded member, whatever its packing: the timing of each read, the trace it belongs to,
-// playback's place for background readers to follow and the class each read is fetched with are kept here once.
+// The one cursor over a decoded member, whatever its packing: each read is timed and fetched with its class here
+// once. What it shares with the cursor over a stored member is in CursorFront.
 class MemberCursor : public file_readonly {
 public:
     explicit MemberCursor(std::shared_ptr<MemberReader> member, doujin::ReaderRole role = doujin::ReaderRole::playback) :
-        member_(std::move(member)), role_(role) {
-        if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
-    }
+        member_(std::move(member)), role_(role), front_(member_->follow(), role, 0, member_->size()) {}
     t_size read(void* buffer, t_size bytes, abort_callback& abort) override {
-        const doujin::timeline::Following following(started_by_);
+        const doujin::timeline::Following following(front_.started_by());
         const doujin::timeline::ReadTimer timer;
         auto klass = role_ == doujin::ReaderRole::background ? doujin::ReadClass::background
             : role_ == doujin::ReaderRole::bulk ? doujin::ReadClass::bulk
             : role_ == doujin::ReaderRole::metadata ? doujin::ReadClass::metadata
             : (coalescing_ && sequential_ ? doujin::ReadClass::streaming : doujin::ReadClass::interactive);
-        if (role_ == doujin::ReaderRole::background) {
-            const auto decision = member_->follow().wait(position_, position_ + bytes, [&] { abort.check(); }, follower_);
-            if (decision == doujin::PlaybackFollow::Decision::orphaned) {
-                if (!reported_)
-                    console::print("DoujinStyle: background reader cancelled (the playback it followed moved on)");
-                reported_ = true;
-                throw exception_aborted();
-            }
-            klass = doujin::follower_class(decision);
-        }
+        if (const auto behind = front_.behind_playback(position_, position_ + bytes, abort)) klass = *behind;
         bool from_memory = false;
         const auto done = member_->read(position_, buffer, bytes, abort, {klass, coalescing_, sequential_}, from_memory);
         timer.done(done, from_memory);
-        if (membership_ && done) membership_->played(position_, position_ + done);
+        if (done) front_.played(position_, position_ + done);
         position_ += done;
         sequential_ = done != 0;
         return done;
@@ -54,9 +43,6 @@ private:
     std::atomic<bool> coalescing_{false};
     bool sequential_ = false;
     doujin::ReaderRole role_;
-    doujin::PlaybackFollow::Follower follower_;
-    bool reported_ = false;
-    std::optional<FollowMembership> membership_;  // after member_: leaves before it is released
-    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
+    CursorFront front_;  // after member_: leaves playback's place before the member is released
 };
 using DeflateCursor = MemberCursor;

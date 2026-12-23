@@ -1140,6 +1140,7 @@ private:
     doujin::PlaybackFollow::Reader id_ = 0;
 };
 
+#include "component__cursor_front.hpp"
 #include "component__range_cursor.hpp"
 
 std::optional<doujin::ZipMember> locate_member(RangeObject& resource, std::string_view member, abort_callback& abort,
