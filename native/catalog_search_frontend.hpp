@@ -41,6 +41,7 @@ struct Options {
     bool outcomes = false;       // say why each release that ended without tracks has none
     bool again = false;          // the listener asked for these again: what failed lately is tried again now
     double site_pause_seconds = 3 * 3600;  // how long the site is left alone after it refuses
+    std::chrono::hours picture_keep{24 * 7};  // how long a kept picture, or the site's "none", stands (picture_absence.hpp)
     bool queue = false;  // lookups and archive reads side by side, in the queue's order
 };
 
