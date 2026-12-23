@@ -29,6 +29,10 @@ struct Member {
     unsigned method = 0;  // RAR4 0x30..0x35, RAR5 0..5 (0 = store)
     unsigned unpack_version = 0;
     std::uint64_t dictionary = 0;  // bytes the unpacker looks back over; 0 for a directory
+    // RAR5 archives made with BLAKE2 checksums carry no CRC32: the first four bytes of the file's BLAKE2sp hash
+    // then tell one version of the file from another.
+    bool has_blake2 = false;
+    std::uint32_t blake2_head = 0;
 };
 
 struct Catalog {
@@ -40,10 +44,16 @@ struct Catalog {
     std::vector<Member> members;
 };
 
+// What tells one version of a member from another: its CRC32, or the head of its BLAKE2sp hash.
+inline std::uint32_t identity(const Member& m) { return m.has_crc ? m.crc32 : m.blake2_head; }
+
 // Whether a member can be read on its own, from its own bytes alone: a whole file with a checksum, not
 // encrypted, and not continuing another member's dictionary.
 inline bool alone(const Catalog& catalog, const Member& m) {
-    return !m.directory && !m.encrypted && !m.split && m.has_crc && (m.stored || (!m.solid && !catalog.solid_archive));
+    if (m.directory || m.encrypted || m.split) return false;
+    // A stored file is read as it lies, so a hash to tell it by is enough; a decoded one must be checked.
+    if (m.stored) return m.has_crc || m.has_blake2;
+    return m.has_crc && !m.solid && !catalog.solid_archive;
 }
 
 // Returns up to `length` bytes at `offset`. A short result inside the declared archive
@@ -320,7 +330,14 @@ inline Catalog walk5(const Read& read, std::uint64_t size, std::size_t max_membe
                 const auto record_size = vint(header, record);
                 const auto body = record;
                 if (record_size == 0 || record_size > total - body) fail("RAR5 extra record out of bounds");
-                if (vint(header, record) == 1) m.encrypted = true;
+                const auto record_type = vint(header, record);
+                if (record_type == 1) m.encrypted = true;
+                // File hash: type 0 is BLAKE2sp, 32 bytes.
+                if (record_type == 2 && record < body + record_size && vint(header, record) == 0 &&
+                    body + record_size - record >= 32) {
+                    m.has_blake2 = true;
+                    m.blake2_head = static_cast<std::uint32_t>(le(header, record, 4));
+                }
                 record = body + static_cast<std::size_t>(record_size);
             }
             if (type == 2) {

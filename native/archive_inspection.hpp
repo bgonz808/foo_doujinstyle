@@ -93,7 +93,7 @@ inline nlohmann::ordered_json rar_summary(const rar::Catalog& catalog) {
             inventory.push_back({{"path", m.name}, {"name_encoding", m.name_encoding}, {"kind", kind},
                 {"method", m.method}, {"unpack_version", m.unpack_version}, {"stored", m.stored},
                 {"encrypted", m.encrypted}, {"solid", m.solid}, {"split", m.split}, {"packed", m.packed},
-                {"size", m.size}, {"crc32", m.has_crc ? nlohmann::ordered_json(m.crc32) : nlohmann::ordered_json()}, {"data_offset", m.data_offset},
+                {"size", m.size}, {"crc32", m.has_crc ? nlohmann::ordered_json(m.crc32) : nlohmann::ordered_json()}, {"checksum", m.has_crc ? "crc32" : m.has_blake2 ? "blake2sp" : "none"}, {"data_offset", m.data_offset},
                 {"header_offset", m.header_offset}, {"header_size", m.header_size}});
     }
     out["members"] = members;
@@ -118,9 +118,10 @@ inline bool rar_header_readable(const rar::Catalog& catalog, const rar::Member& 
 inline nlohmann::ordered_json rar_records(const rar::Catalog& catalog) {
     nlohmann::ordered_json records = nlohmann::ordered_json::array();
     for (const auto& m : catalog.members) {
-        const unsigned method = (m.split || !m.has_crc) ? 0xFFFFu : m.stored ? 0u : (0x8000u | (m.method & 0x7FFFu));
+        const bool told_apart = m.has_crc || (m.stored && m.has_blake2);
+        const unsigned method = (m.split || !told_apart) ? 0xFFFFu : m.stored ? 0u : (0x8000u | (m.method & 0x7FFFu));
         records.push_back({{"filename", m.directory ? m.name + "/" : m.name}, {"compress_size", m.packed},
-            {"file_size", m.size}, {"CRC", m.crc32}, {"header_offset", m.data_offset},
+            {"file_size", m.size}, {"CRC", rar::identity(m)}, {"header_offset", m.data_offset},
             {"compress_type", method}, {"flag_bits", m.encrypted ? 1u : 0u}, {"encoding", m.name_encoding}});
         if (!m.stored && rar_header_readable(catalog, m))
             records.back()["coding"] = format_member_coding(
@@ -215,7 +216,7 @@ inline std::string rar_stored_prefix(CatalogZipRange& reader, const rar::Member&
     const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(m.size, limit));
     auto data = reader.available(m.data_offset, want);
     if (data.size() != want) throw std::runtime_error("RAR member bytes unavailable within the probe budget");
-    if (want == m.size && rar::crc32(data) != m.crc32) throw std::runtime_error("RAR member length or CRC mismatch");
+    if (want == m.size && m.has_crc && rar::crc32(data) != m.crc32) throw std::runtime_error("RAR member length or CRC mismatch");
     return data;
 }
 
