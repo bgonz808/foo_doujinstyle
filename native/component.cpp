@@ -199,6 +199,8 @@ advconfig_integer_factory_cached site_lookup_reserve("Download-link lookups held
     {0x3f6a9d17, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 36, 5, 0, 50);
 advconfig_integer_factory_cached site_jitter_percent("Percent by which the time between requests varies", "doujinstyle.site_jitter_percent",
     {0x3f6a9d18, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 37, 20, 0, 50);
+advconfig_integer_factory_cached site_picture_days("Days before DoujinStyle is asked again for a picture", "doujinstyle.site_picture_days",
+    {0x3f6a9d19, 0x7c42, 0x4b8e, {0x95,0x21,0x6d,0x0a,0x48,0xe3,0x71,0xb2}}, http_diagnostics_id, 38, 7, 1, 365);
 
 std::wstring site_allowance_arguments() {
     const auto three = [](t_uint64 at_once, t_uint64 refill, t_uint64 apart_ms) {
@@ -208,7 +210,8 @@ std::wstring site_allowance_arguments() {
            L" --site-pages=" + three(site_pages_at_once.get(), site_page_refill.get(), site_pages_apart.get()) +
            L" --site-reserve=" + std::to_wstring(site_lookup_reserve.get()) +
            L" --site-jitter-percent=" + std::to_wstring(site_jitter_percent.get()) +
-           L" --site-pause-minutes=" + std::to_wstring(site_pause_minutes.get());
+           L" --site-pause-minutes=" + std::to_wstring(site_pause_minutes.get()) +
+           L" --site-picture-days=" + std::to_wstring(site_picture_days.get());
 }
 
 advconfig_integer_factory_cached checkpoint_spacing("Checkpoint spacing in MiB (rounded up to 2/4/8/16/32)",

@@ -19,7 +19,8 @@ public:
             // The site's default cover means the release has no art.
             // The site said lately that it has no picture for this release: only what is kept is looked at.
             const auto none = artwork_folder() / http_wide(doujin::picture_absence::marker(id));
-            const bool ask = !kept_only_ && !doujin::picture_absence::recent(none);
+            const bool ask = !kept_only_ && !doujin::picture_absence::recent(
+                none, doujin::picture_absence::days(static_cast<std::int64_t>(site_picture_days.get())));
             const auto link = ask ? recorded_cover_link(id) : std::optional<std::string>();
             if (ask && (!link || !link->starts_with("covers/default_cover."))) {
                 std::vector<std::string> paths;

@@ -1801,8 +1801,9 @@ public:
     using Emit = std::function<void(const std::string&)>;
     // Given the catalog, what the site said of each picture is kept there, so that a later check of it can be
     // answered "not modified".
-    ForegroundArtworkPool(std::string artwork, Emit emit, const std::string& catalog = {}) :
-        root_(fs::path(std::u8string(artwork.begin(), artwork.end()))), emit_(std::move(emit)) {
+    ForegroundArtworkPool(std::string artwork, Emit emit, const std::string& catalog = {},
+                          std::chrono::hours keep = doujin::picture_absence::kept) :
+        root_(fs::path(std::u8string(artwork.begin(), artwork.end()))), emit_(std::move(emit)), keep_(keep) {
         fs::create_directories(root_);
         if (!catalog.empty()) {
             try { dates_ = doujin::connect(catalog, SQLITE_OPEN_READWRITE); }
@@ -1842,6 +1843,7 @@ private:
     using Task = doujin::art_queue::Task;
     fs::path root_;
     Emit emit_;
+    std::chrono::hours keep_;  // how long a kept picture, or the site's "none", stands before the site is asked again
     std::mutex lock_;
     std::mutex file_lock_;  // also guards dates_
     std::optional<decltype(doujin::connect(std::string{}, 0))> dates_;
@@ -1883,10 +1885,10 @@ private:
                 const auto name = item.id
                     ? std::to_string(item.id) + ".jpg" : std::string("site-icon.img");
                 const auto target = root_ / std::u8string(name.begin(), name.end());
-                bool ready = doujin::picture_absence::recent(target);
+                bool ready = doujin::picture_absence::recent(target, keep_);
                 // The site said lately that it has no picture for this release: it is not asked again yet.
                 const auto none = root_ / doujin::picture_absence::marker(std::to_string(item.id));
-                absent = item.id && !ready && doujin::picture_absence::recent(none);
+                absent = item.id && !ready && doujin::picture_absence::recent(none, keep_);
                 if (absent && !doujin::site_ledger::file().empty())
                     doujin::site_ledger::append(doujin::site_ledger::file(), doujin::site_ledger::not_asked(
                         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
@@ -2030,6 +2032,13 @@ int native_foreground(const std::vector<std::string>& args) {
                 options.site_jitter = std::clamp(percent, 0, 50) / 100.0;
                 continue;
             }
+            if (name.starts_with("--site-picture-days=")) {
+                std::int64_t count = 0;
+                const auto text = name.substr(20);
+                std::from_chars(text.data(), text.data() + text.size(), count);
+                options.picture_keep = doujin::picture_absence::days(count);
+                continue;
+            }
             if (name == "--pages-with-lookups") { options.pages_first = false; continue; }
             if (name == "--again") { options.again = true; continue; }  // the listener asked for these again  // each page read with its lookup, for comparison
             if (name.starts_with("--site-pause-minutes=")) {
@@ -2136,7 +2145,7 @@ int native_foreground(const std::vector<std::string>& args) {
         };
         std::unique_ptr<ForegroundArtworkPool> art;
         if (!options.artwork.empty()) {
-            try { art = std::make_unique<ForegroundArtworkPool>(options.artwork, serialized_emit, options.db); }
+            try { art = std::make_unique<ForegroundArtworkPool>(options.artwork, serialized_emit, options.db, options.picture_keep); }
             catch (const std::exception&) { serialized_emit("Artwork cache unavailable; continuing foreground job."); }
         }
         auto read_db = doujin::connect(options.db, SQLITE_OPEN_READONLY);
