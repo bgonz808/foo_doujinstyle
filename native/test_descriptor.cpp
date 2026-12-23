@@ -25,7 +25,7 @@ std::string zip_with_artwork(std::initializer_list<std::string_view> names) {
     for (auto name : names) {
         const auto entry = doujin::make_single_member_zip({0, 3, 3, 0x8c736521, 0}, name);
         const auto at = directory.size();
-        directory += entry.trailer.substr(0, entry.trailer.size() - 22);
+        directory += entry.trailer.substr(0, 46 + name.size());  // its directory entry alone
         set(directory, at + 42, static_cast<std::uint32_t>(files.size()), 4);
         files += entry.header + "foo";
     }
@@ -47,7 +47,7 @@ std::string zip_with_sized_artwork(std::initializer_list<std::pair<std::string_v
     for (auto [name, bytes] : names) {
         const auto entry = doujin::make_single_member_zip({0, bytes, bytes, 0, 0}, name);
         const auto at = directory.size();
-        directory += entry.trailer.substr(0, entry.trailer.size() - 22);
+        directory += entry.trailer.substr(0, 46 + name.size());  // its directory entry alone
         set(directory, at + 42, static_cast<std::uint32_t>(files.size()), 4);
         files += entry.header + std::string(bytes, 'x');
     }
@@ -242,6 +242,29 @@ int main(int argc, char** argv) {
     expect_error([] {
         doujin::parse_descriptor("DOUJIN-TRACK 1\nURL=https://download.example/a.flac\nMEMBER_AT=1:2\nFILENAME=a.flac\n");
     });
+    // The one-file ZIP a member is shown as to the player's own reader ends with a ZIP64 end record and its locator
+    // before the ordinary end record: a reader that finds no locator searches the last 64 KiB for one, step by step.
+    {
+        const std::string name = "Album/01 track.flac";
+        const auto shown = doujin::make_single_member_zip({1000, 5000, 9000, 0x12345678, 8}, name);
+        const auto& ending = shown.trailer;
+        const auto word = [&](std::size_t at, unsigned width) {
+            std::uint64_t value = 0;
+            for (unsigned i = 0; i < width; ++i) value |= std::uint64_t(static_cast<unsigned char>(ending.at(at + i))) << (8 * i);
+            return value;
+        };
+        const std::size_t listed = 46 + name.size();
+        const auto directory_at = shown.header.size() + 5000;
+        assert(ending.size() == listed + 56 + 20 + 22);
+        assert(word(0, 4) == 0x02014b50);
+        assert(word(listed, 4) == 0x06064b50 && word(listed + 4, 8) == 44);            // ZIP64 end record
+        assert(word(listed + 24, 8) == 1 && word(listed + 32, 8) == 1);                // one listed, here and in all
+        assert(word(listed + 40, 8) == listed && word(listed + 48, 8) == directory_at); // the directory's size and place
+        assert(word(listed + 56, 4) == 0x07064b50);                                   // its locator
+        assert(word(listed + 64, 8) == directory_at + listed && word(listed + 72, 4) == 1);
+        assert(word(listed + 76, 4) == 0x06054b50);                                   // the ordinary end record, last
+        assert(word(listed + 88, 4) == listed && word(listed + 92, 4) == directory_at && word(listed + 96, 2) == 0);
+    }
     // Where a reference sits in its release, for listing a release's tracks in playing order.
     {
         const auto placed = [](const std::string& fields) {

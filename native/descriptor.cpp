@@ -75,8 +75,13 @@ bool walk_zip_directory(std::uint64_t size, const ZipReadAt& read, auto visit, s
             const auto bytes = le(tail, i + 12, 4);
             directory = le(tail, i + 16, 4);
             directory_end = directory + bytes;
+            // The end record follows the directory at once, or after a ZIP64 end record and its locator (56 and
+            // 20 bytes) that an archive may carry without needing 64 bits.
+            const bool at_once = directory_end == base + i;
+            const bool located = i >= 76 && directory_end + 76 == base + i && le(tail, i - 20, 4) == 0x07064b50 &&
+                                 le(tail, i - 76, 4) == 0x06064b50;
             if (le(tail, i + 4, 4) || entries != le(tail, i + 8, 2) || entries == 65535 ||
-                bytes > 8 * 1024 * 1024 || directory_end != base + i) return false;
+                bytes > 8 * 1024 * 1024 || !(at_once || located)) return false;
             found = true;
             break;
         }
@@ -409,12 +414,37 @@ SingleMemberZip make_single_member_zip(const ZipMember& entry, std::string_view 
     const auto directory_size = static_cast<std::uint32_t>(zip.trailer.size());
     if (zip.header.size() + std::uint64_t(entry.packed_size) + directory_size >= UINT32_MAX)
         throw std::runtime_error("Member exceeds single-entry ZIP size limit");
+    const auto directory_at = std::uint64_t(zip.header.size()) + entry.packed_size;
+    // A ZIP64 end record and its locator, though nothing here needs 64 bits: a reader looks for the locator first,
+    // and one that finds none searches the last 64 KiB of the file for it, a step at a time, before it reads the
+    // ordinary end record. Over a remote member each step is a request.
+    append_le(zip.trailer, 0x06064b50, 4);
+    append_le(zip.trailer, 44, 4);  // the record's size after this field, low and high halves
+    append_le(zip.trailer, 0, 4);
+    append_le(zip.trailer, 45, 2);
+    append_le(zip.trailer, 45, 2);
+    append_le(zip.trailer, 0, 4);
+    append_le(zip.trailer, 0, 4);
+    for (int twice = 0; twice < 2; ++twice) {  // entries on this disk, entries in all
+        append_le(zip.trailer, 1, 4);
+        append_le(zip.trailer, 0, 4);
+    }
+    append_le(zip.trailer, directory_size, 4);
+    append_le(zip.trailer, 0, 4);
+    append_le(zip.trailer, static_cast<std::uint32_t>(directory_at), 4);
+    append_le(zip.trailer, static_cast<std::uint32_t>(directory_at >> 32), 4);
+    const auto record_at = directory_at + directory_size;
+    append_le(zip.trailer, 0x07064b50, 4);
+    append_le(zip.trailer, 0, 4);
+    append_le(zip.trailer, static_cast<std::uint32_t>(record_at), 4);
+    append_le(zip.trailer, static_cast<std::uint32_t>(record_at >> 32), 4);
+    append_le(zip.trailer, 1, 4);
     append_le(zip.trailer, 0x06054b50, 4);
     append_le(zip.trailer, 0, 4);
     append_le(zip.trailer, 1, 2);
     append_le(zip.trailer, 1, 2);
     append_le(zip.trailer, directory_size, 4);
-    append_le(zip.trailer, static_cast<std::uint32_t>(zip.header.size()) + entry.packed_size, 4);
+    append_le(zip.trailer, static_cast<std::uint32_t>(directory_at), 4);
     append_le(zip.trailer, 0, 2);
     return zip;
 }
