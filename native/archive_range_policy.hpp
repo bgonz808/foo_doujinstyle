@@ -24,8 +24,13 @@ inline std::uint64_t stored_read_ahead(std::uint64_t sequential_bytes) {
 // Opening request of a session for a stored member addressed by published member data (RAR):
 // its first window (at most 64 KiB) instead of the ZIP tail. Any range response carries the
 // archive size and validator, and this window is the header the decoder reads next.
+// A member decoded in long runs (RAR): its decoder hands nothing on until it has read a run of up to 4 MiB of
+// output, or the member's end, so what one run needs is asked for at once and not in growing windows.
+inline constexpr std::uint64_t decoded_run = units::mebi{4} + units::kibi{64};
+inline std::uint64_t decoded_member_window(std::uint64_t, std::uint64_t) { return 0; }
+
 inline std::optional<std::pair<std::uint64_t, std::uint64_t>> member_opening_window(std::uint64_t offset,
-                                                                                    std::uint64_t packed) {
+                                                                                    std::uint64_t packed, bool = false) {
     if (packed == 0) return std::nullopt;
     return std::pair{offset, std::min<std::uint64_t>(packed, units::kibi{128})};
 }

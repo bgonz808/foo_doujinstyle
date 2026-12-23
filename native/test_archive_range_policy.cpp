@@ -36,6 +36,14 @@ int main() {
     assert((member_opening_window(154022, 408975157) == std::pair<std::uint64_t, std::uint64_t>{154022, 128 * kib}));
     assert((member_opening_window(10, 100) == std::pair<std::uint64_t, std::uint64_t>{10, 100}));
     assert(!member_opening_window(10, 0));
+    // A member decoded in long runs is opened with what its first run needs: all of a small one, 4 MiB and a
+    // little of a large one; and each later request is the next run, to the member's end.
+    using doujin::decoded_member_window;
+    assert((member_opening_window(135, 1390841, true) == std::pair<std::uint64_t, std::uint64_t>{135, 1390841}));
+    assert((member_opening_window(135, 30000000, true) == std::pair<std::uint64_t, std::uint64_t>{135, doujin::decoded_run}));
+    assert(!member_opening_window(135, 0, true));
+    assert(decoded_member_window(30000000, 0) == doujin::decoded_run && decoded_member_window(30000000, 29000000) == 1000000);
+    assert(decoded_member_window(100, 100) == 0 && decoded_member_window(100, 200) == 0);
     // The sequential tracker restarts on any non-contiguous read (a seek or a bisection probe).
     StoredReadTracker tracker;
     assert(tracker.read_ahead(0) == 0);
