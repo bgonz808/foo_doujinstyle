@@ -1044,6 +1044,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
         std::optional<MediaFireDownload> download;
         std::exception_ptr failure;
         std::chrono::steady_clock::time_point retry_after;
+        PlaybackClock::time_point opened;  // when the live session's opening finished
     };
     static std::mutex mutex;
     static std::unordered_map<std::string, std::shared_ptr<OpenSlot>> active;
@@ -1067,7 +1068,9 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
     g_session_opens.fetch_add(1, std::memory_order_relaxed);
     if (auto live = slot->resource.lock()) {
         g_session_reuses.fetch_add(1, std::memory_order_relaxed);
-        if (reused) *reused = true;
+        // A session opened while this caller waited for it is not one it found open: the opening's time is in its
+        // wait, so the opening's requests and bytes are counted as its own.
+        if (reused) *reused = slot->opened <= queued;
         timeline_event(std::chrono::steady_clock::now(), {}, "reusing the open archive session");
         console::print(("DoujinStyle: reusing archive session | waited " +
                         elapsed_text(queued) + " for archive open").c_str());
@@ -1104,6 +1107,7 @@ std::shared_ptr<RangeObject> shared_range_object(const std::string& url, const s
             if (experiment) slot->download = opened->remember_download();
         }
         slot->resource = opened;
+        slot->opened = PlaybackClock::now();
         slot->failure = {};
         if (keep) keep_session(url + "\n" + referrer, opened);
         return opened;
