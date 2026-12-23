@@ -54,7 +54,8 @@ public:
         }
     }
 
-    void finished(std::int64_t id, bool fetched) {
+    // `final`: nothing more to try (the site does not have it); any other failure is tried once more, after the rest.
+    void finished(std::int64_t id, bool fetched, bool = false) {
         const auto found = state_.find(id);
         if (found == state_.end()) return;
         auto& entry = found->second;
