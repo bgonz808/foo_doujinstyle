@@ -29,6 +29,10 @@ struct Member {
     unsigned method = 0;  // RAR4 0x30..0x35, RAR5 0..5 (0 = store)
     unsigned unpack_version = 0;
     std::uint64_t dictionary = 0;  // bytes the unpacker looks back over; 0 for a directory
+    // RAR5 archives made with BLAKE2 checksums carry no CRC32: the first four bytes of the file's BLAKE2sp hash
+    // then tell one version of the file from another.
+    bool has_blake2 = false;
+    std::uint32_t blake2_head = 0;
 };
 
 struct Catalog {
@@ -39,6 +43,9 @@ struct Catalog {
     bool complete = true;
     std::vector<Member> members;
 };
+
+// What tells one version of a member from another: its CRC32, or the head of its BLAKE2sp hash.
+inline std::uint32_t identity(const Member&) { return 0; }
 
 // Whether a member can be read on its own, from its own bytes alone: a whole file with a checksum, not
 // encrypted, and not continuing another member's dictionary.

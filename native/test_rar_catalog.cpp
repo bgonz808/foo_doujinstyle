@@ -58,6 +58,13 @@ std::string rar5_file(const std::string& name, std::uint64_t file_flags, unsigne
         vint(compression) + vint(0) + vint(name.size()) + name;
     return rar5_block(2, 0, fields, extra, data);
 }
+// A RAR5 file with no CRC32; `hash` is its BLAKE2sp record's 32 bytes, or empty for no checksum at all.
+std::string rar5_uncrced(const std::string& name, unsigned method, const std::string& data, const std::string& hash) {
+    const std::uint64_t compression = (std::uint64_t(method) << 7) | (2u << 10);
+    const std::string fields = vint(0) + vint(data.size()) + vint(0x20) + vint(compression) + vint(0) + vint(name.size()) + name;
+    const std::string body = vint(2) + vint(0) + hash;
+    return rar5_block(2, 0, fields, hash.empty() ? std::string() : vint(body.size()) + body, data);
+}
 const std::string rar5_marker("Rar!\x1a\x07\x01\x00", 8);
 
 doujin::rar::Read reader(const std::string& archive, unsigned* calls = nullptr) {
@@ -161,6 +168,25 @@ int main() {
     assert(cat5->members[1].dictionary == 524288u);  // RAR5: 128 KiB doubled twice  NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[3].encrypted);  // NOLINT(bugprone-unchecked-optional-access): asserted above
     assert(cat5->members[4].directory);  // NOLINT(bugprone-unchecked-optional-access): asserted above
+
+    // RAR5 made with BLAKE2 checksums: no CRC32. A stored file is still read on its own, told apart by its hash;
+    // a compressed one is not, since what it decodes to could not be checked; nor is a file with no checksum.
+    std::string hash(32, '\0');
+    for (std::size_t i = 0; i < hash.size(); ++i) hash[i] = static_cast<char>(0xa0 + i);
+    std::string hashed = rar5_marker + rar5_block(1, 0, vint(0));
+    hashed += rar5_uncrced("a/stored.flac", 0, "FLACDATA", hash);
+    hashed += rar5_uncrced("a/packed.flac", 3, "packed", hash);
+    hashed += rar5_uncrced("a/bare.flac", 0, "FLAC", {});
+    hashed += rar5_block(5, 0, vint(0));
+    const auto blake = walk(reader(hashed), hashed.size());
+    assert(blake && blake->members.size() == 3);
+    const auto& kept = blake->members[0];  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(!kept.has_crc && kept.has_blake2 && kept.blake2_head == 0xa3a2a1a0u && kept.stored);
+    assert(doujin::rar::alone(*blake, kept));
+    assert(blake->members[1].has_blake2 && !doujin::rar::alone(*blake, blake->members[1]));  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    assert(!blake->members[2].has_blake2 && !doujin::rar::alone(*blake, blake->members[2]));  // NOLINT(bugprone-unchecked-optional-access): asserted above
+    // A file with a CRC32 is told apart by it, hash or no hash.
+    assert(!track.has_blake2 && doujin::rar::identity(track) == track.crc32 && doujin::rar::identity(kept) == 0xa3a2a1a0u);
 
     // RAR5 archive encryption header hides all file headers.
     const std::string locked5 = rar5_marker + rar5_block(4, 0, vint(0) + vint(0) + std::string(1, '\x0f') + std::string(16, '\x22'));
