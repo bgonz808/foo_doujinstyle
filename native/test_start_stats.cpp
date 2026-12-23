@@ -33,14 +33,15 @@ int main() {
     assert(total(log, {.storage = Storage::compressed}) == 1);
     assert(total(log, {.format = Format::flac, .kind = Kind::cue_track}) == 1);
     assert(total(log, {.kind = Kind::seek}) == 1);
-    // A start through the player's own archive reader is its own archive category, so that such starts are counted.
+    // A start through foobar2000's built-in archive unpacker (foo_unpack) is its own archive category, so that such
+    // starts are counted.
     {
         StartLog through;
         through.record({6'000, Prior::nothing, Host::mediafire, Storage::host_reader, Format::flac, Kind::file_start});
         through.record({1'000, Prior::nothing, Host::mediafire, Storage::compressed, Format::flac, Kind::file_start});
         assert(total(through, {.storage = Storage::host_reader}) == 1 && total(through, {.storage = Storage::compressed}) == 1);
         assert(doujin::stats::storage_names.size() == 5 &&
-               std::string_view(doujin::stats::storage_names[static_cast<std::size_t>(Storage::host_reader)]) == "Player's reader");
+               std::string_view(doujin::stats::storage_names[static_cast<std::size_t>(Storage::host_reader)]) == "foo_unpack");
     }
     // Starts that ended before first audio keep their elapsed time and how they ended (owner
     // decision 2026-12-04: right-censored, never mixed into completed starts).
