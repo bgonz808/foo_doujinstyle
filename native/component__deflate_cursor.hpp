@@ -1,9 +1,11 @@
 #pragma once
 // Part of component.cpp, included there once (#166): not a standalone header.
 
-class DeflateCursor : public file_readonly {
+// The one cursor over a decoded member, whatever its packing: the timing of each read, the trace it belongs to,
+// playback's place for background readers to follow and the class each read is fetched with are kept here once.
+class MemberCursor : public file_readonly {
 public:
-    explicit DeflateCursor(std::shared_ptr<DeflatedMember> member, doujin::ReaderRole role = doujin::ReaderRole::playback) :
+    explicit MemberCursor(std::shared_ptr<MemberReader> member, doujin::ReaderRole role = doujin::ReaderRole::playback) :
         member_(std::move(member)), role_(role) {
         if (role_ == doujin::ReaderRole::playback) membership_.emplace(member_->follow(), 0, member_->size());
     }
@@ -25,8 +27,7 @@ public:
             klass = doujin::follower_class(decision);
         }
         bool from_memory = false;
-        const auto done =
-            member_->read_at(position_, buffer, bytes, abort, nullptr, coalescing_, sequential_, klass, &from_memory);
+        const auto done = member_->read(position_, buffer, bytes, abort, {klass, coalescing_, sequential_}, from_memory);
         timer.done(done, from_memory);
         if (membership_ && done) membership_->played(position_, position_ + done);
         position_ += done;
@@ -48,7 +49,7 @@ public:
     void start_coalescing() { coalescing_ = coalesce_deflate_ranges.get(); }
 
 private:
-    std::shared_ptr<DeflatedMember> member_;
+    std::shared_ptr<MemberReader> member_;
     t_filesize position_ = 0;
     std::atomic<bool> coalescing_{false};
     bool sequential_ = false;
@@ -58,3 +59,4 @@ private:
     std::optional<FollowMembership> membership_;  // after member_: leaves before it is released
     std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
+using DeflateCursor = MemberCursor;

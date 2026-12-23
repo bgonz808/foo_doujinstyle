@@ -1,7 +1,7 @@
 #pragma once
 // Part of component.cpp, included there once (#166): not a standalone header.
 
-class DeflatedMember {
+class DeflatedMember : public MemberReader {
     struct Lane {
         Lane(const doujin::DeflateApi& api, const doujin::ZipMember& entry, const doujin::DeflateCheckpoint* point,
              abort_callback& abort) :
@@ -42,9 +42,12 @@ public:
         resource_->record_saved(tally_);
     }
 
-    std::uint64_t size() const { return entry_.size; }
-    // Playback runs over this member (uncompressed offsets), for background readers to follow.
-    doujin::PlaybackFollow& follow() { return follow_; }
+    std::uint64_t size() const override { return entry_.size; }
+    doujin::PlaybackFollow& follow() override { return follow_; }
+    t_size read(std::uint64_t at, void* to, t_size bytes, abort_callback& abort, const MemberAsk& ask,
+                bool& from_memory) override {
+        return read_at(at, to, bytes, abort, nullptr, ask.playing, ask.sequential, ask.klass, &from_memory);
+    }
     // Lookups, restores, compressed bytes skipped, and distant reads by category (Archive cursor's).
     struct Restores {
         std::uint64_t queries = 0, count = 0, compressed_advance = 0;

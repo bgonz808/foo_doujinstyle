@@ -1175,6 +1175,7 @@ doujin::CheckpointCacheBudget seek_cache_budget{units::mebi{128}};
 constexpr std::size_t lane_window = units::mebi{2};
 constexpr std::size_t member_head_keep = units::kibi{64};
 
+#include "component__member_reader.hpp"
 #include "component__deflated_member.hpp"
 
 struct DeflatedMembers {
@@ -1229,7 +1230,7 @@ file::ptr open_member_cursor(const std::shared_ptr<RangeObject>& resource, const
     case doujin::packing::Kind::deflate:
         return fb2k::service_new<DeflateCursor>(shared_deflated_member(resource, entry, abort), role);
     case doujin::packing::Kind::rar:
-        return fb2k::service_new<RarCursor>(shared_rar_member(resource, entry));
+        return fb2k::service_new<MemberCursor>(shared_rar_member(resource, entry), role);
     }
     throw exception_io_data("This archive member's packing is not read");
 }
