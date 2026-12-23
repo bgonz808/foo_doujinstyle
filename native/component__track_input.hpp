@@ -233,6 +233,13 @@ public:
                         describe_deflated_member(resource, *entry, member_format_, descriptor_path_);
                     }
                 } else {
+                    // Counted apart: the player's own reader unpacks this member, whole, before any audio.
+                    storage_ = doujin::stats::Storage::host_reader;
+                    member_format_ = stats_format();
+                    archive_resource_->stats_context(storage_, member_format_);
+                    console::print(("DoujinStyle: no reader for this member's packing (ZIP method " +
+                                    (entry ? std::to_string(entry->method) : std::string("unknown")) +
+                                    "); the player's archive reader unpacks it").c_str());
                     const auto outer = std::string(archive_prefix) + locator + std::string(zip_container.outer_suffix);
                     pfc::string8 member_path;
                     archive_impl::g_make_unpack_path(member_path, outer.c_str(), descriptor_.member.c_str(),

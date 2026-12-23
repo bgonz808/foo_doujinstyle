@@ -158,7 +158,7 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
-inline constexpr std::array<const char*, 4> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive"};
+inline constexpr std::array<const char*, 5> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive", "Player's reader"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
 inline constexpr std::array<const char*, 21> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
                                                         "Stage", "Headroom", "Cursor", "Paint", "First byte",
