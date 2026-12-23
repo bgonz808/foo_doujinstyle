@@ -225,7 +225,7 @@ private:
                                          L"\x2013 pre-warm used", L"Archive cursor",
                                          L"Caches", L"Live"});
         list(id_stats_host, stats_host, {L"Any host", L"MediaFire", L"MEGA", L"Direct"});
-        list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive", L"Player's reader"});
+        list(id_stats_storage, stats_storage, {L"Any archive", L"ZIP stored", L"ZIP deflated", L"RAR", L"No archive", L"foo_unpack"});
         list(id_stats_format, stats_format, {L"Any format"});
         grow_formats();
         list(id_stats_window, stats_window, {L"Session", L"Recent"});

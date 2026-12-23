@@ -32,7 +32,8 @@ enum class Prior : std::uint8_t { nothing, warm_session, known_start, cached };
 inline constexpr std::size_t categories = 8;
 inline constexpr std::size_t priors = categories;
 enum class Host : std::uint8_t { mediafire, mega, direct };
-// `host_reader`: a member the component has no reader for, unpacked by the player's own archive reader.
+// `host_reader`: a member the component has no reader for, unpacked by foobar2000's built-in archive unpacker
+// (foo_unpack, the "ZIP/GZIP/RAR/7-Zip Reader").
 enum class Storage : std::uint8_t { stored, compressed, rar, plain, host_reader };
 enum class Format : std::uint8_t { flac, mp3, wav, other };
 // Headroom underruns are recorded as failed.
@@ -158,7 +159,7 @@ inline const std::array<const char*, priors>& category_names(Kind kind) {
     return prior_names;
 }
 inline constexpr std::array<const char*, 3> host_names{"MediaFire", "MEGA", "Direct"};
-inline constexpr std::array<const char*, 5> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive", "Player's reader"};
+inline constexpr std::array<const char*, 5> storage_names{"ZIP stored", "ZIP deflated", "RAR", "No archive", "foo_unpack"};
 inline constexpr std::array<const char*, 4> format_names{"FLAC", "MP3", "WAV", "Other"};
 inline constexpr std::array<const char*, 21> kind_names{"Whole file", "CUE track", "Seek", "Next chunk", "Request",
                                                         "Stage", "Headroom", "Cursor", "Paint", "First byte",
