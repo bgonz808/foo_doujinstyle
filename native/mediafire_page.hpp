@@ -103,4 +103,16 @@ inline DownloadLink extract_mediafire_download(std::string_view page, std::strin
     return {href, base, link_policy.empty() ? policy : link_policy};
 }
 
+// Whether an address is a MediaFire share page (`share`) or one of its download hosts.
+inline bool mediafire_index_url(std::string_view url, bool share) {
+    validate_url(url);
+    if (!url.starts_with("https://")) return false;
+    const auto authority = url.substr(8);
+    auto host = lower_ascii(std::string(authority.substr(0, authority.find_first_of("/?"))));
+    if (host.ends_with(":443")) host.resize(host.size() - 4);
+    if (host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-") != host.npos) return false;
+    const bool share_host = host == "mediafire.com" || host == "www.mediafire.com" || host == "m.mediafire.com";
+    return share ? share_host : host.ends_with(".mediafire.com");
+}
+
 } // namespace doujin

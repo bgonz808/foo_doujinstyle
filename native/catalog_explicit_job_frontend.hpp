@@ -5,6 +5,7 @@
 // database commits live in the native Publisher. This frontend issues only
 // bounded requests and converts verified responses to UI notifications.
 #include "catalog_search_frontend.hpp"
+#include "hosts.hpp"
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -134,7 +135,7 @@ inline nlohmann::ordered_json checked_copy(const nlohmann::ordered_json& plan, s
         copy.at("id") <= 0 || !copy.contains("url") ||
         !copy.at("url").is_string() || copy.at("url").get_ref<const std::string&>().size() > 8192 ||
         !copy.contains("host") || !copy.at("host").is_string() ||
-        (copy.at("host") != "mediafire.com" && copy.at("host") != "mega.nz"))
+        !hosts::reads(copy.at("host").get_ref<const std::string&>()))
         throw std::runtime_error("Malformed archive copy identity");
     (void)id;
     return copy;

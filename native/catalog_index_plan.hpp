@@ -2,6 +2,7 @@
 
 #include "archive_job_plan.hpp"
 #include "content_kind.hpp"
+#include "hosts.hpp"
 #include "catalog_sqlite.hpp"
 #include "third_party/json.hpp"
 #include <algorithm>
@@ -24,17 +25,7 @@ inline bool usable(const std::string& url, const std::string& host, const std::s
     if (url.size() > 8192 || offer.size() > 65536) return false;
     const auto record = nlohmann::json::parse(offer, nullptr, false);
     if (!record.is_object()) return false;
-    if (host == "mediafire.com") {
-        // What follows a '#' is not part of a MediaFire file's address (an uploader's file name may hold one).
-        const auto address = url.substr(0, url.find('#'));
-        try { return mediafire_index_url(address, true) || mediafire_index_url(address, false); }
-        catch (const std::exception&) { return false; }
-    }
-    if (host == "mega.nz") {
-        try { (void)parse_mega_link(url); return true; }
-        catch (const std::exception&) { return false; }
-    }
-    return false;
+    return hosts::readable(host, url);
 }
 
 // With `again` (the listener asked for these releases again), what failed lately is due now, not after a day.
@@ -111,7 +102,7 @@ inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_
                              AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
                                              WHERE sheet.key=json_extract(cue.value,'$.path')))
                    )) ELSE c.archive IS NOT NULL END)))
-          AND c.host IN ('mediafire.com','mega.nz')
+          AND c.host IN )SQL" + hosts::families_sql() + R"SQL(
           -- By id, so that only the wanted releases' archives are parsed, not every archive in the catalog.
           AND c.id IN (SELECT rc.copy_id FROM release_copies rc
                        WHERE rc.current=1 AND rc.release_id IN ()SQL") +

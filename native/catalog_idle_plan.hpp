@@ -81,7 +81,7 @@ inline nlohmann::json select(sqlite3* db, int layers, std::int64_t now) {
                        AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
                                        WHERE sheet.key=json_extract(cue.value,'$.path')))))
                ELSE 0 END AS needs_headers
-        FROM copies c WHERE c.host IN ('mediafire.com','mega.nz')
+        FROM copies c WHERE c.host IN )SQL" + hosts::families_sql() + R"SQL(
           AND (c.archive_checked IS NULL OR c.archive_error IS NULL)
           AND EXISTS(SELECT 1 FROM release_copies rc WHERE rc.copy_id=c.id AND rc.current=1)
         ORDER BY c.id
