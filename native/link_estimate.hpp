@@ -86,6 +86,24 @@ inline std::uint64_t reach(const Estimate& estimate, bool new_connection, std::u
     return std::min(end, limit) - at;
 }
 
+
+// What the link itself explains of something that took `requests` requests and `bytes` bytes: each request's wait
+// for its first byte (the first on a new connection when `new_connection`, the rest on the open one), and the bytes
+// at the measured rate. Nothing when the host has no estimate yet. What it does not explain is ours: decoding,
+// waiting on another reader, looking a link up.
+inline std::optional<double> explained_seconds(const Estimate&, bool, unsigned, std::uint64_t) { return std::nullopt; }
+
+// What a start needs in hand so that its audio lasts until more can arrive: the wait for the next request's first
+// byte and for `next_request` bytes of it, a margin, and that much audio at the track's bitrate after its header.
+struct Runway {
+    double wait_seconds;
+    std::uint64_t bytes;
+};
+inline std::optional<Runway> runway(const Estimate&, bool, std::uint32_t, std::uint64_t,
+                                    std::uint64_t = units::kibi{128}, double = 0.5) {
+    return std::nullopt;
+}
+
 class Registry {
 public:
     void record(const std::string& host, const Sample& sample, double weight = Estimate::default_weight) {

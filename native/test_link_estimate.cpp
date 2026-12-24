@@ -66,6 +66,27 @@ int main() {
         constexpr std::uint64_t block = units::kibi{256}, maximum = 2 * mib;
         const Estimate unknown;
         assert(reach(unknown, true, 1000, 38575, block, maximum) == block - 1000);  // to the block's end
+        // What the link explains of a start: each request's wait for its first byte, and the bytes at its rate.
+        assert(!explained_seconds(unknown, true, 3, 1000));
+        Estimate known(1.0);
+        known.record({true, 0.8, 1.0, 1000000});    // a new connection: 0.8 s to the first byte, 1 MB/s
+        known.record({false, 0.2, 0.5, 1000000});   // an open one: 0.2 s, 2 MB/s
+        const auto near = [](std::optional<double> got, double want) { return got && *got > want - 1e-9 && *got < want + 1e-9; };
+        assert(near(explained_seconds(known, true, 0, 0), 0.0));
+        assert(near(explained_seconds(known, true, 1, 0), 0.8));
+        assert(near(explained_seconds(known, false, 1, 0), 0.2));
+        assert(near(explained_seconds(known, true, 3, 500000), 0.8 + 0.2 + 0.2 + 0.5));   // the new connection's rate
+        assert(near(explained_seconds(known, false, 2, 1000000), 0.2 + 0.2 + 0.5));
+        Estimate only_new(1.0);
+        only_new.record({true, 0.8, 1.0, 1000000});
+        assert(near(explained_seconds(only_new, false, 2, 0), 1.6));  // nothing known of an open one: the new one's wait
+        // What a start needs in hand: audio for the wait until more arrives, with a margin, after its header.
+        assert(!runway(unknown, true, 1000, 8000) && !runway(known, true, 0, 8000));
+        const auto cold = runway(known, true, 1000, 8000, 0, 0.5);
+        assert(cold && near(cold->wait_seconds, 0.8) && cold->bytes == 8000 + 125000 * 13 / 10);
+        const auto warm = runway(known, false, 1000, 8000, 0, 0.5);
+        assert(warm && near(warm->wait_seconds, 0.2) && warm->bytes == 8000 + 125000 * 7 / 10);
+        assert(runway(known, false, 1000, 0, 2000000, 0)->bytes == 125000 * 12 / 10);  // 0.2 s and 1 s for the bytes
         Estimate mediafire;
         mediafire.record({true, 0.15, 1.0, 1782579});  // 150 ms to the first byte, 1.7 MiB/s
         assert(reach(mediafire, true, 1000, 38575, block, maximum) == 2 * block - 1000);

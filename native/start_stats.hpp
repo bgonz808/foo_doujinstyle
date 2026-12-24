@@ -195,6 +195,8 @@ struct Start {
     std::array<std::uint32_t, priors> stages{};
     std::uint32_t timeline = 0;  // its timeline in timeline::book() (0: none kept)
     Reader reader = Reader::none;  // in the record's padding
+    // The time the link explains of it (link::explained_seconds), as a time_code; 0: no estimate. In the padding.
+    std::uint8_t explained = 0;
     // The size of what was played, in blocks of 64 KiB rounded up, for its share fetched (policy::Measured); 0: not
     // known. In the record's padding: a start stays 72 bytes.
     std::uint16_t unit_blocks = 0;
@@ -204,6 +206,10 @@ struct Start {
         unit_blocks = static_cast<std::uint16_t>(std::min<std::uint64_t>((size + unit_block - 1) / unit_block, UINT16_MAX));
     }
 };
+
+// A time kept in one byte: sixteen steps to each doubling of milliseconds (about 4% apart), 0 for none.
+inline std::uint8_t time_code(std::uint64_t) { return 0; }
+inline std::uint64_t time_of_code(std::uint8_t) { return 0; }
 
 // A start's time and prior alone (what the zoomable chart draws).
 struct Timed {
