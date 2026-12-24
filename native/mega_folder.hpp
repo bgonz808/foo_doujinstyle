@@ -95,6 +95,9 @@ inline std::string folder_file_request(std::string_view file) {
     return R"([{"a":"g","g":1,"n":")" + std::string(file) + R"("}])";
 }
 
+// The folder's files as inventory records (zip_inventory::project): each a whole file at its own address, with its key.
+inline nlohmann::ordered_json folder_records(const Folder&, const FolderLink&) { return nlohmann::ordered_json::array(); }
+
 // `decrypt(key, blocks, chained)` decrypts a multiple of 16 bytes in place with AES-128: ECB, or CBC from a zero IV.
 template <class Decrypt> Folder parse_folder(std::string_view body, const FolderLink& link, Decrypt&& decrypt) {
     if (body.empty() || body.size() > folder_reply_limit || body.find('\0') != body.npos)

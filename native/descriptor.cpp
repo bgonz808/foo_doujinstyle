@@ -510,7 +510,7 @@ MegaLink parse_mega_link(std::string_view url) {
     if (handle.size() != 8 || key.size() != 43 || handle.find_first_not_of(alphabet) != handle.npos ||
         key.find_first_not_of(alphabet) != key.npos)
         throw std::runtime_error("Expected a single MEGA public file with a valid file key");
-    MegaLink result{std::string(handle), {}};
+    MegaLink result{std::string(handle), {}, {}};
     unsigned pending = 0, bits = 0, offset = 0;
     for (const char ch : key) {
         pending = (pending << 6) | static_cast<unsigned>(alphabet.find(ch));
@@ -522,6 +522,9 @@ MegaLink parse_mega_link(std::string_view url) {
     }
     return result;
 }
+
+bool mega_folder_file_address(std::string_view) { return false; }
+MegaLink mega_file(std::string_view url, std::string_view) { return parse_mega_link(url); }
 
 void validate_archive_url(std::string_view url) {
     if (url.find('#') == url.npos) validate_url(url);
