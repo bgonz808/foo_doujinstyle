@@ -317,9 +317,9 @@ int main() {
         exported.record(file);
         assert(export_rows(exported, "reads") ==
                std::string(export_header) +
-                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\t\t\t\n"
-                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\t\t\t\n"
-                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\t1\t<=1s\t\t\t\n");
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\t\t\t\t\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\t\t\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\t1\t<=1s\t\t\t\t\n");
         // The judgment of a start or a seek: one place holds the levels.
         {
             using namespace doujin::policy;
@@ -375,9 +375,9 @@ int main() {
         late.outcome = Outcome::cancelled;  // never reached audio: no band
         slow.record(late);
         const auto rows = export_rows(slow, "starts");
-        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\n") != rows.npos);
-        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
-        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\n"));
+        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\t\n") != rows.npos);
+        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\texplained\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 
@@ -438,6 +438,25 @@ int main() {
         const auto rows = readers.details(Slice{}, Pick{});
         assert(rows.size() == 1 && rows[0].reader == Reader::decode);
         assert(sizeof(Start) == 72);  // the reader fits the record's padding
+        // A time kept in one byte comes back within a twentieth of itself; none stays none.
+        assert(time_code(0) == 0 && time_of_code(0) == 0);
+        for (const std::uint64_t us : {1'000ULL, 37'000ULL, 500'000ULL, 1'160'000ULL, 5'230'000ULL, 90'000'000ULL}) {
+            const auto back = time_of_code(time_code(us));
+            assert(time_code(us) != 0 && back > us - us / 20 && back < us + us / 20);
+        }
+        assert(time_code(1) == 1 && time_code(UINT64_MAX / 2) == 255);
+        // The statistics file carries what the link explains of a start beside the start's own time.
+        StartLog told;
+        Start with{};
+        with.us = 1'200'000;
+        with.kind = Kind::file_start;
+        with.explained = time_code(800'000);
+        told.record(with);
+        const auto told_rows = export_rows(told, "starts");
+        assert(std::string(export_header).ends_with("\tmark\twhy\tsize\texplained\n"));
+        const auto last = told_rows.substr(told_rows.rfind('\t') + 1);
+        const auto explained = std::stoull(last);
+        assert(explained > 760'000 && explained < 840'000);
     }
     {
         // What a log costs in memory: its records, each track's path once, and its histograms.

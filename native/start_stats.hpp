@@ -195,6 +195,8 @@ struct Start {
     std::array<std::uint32_t, priors> stages{};
     std::uint32_t timeline = 0;  // its timeline in timeline::book() (0: none kept)
     Reader reader = Reader::none;  // in the record's padding
+    // The time the link explains of it (link::explained_seconds), as a time_code; 0: no estimate. In the padding.
+    std::uint8_t explained = 0;
     // The size of what was played, in blocks of 64 KiB rounded up, for its share fetched (policy::Measured); 0: not
     // known. In the record's padding: a start stays 72 bytes.
     std::uint16_t unit_blocks = 0;
@@ -204,6 +206,16 @@ struct Start {
         unit_blocks = static_cast<std::uint16_t>(std::min<std::uint64_t>((size + unit_block - 1) / unit_block, UINT16_MAX));
     }
 };
+
+// A time kept in one byte: twelve steps to each doubling of milliseconds (about 6% apart, to 40 minutes), 0 for none.
+inline std::uint8_t time_code(std::uint64_t us) {
+    if (!us) return 0;
+    const auto steps = std::lround(12.0 * std::log2(static_cast<double>(us) / 1000.0 + 1.0));
+    return static_cast<std::uint8_t>(std::clamp<long>(steps, 1, 255));
+}
+inline std::uint64_t time_of_code(std::uint8_t code) {
+    return code ? static_cast<std::uint64_t>((std::exp2(code / 12.0) - 1.0) * 1000.0) : 0;
+}
 
 // A start's time and prior alone (what the zoomable chart draws).
 struct Timed {
@@ -570,7 +582,7 @@ private:
 };
 
 inline constexpr const char* export_header =
-    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\tpolicy\tband\tmark\twhy\tsize\n";
+    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\tpolicy\tband\tmark\twhy\tsize\texplained\n";
 
 // The whole log as tab-separated rows with raw values (UTF-8), one per start, in recording order.
 inline std::string export_rows(const StartLog& log, std::string_view name) {
@@ -602,7 +614,8 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
                 reference + '\t' + (judged ? policy::version : "") + '\t' +
                 (judged ? policy::band_labels[policy::band(start.us)] : "") + '\t' +
                 policy::level_names[static_cast<std::size_t>(verdict.level)] + '\t' + verdict.why + '\t' +
-                (start.unit_blocks ? std::to_string(start.unit()) : std::string()) + '\n';
+                (start.unit_blocks ? std::to_string(start.unit()) : std::string()) + '\t' +
+                (start.explained ? std::to_string(time_of_code(start.explained)) : std::string()) + '\n';
     });
     return text;
 }

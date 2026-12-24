@@ -778,6 +778,13 @@ private:
                                    kind, outcome, track, requests, bytes};
         // A CUE track is a stretch of its image, whose own size is not known here: its share is not judged.
         start.unit(descriptor_.track_frames ? 0 : played_bytes_);
+        // What the link explains of it, beside what it took: a start on a session it did not find open began on a
+        // new connection.
+        if (archive_resource_ && requests) {
+            const bool fresh = kind != doujin::stats::Kind::seek && !session_reused_;
+            if (const auto seconds = archive_resource_->explained_seconds(fresh, requests, bytes))
+                start.explained = doujin::stats::time_code(static_cast<std::uint64_t>(*seconds * 1e6));
+        }
         // Other is the rest of the start's time.
         if (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) {
             constexpr std::uint64_t most = UINT32_MAX - 1;
