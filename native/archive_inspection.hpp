@@ -289,6 +289,31 @@ inline nlohmann::ordered_json head_probe(CatalogZipRange& reader, std::string_vi
         container["extension_mismatch"] = sniffed.extension_conflict();
     }
     nlohmann::ordered_json result{{"format", format(head)}, {"container", std::move(container)}};
+    if (content::audio(sniffed.kind) && reader.size <= UINT32_MAX) {
+        // One audio file, not an archive: a container of one stored member, the file itself, in the same inventory
+        // schema as ZIP and RAR, so that it is published and played the same way.
+        const auto slash = filename.find_last_of("/\\");
+        const auto name = std::string(slash == filename.npos ? filename : filename.substr(slash + 1));
+        if (!name.empty()) {
+            const auto records = nlohmann::ordered_json::array({{{"filename", name}, {"compress_size", reader.size},
+                {"file_size", reader.size}, {"CRC", 0}, {"header_offset", 0}, {"compress_type", 0}, {"flag_bits", 0},
+                {"encoding", "utf-8"}}});
+            const auto projected = zip_inventory::project(records);
+            for (const auto* key : {"members", "audio_members", "audio", "inventory", "member_types", "unknown_suffixes"})
+                result[key] = projected.at(key);
+            result["artwork"] = projected.at("artwork");
+            result["format"] = std::string(content::whole_file_format);
+            result["archive_bytes"] = reader.size;
+            if (options.headers) {
+                result["audio_probes"] = nlohmann::ordered_json::object();
+                result["audio_probes"][name] = catalog_audio_prefix(head.substr(0, 4096), zip_inventory::suffix(name), reader.size);
+                result["header_probe_pass_complete"] = true;
+                result["cue_sheets"] = nlohmann::ordered_json::object();
+            }
+            result["archive_http"] = stats(reader);
+            return result;
+        }
+    }
     if (sniffed.kind == content::Kind::rar4 || sniffed.kind == content::Kind::rar5) {
         try {
             reader.allow(rar_walk_bytes, rar_walk_requests);

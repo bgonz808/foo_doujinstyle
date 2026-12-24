@@ -56,7 +56,8 @@ struct Descriptor {
     std::string member;
     std::optional<ZipLocator> zip_locator;
     std::optional<MemberAt> member_at;
-    std::string container;  // empty = ZIP (located by name or ZIP locator); "rar" requires member_data
+    // empty = ZIP (located by name or ZIP locator); "rar" requires member_data; "file" = the download is the member
+    std::string container;
     std::optional<MemberCoding> member_coding;  // a compressed "rar" member
     std::optional<MemberData> member_data;
     std::optional<TrackFrames> track_frames;
