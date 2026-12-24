@@ -90,6 +90,9 @@ inline bool readable(std::string_view family, std::string_view url) {
     }
 }
 
+// Whether an address is a file on a host whose link is the file itself (no page, no API): it is asked for as it is.
+inline bool plain_file(std::string_view) { return false; }
+
 // SQL list of the families read, e.g. ('mediafire.com','mega.nz'); the values are this table's constants, never input.
 inline std::string families_sql() {
     std::string out = "(";
