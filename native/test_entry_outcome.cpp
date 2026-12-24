@@ -78,6 +78,26 @@ int main() {
     assert(outcome::of(db, 99).kind == Kind::retry);                  // not known at all
 
     // The line the worker writes for one, and its reading; text that would break the line is made plain.
+    // An archive whose music is in an archive inside it says so, and names it: one, or how many.
+    release(db, 12, true, nullptr);
+    copy(db, 120, 12, "mediafire.com",
+         R"({"format":"zip","audio_members":0,"inventory":[{"path":"Album/inner disc.rar","kind":"archive","suffix":".rar"},
+             {"path":"readme.txt","kind":"other"}]})", nullptr);
+    assert(outcome::of(db, 12).kind == Kind::gone);
+    assert(outcome::of(db, 12).reason == "its music is in an archive inside its archive (inner disc.rar), which is not opened");
+    release(db, 13, true, nullptr);
+    copy(db, 130, 13, "mediafire.com",
+         R"({"format":"rar","rar":{"inventory":[{"path":"a.zip","kind":"archive"},{"path":"b.zip","kind":"archive"}]}})", nullptr);
+    assert(outcome::of(db, 13).reason == "its music is in 2 archives inside its archive, which are not opened");
+    // A download that is one audio file, not an archive, says what it is.
+    release(db, 14, true, nullptr);
+    copy(db, 140, 14, "mediafire.com", R"({"format":"unknown","container":{"kind":"flac"},"archive_bytes":44850079})", nullptr);
+    assert(outcome::of(db, 14).kind == Kind::gone);
+    assert(outcome::of(db, 14).reason == "its download is one audio file (flac), not an archive, which is not read yet");
+    release(db, 15, true, nullptr);
+    copy(db, 150, 15, "mediafire.com", R"({"format":"unknown","container":{"kind":"unknown"}})", nullptr);
+    assert(outcome::of(db, 15).reason == "its download is of a kind that is not known");
+
     const auto line = outcome::line(6, {Kind::gone, "its archive is a 7z\tfile\n"});
     assert(line.front() == outcome::mark && line.find('\n') == line.npos);
     const auto read = outcome::read(line);
