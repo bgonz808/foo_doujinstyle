@@ -157,9 +157,7 @@ inline nlohmann::ordered_json link(const nlohmann::ordered_json& offer_record) {
     // must agree with the destination, preventing poisoned catalog links.
     const auto actual = discovery::offer_host(url);
     if (actual != hostname) throw std::runtime_error("Offer hostname mismatch");
-    std::string family = hostname;
-    if (hostname == "www.mediafire.com" || hostname.ends_with(".mediafire.com")) family = "mediafire.com";
-    else if (hostname == "mega.nz" || hostname.ends_with(".mega.nz") || hostname == "mega.co.nz") family = "mega.nz";
+    const auto family = hosts::family(hostname);
     return {{"source", offer_record[0]}, {"offer", offer}, {"url", std::string(mediafire_without_fragment(url, actual))},
             {"destination", destination_key(url, actual)}, {"host", family}};
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hosts.hpp"
 #include "site_discovery.hpp"
 
 namespace doujin::discovery {
@@ -77,11 +78,7 @@ inline std::string offer_location(const std::string& action, const OfferResponse
     // is asked for over plain http.
     if (lower_ascii(target.substr(0, 7)) == "http://") {
         const auto named = lower_ascii(target.substr(7, target.find_first_of("/?#", 7) - 7));
-        for (const std::string_view host : {"mediafire.com", "www.mediafire.com", "mega.nz", "www.mega.nz", "mega.co.nz"})
-            if (named == host) {
-                target.insert(4, "s");
-                break;
-            }
+        if (hosts::https_only_name(named)) target.insert(4, "s");
     }
     if (lower_ascii(target.substr(0, 8)) != "https://")
         throw std::runtime_error("Unexpected download offer destination");

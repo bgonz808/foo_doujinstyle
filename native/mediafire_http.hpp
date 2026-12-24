@@ -21,17 +21,6 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-inline bool mediafire_index_url(std::string_view url, bool share) {
-    validate_url(url);
-    if (!url.starts_with("https://")) return false;
-    const auto authority = url.substr(8);
-    auto host = lower_ascii(std::string(authority.substr(0, authority.find_first_of("/?"))));
-    if (host.ends_with(":443")) host.resize(host.size() - 4);
-    if (host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-") != host.npos) return false;
-    const bool share_host = host == "mediafire.com" || host == "www.mediafire.com" || host == "m.mediafire.com";
-    return share ? share_host : host.ends_with(".mediafire.com");
-}
-
 // Explicit provider families, not a generic wildcard or suffix substring.
 inline ContentRange check_mediafire_range(std::string_view range, std::string_view encoding,
     std::string_view content_length, std::uint64_t start, std::uint64_t length, bool suffix) {

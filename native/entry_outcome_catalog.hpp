@@ -2,6 +2,7 @@
 // Why a release has no tracks, read from the catalog.
 #include "catalog_ingest.hpp"
 #include "entry_outcome.hpp"
+#include "hosts.hpp"
 
 namespace doujin::entry_outcome {
 
@@ -24,7 +25,7 @@ inline Outcome of(sqlite3* db, std::int64_t release) {
     while (next(copies.get())) {
         any = true;
         const auto host = text(copies.get(), 0);
-        if (host != "mediafire.com" && host != "mega.nz") {
+        if (!hosts::reads(host)) {
             if (!gone) gone = Outcome{Kind::gone, "it is kept on " + (host.empty() ? std::string("a host") : host) + ", which is not read"};
             continue;
         }
