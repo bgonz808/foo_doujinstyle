@@ -36,4 +36,49 @@ int main(int argc, char** argv) {
     // site's own icon.
     assert(dates::referrer(15234) == "https://doujinstyle.com/?p=page&type=1&id=15234");
     assert(dates::referrer(0) == "https://doujinstyle.com/");
+
+    // A release the site has no picture for is kept in the catalog with when the site said so.
+    namespace absent = dates::absent;
+    const std::int64_t day = 86400, now = 2'000'000'000;
+    assert(!absent::recent(db.get(), 1722, now));
+    absent::mark(db.get(), 1722, now - 2 * day);
+    assert(absent::recent(db.get(), 1722, now) && !absent::recent(db.get(), 1723, now));
+    // How long is the listener's to set, and applies to what is already kept; a time after now is not held.
+    assert(absent::recent(db.get(), 1722, now, doujin::picture_absence::days(30)));
+    assert(!absent::recent(db.get(), 1722, now, doujin::picture_absence::days(1)));
+    assert(!absent::recent(db.get(), 1722, now + 8 * day));
+    assert(!absent::recent(db.get(), 1722, now - 3 * day));
+    absent::mark(db.get(), 1722, now);
+    assert(absent::recent(db.get(), 1722, now, doujin::picture_absence::days(1)));
+
+    // Marker files written before the catalog held this are taken in with their own dates, and left where they are:
+    // nothing is asked of the site again because the record moved.
+    namespace fs = std::filesystem;
+    const auto markers = folder / "picture-absent-markers";
+    fs::remove_all(markers);
+    fs::create_directories(markers);
+    const auto file_time = [](std::int64_t ago) { return fs::file_time_type::clock::now() - std::chrono::seconds(ago); };
+    const auto real_now = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    doujin::picture_absence::mark(markers / "2164.none");
+    fs::last_write_time(markers / "2164.none", file_time(3 * day));
+    doujin::picture_absence::mark(markers / "3094.none");
+    fs::last_write_time(markers / "3094.none", file_time(40 * day));
+    doujin::picture_absence::mark(markers / "1350.none");
+    fs::last_write_time(markers / "1350.none", file_time(-2 * day));  // dated after now: not believed
+    doujin::picture_absence::mark(markers / "1722.none");
+    fs::last_write_time(markers / "1722.none", file_time(5 * day));
+    absent::mark(db.get(), 1722, real_now - day);                     // the catalog already says more
+    doujin::picture_absence::mark(markers / "cover.none");
+    doujin::picture_absence::mark(markers / "77.jpg");
+    assert(absent::adopt(db.get(), markers, real_now) == 2);
+    assert(absent::recent(db.get(), 2164, real_now) && !absent::recent(db.get(), 2164, real_now, doujin::picture_absence::days(2)));
+    assert(!absent::recent(db.get(), 3094, real_now) && absent::recent(db.get(), 3094, real_now, doujin::picture_absence::days(60)));
+    assert(!absent::recent(db.get(), 1350, real_now, doujin::picture_absence::days(365)));
+    assert(absent::recent(db.get(), 1722, real_now, doujin::picture_absence::days(2)));
+    assert(!absent::recent(db.get(), 77, real_now));
+    assert(absent::adopt(db.get(), markers, real_now) == 0);          // a second time takes nothing
+    assert(fs::is_regular_file(markers / "2164.none"));
+    assert(absent::adopt(db.get(), folder / "no-such-folder", real_now) == 0);
+    fs::remove_all(markers);
 }

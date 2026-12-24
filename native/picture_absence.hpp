@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <string_view>
 #ifdef _WIN32
@@ -48,6 +49,24 @@ inline bool recent(const std::filesystem::path& file, std::chrono::hours within 
     if (error) return false;
     const auto age = std::filesystem::file_time_type::clock::now() - written;
     return age >= decltype(age)::zero() && age < within;
+#endif
+}
+
+// When a file was last written, in seconds since 1970; nothing for no such file.
+inline std::optional<std::int64_t> written(const std::filesystem::path& file) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &data) || (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return std::nullopt;
+    const auto ticks = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+    return static_cast<std::int64_t>(ticks / 10000000) - 11644473600LL;  // 1601 to 1970
+#else
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(file, error)) return std::nullopt;
+    const auto at = std::filesystem::last_write_time(file, error);
+    if (error) return std::nullopt;
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::clock_cast<std::chrono::system_clock>(at).time_since_epoch()).count();
 #endif
 }
 

@@ -1,9 +1,11 @@
 #pragma once
 // What the site said of each picture when it was last fetched, so that asking again can be answered "not modified".
 #include "catalog_ingest.hpp"
+#include "picture_absence.hpp"
 #include "site_links.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -56,5 +58,14 @@ inline std::string conditions(const Known& held) {
 inline std::string referrer(std::int64_t release) {
     return release > 0 ? discovery::release_url(release) : std::string(discovery::origin) + "/";
 }
+
+
+// A release the site said it has no picture for, and when (seconds since 1970): kept in the catalog beside the
+// dates. It holds when the site answered, never when to ask again, so a changed setting applies to what is kept.
+namespace absent {
+inline bool recent(sqlite3*, std::int64_t, std::int64_t, std::chrono::hours = picture_absence::kept) { return false; }
+inline void mark(sqlite3*, std::int64_t, std::int64_t) {}
+inline std::size_t adopt(sqlite3*, const std::filesystem::path&, std::int64_t) { return 0; }
+}  // namespace absent
 
 }  // namespace doujin::picture_dates
