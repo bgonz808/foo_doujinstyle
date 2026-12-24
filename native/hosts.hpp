@@ -42,6 +42,18 @@ inline bool mega_link(std::string_view url) {
 }
 inline constexpr Name mediafire_names[] = {{"mediafire.com", true}};
 inline constexpr std::string_view mediafire_web[] = {"mediafire.com", "www.mediafire.com"};
+// One file directly below a host name, over https: "https://<name>/<file>", nothing more.
+inline bool file_below(std::string_view url, std::string_view name) {
+    validate_url(url);
+    constexpr std::string_view scheme = "https://";
+    if (!url.starts_with(scheme)) return false;
+    url.remove_prefix(scheme.size());
+    if (!url.starts_with(name) || url.size() < name.size() + 2 || url[name.size()] != '/') return false;
+    const auto file = url.substr(name.size() + 1);
+    return file.find_first_of("/?#") == file.npos;
+}
+inline bool catbox_link(std::string_view url) { return file_below(url, "files.catbox.moe"); }
+inline constexpr Name catbox_names[] = {{"files.catbox.moe", false}};
 inline constexpr Name mega_names[] = {{"mega.nz", true}, {"mega.co.nz", false}};
 inline constexpr std::string_view mega_web[] = {"mega.nz", "www.mega.nz", "mega.co.nz"};
 }  // namespace detail
@@ -51,12 +63,13 @@ inline constexpr Host table[] = {
     {"mediafire.com", "MediaFire", detail::mediafire_names, detail::mediafire_web, Resolve::share_page, Ranges::header,
      Decode::none},
     {"mega.nz", "MEGA", detail::mega_names, detail::mega_web, Resolve::api, Ranges::address, Decode::mega},
+    {"files.catbox.moe", "catbox", detail::catbox_names, {}, Resolve::link, Ranges::header, Decode::none},
 };
 
 namespace detail {
 // Whether a link is one we can read, row for row with the table. Kept apart from it, so that code that only asks
 // which hosts are read does not need the link rules' own code.
-inline constexpr bool (*links[])(std::string_view url) = {mediafire_link, mega_link};
+inline constexpr bool (*links[])(std::string_view url) = {mediafire_link, mega_link, catbox_link};
 static_assert(std::size(links) == std::size(table));
 }  // namespace detail
 
@@ -88,6 +101,18 @@ inline bool readable(std::string_view family, std::string_view url) {
     } catch (const std::exception&) {
         return false;
     }
+}
+
+// Whether an address is a file on a host whose link is the file itself (no page, no API): it is asked for as it is.
+inline bool plain_file(std::string_view url) {
+    for (std::size_t row = 0; row < std::size(table); ++row)
+        if (table[row].resolve == Resolve::link) {
+            try {
+                if (detail::links[row](url)) return true;
+            } catch (const std::exception&) {
+            }
+        }
+    return false;
 }
 
 // SQL list of the families read, e.g. ('mediafire.com','mega.nz'); the values are this table's constants, never input.

@@ -16,7 +16,7 @@ int main() {
     // What is read, by family.
     assert(of("mediafire.com") && of("mega.nz") && !of("drive.google.com") && !of("www.mediafire.com") && !of(""));
     assert(of("mediafire.com")->label == std::string_view("MediaFire") && of("mega.nz")->label == std::string_view("MEGA"));
-    assert(reads("mediafire.com") && reads("mega.nz") && !reads("files.catbox.moe"));
+    assert(reads("mediafire.com") && reads("mega.nz") && !reads("example.com"));
 
     // Whether a link of a family is one we can read: the family's own rule.
     assert(readable("mediafire.com", "https://www.mediafire.com/file/abc/x.zip/file"));
@@ -31,8 +31,27 @@ int main() {
     assert(!readable("mediafire.com", "not a url"));
 
     // The lists the catalog's queries are written with come from the table, in the order copies are tried.
-    assert(families_sql() == "('mediafire.com','mega.nz')");
-    assert(order_sql("c.host") == "CASE c.host WHEN 'mediafire.com' THEN 0 WHEN 'mega.nz' THEN 1 ELSE 2 END");
+    assert(families_sql() == "('mediafire.com','mega.nz','files.catbox.moe')");
+    assert(order_sql("c.host") ==
+           "CASE c.host WHEN 'mediafire.com' THEN 0 WHEN 'mega.nz' THEN 1 WHEN 'files.catbox.moe' THEN 2 ELSE 3 END");
+
+    // A host whose link is the file itself is a row of data: its name, and nothing to resolve or decode.
+    assert(family("files.catbox.moe") == "files.catbox.moe" && reads("files.catbox.moe"));
+    assert(family("catbox.moe") == "catbox.moe" && family("evil.files.catbox.moe") == "evil.files.catbox.moe");
+    assert(of("files.catbox.moe")->resolve == Resolve::link && of("files.catbox.moe")->ranges == Ranges::header &&
+           of("files.catbox.moe")->decode == Decode::none);
+    assert(readable("files.catbox.moe", "https://files.catbox.moe/abc123.zip"));
+    assert(!readable("files.catbox.moe", "http://files.catbox.moe/abc123.zip"));
+    assert(!readable("files.catbox.moe", "https://files.catbox.moe/"));
+    assert(!readable("files.catbox.moe", "https://files.catbox.moe/a/b.zip"));
+    assert(!readable("files.catbox.moe", "https://files.catbox.moe/abc123.zip?x=1"));
+    assert(!readable("files.catbox.moe", "https://files.catbox.moe.example.com/abc123.zip"));
+    assert(!readable("files.catbox.moe", "https://user@files.catbox.moe/abc123.zip"));
+    assert(!readable("mediafire.com", "https://files.catbox.moe/abc123.zip"));
+    // Such an address is asked for as it is; a host with a page or an API in front of its files is not.
+    assert(plain_file("https://files.catbox.moe/abc123.zip") && !plain_file("https://files.catbox.moe/a/b.zip"));
+    assert(!plain_file("https://www.mediafire.com/file/abc/x.zip/file") && !plain_file("https://example.com/abc123.zip"));
+    assert(!plain_file("https://download99.mediafire.com/abc/x.zip") && !plain_file("not a url"));
 
     // A link written as plain http to a host name we read is the same address over https; no other is.
     assert(https_only_name("mediafire.com") && https_only_name("www.mediafire.com") && https_only_name("mega.nz") &&
