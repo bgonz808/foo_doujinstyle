@@ -2,6 +2,7 @@
 // The hosts we read, one row each (#161). What the rest of the code asks of a host it asks here.
 #include "descriptor.hpp"
 #include "mediafire_page.hpp"
+#include "mega_folder.hpp"
 
 #include <array>
 #include <iterator>
@@ -37,6 +38,7 @@ inline bool mediafire_link(std::string_view url) {
     return mediafire_index_url(address, true) || mediafire_index_url(address, false);
 }
 inline bool mega_link(std::string_view url) {
+    if (mega::is_folder_link(url)) return true;  // a folder, or a folder or file inside one
     (void)parse_mega_link(url);
     return true;
 }

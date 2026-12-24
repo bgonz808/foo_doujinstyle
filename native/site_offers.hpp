@@ -175,14 +175,7 @@ inline bool inspectable_offer(std::string_view url, const nlohmann::ordered_json
             family_host[family_host.size() - domain.size() - 1] == '.');
     };
     if (is_family("mediafire.com")) return host == family_host;
-    if (is_family("mega.nz") || is_family("mega.co.nz")) {
-        try {
-            parse_mega_link(url);
-            return true;
-        } catch (const std::runtime_error&) {
-            return false;
-        }
-    }
+    if (is_family("mega.nz") || is_family("mega.co.nz")) return hosts::readable("mega.nz", url);
     return !is_family("drive.google.com") && !is_family("drive.usercontent.google.com") &&
         !offer.at("format_hint").is_null();
 }

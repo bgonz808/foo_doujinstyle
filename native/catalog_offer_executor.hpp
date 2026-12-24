@@ -172,7 +172,7 @@ inline std::string status(const nlohmann::ordered_json& offer_record, const nloh
     const auto readable = index_plan::usable(url, family, offer_record.at(1).dump());
     if (family == "mega.nz") {
         if (url.find("/folder/") != url.npos || url.find("#F!") != url.npos)
-            return "Found MEGA folder link (use Open release)";
+            return readable ? "Found MEGA folder (eligible for indexing)" : "Found MEGA folder link (use Open release)";
         return readable ? "Found MEGA public file (eligible for archive indexing)" :
             "Found MEGA link without a supported public file URL and key (use Open release)";
     }

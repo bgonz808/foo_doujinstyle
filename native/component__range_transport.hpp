@@ -402,12 +402,15 @@ private:
     }
 
     void resolve_mega(abort_callback& abort) {
-        const auto link = as_io([&] { return doujin::parse_mega_link(url_); });
+        // A file inside a folder is asked for through the folder, by its key from the track file.
+        const auto link = as_io([&] { return doujin::mega_file(url_, doujin::member_keys::of(url_)); });
         HttpResponse response;
         response.trace = true;
         response.trace_context = "MEGA public file";
-        response.url = "https://g.api.mega.co.nz/cs?id=" + std::to_string(GetTickCount64());
-        const auto body = R"([{"a":"g","p":")" + link.handle + R"(","g":1,"ssl":2}])";
+        response.url = "https://g.api.mega.co.nz/cs?id=" + std::to_string(GetTickCount64()) +
+                       (link.folder.empty() ? std::string() : "&n=" + link.folder);
+        const auto body = std::string(R"([{"a":"g",")") + (link.folder.empty() ? "p" : "n") + R"(":")" + link.handle +
+                          R"(","g":1,"ssl":2}])";
         open({}, L"Content-Type: application/json\r\nAccept-Encoding: identity\r\n",
              abort, response, false, body);
         if (response.status != 200) throw exception_io_data(("MEGA public API returned HTTP " +

@@ -451,19 +451,22 @@ public:
             if (!value.empty()) add_text(key, value);
         };
         const auto either = [](const nlohmann::ordered_json& left, const nlohmann::ordered_json& right) -> const nlohmann::ordered_json& { return truthy(left) ? left : right; };
-        add_text("URL", reference_url(url));
+        // A member that is a file of its own (a host folder's file) is at its own address.
+        const auto own_address = text(get(item, "address"));
+        add_text("URL", reference_url(own_address.empty() ? url : own_address));
         add("REFERRER", get(release_, "url"));
         add_text("MEMBER", member);
         const auto raw = text(get(get(item, "zip_name"), "raw"));
         const auto method = get(item, "zip_method");
         const auto& bytes = get(item, "uncompressed_bytes");
         const auto& packed = get(item, "compressed_bytes");
-        if (const auto format = text(get(archive_, "format")); format == "rar" || format == "file") {
+        if (const auto format = text(get(archive_, "format")); format == "rar" || format == "file" || format == "folder") {
             // No central directory to search at playback: publish the member's exact data location, and how it
             // is packed when it is. A download that is one audio file ("file") is its own only member.
             const auto place = rar_place(item);
             if (!place) return {};
-            add_text("ARCHIVE_CONTAINER", format);
+            add_text("ARCHIVE_CONTAINER", format == "folder" ? std::string_view("file") : format);
+            optional("MEMBER_KEY", text(get(item, "key")));
             add_text("MEMBER_DATA", format_member_data(place->data));
             if (place->coding) add_text("MEMBER_CODING", format_member_coding(*place->coding));
         } else if (!raw.empty() && decode_hex(raw) != member && (method == 0 || method == 8) &&

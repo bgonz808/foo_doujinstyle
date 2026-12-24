@@ -71,10 +71,12 @@ inline constexpr ArchiveFormat archive_formats[] = {
 
 // A download that is one audio file, not an archive, is kept as a container of one member: the file itself.
 inline constexpr std::string_view whole_file_format = "file";
+// A host's folder of files is kept as a container whose members are those files, each at its own address.
+inline constexpr std::string_view host_folder_format = "folder";
 inline bool audio(Kind kind) { return kind >= Kind::flac && kind <= Kind::tta; }
 
 inline bool publishable_catalog_format(std::string_view format) {
-    if (format == whole_file_format) return true;
+    if (format == whole_file_format || format == host_folder_format) return true;
     for (const auto& entry : archive_formats) if (entry.publishable && entry.catalog_format == format) return true;
     return false;
 }
@@ -89,10 +91,12 @@ inline std::string publishable_list(char open, char quote, char close) {
         if (out.size() > 1) out += ',';
         out += quoted;
     }
-    out += ',';
-    out += quote;
-    out += whole_file_format;
-    out += quote;
+    for (const auto format : {whole_file_format, host_folder_format}) {
+        out += ',';
+        out += quote;
+        out += format;
+        out += quote;
+    }
     return out + close;
 }
 }  // namespace detail

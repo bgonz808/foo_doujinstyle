@@ -523,12 +523,55 @@ MegaLink parse_mega_link(std::string_view url) {
     return result;
 }
 
-bool mega_folder_file_address(std::string_view) { return false; }
-MegaLink mega_file(std::string_view url, std::string_view) { return parse_mega_link(url); }
+namespace {
+constexpr std::string_view mega_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+bool mega_handle(std::string_view text) { return text.size() == 8 && text.find_first_not_of(mega_alphabet) == text.npos; }
+
+// "https://mega.nz/folder/<folder>#<key>/file/<file>": the folder's handle and the file's, or nothing.
+std::optional<std::pair<std::string_view, std::string_view>> mega_folder_file_parts(std::string_view url) {
+    const auto hash = url.find('#');
+    if (hash == url.npos) return {};
+    const auto share = url.substr(0, hash);
+    std::string_view folder;
+    for (const std::string_view origin : {"https://mega.nz/folder/", "https://www.mega.nz/folder/", "https://mega.co.nz/folder/",
+                                          "https://www.mega.co.nz/folder/"})
+        if (share.starts_with(origin)) folder = share.substr(origin.size());
+    const auto rest = url.substr(hash + 1);
+    constexpr std::string_view mark = "/file/";
+    if (!mega_handle(folder) || rest.size() != 22 + mark.size() + 8 || rest.substr(22, mark.size()) != mark ||
+        rest.substr(0, 22).find_first_not_of(mega_alphabet) != rest.npos || !mega_handle(rest.substr(22 + mark.size())))
+        return {};
+    return std::pair{folder, rest.substr(22 + mark.size())};
+}
+}  // namespace
+
+bool mega_folder_file_address(std::string_view url) { return mega_folder_file_parts(url).has_value(); }
+
+MegaLink mega_file(std::string_view url, std::string_view key) {
+    const auto parts = mega_folder_file_parts(url);
+    if (!parts) {
+        if (!key.empty()) throw std::runtime_error("A MEGA public file's link holds its own key");
+        return parse_mega_link(url);
+    }
+    if (key.size() != 43 || key.find_first_not_of(mega_alphabet) != key.npos)
+        throw std::runtime_error("A file inside a MEGA folder needs its key");
+    MegaLink result{std::string(parts->second), {}, std::string(parts->first)};
+    unsigned pending = 0, bits = 0, offset = 0;
+    for (const char ch : key) {
+        pending = (pending << 6) | static_cast<unsigned>(mega_alphabet.find(ch));
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            result.key[offset++] = static_cast<unsigned char>(pending >> bits);
+        }
+    }
+    if (offset != result.key.size()) throw std::runtime_error("A file inside a MEGA folder needs its key");
+    return result;
+}
 
 void validate_archive_url(std::string_view url) {
     if (url.find('#') == url.npos) validate_url(url);
-    else parse_mega_link(url);
+    else if (!mega_folder_file_address(url)) parse_mega_link(url);
 }
 
 ContentRange mega_range(std::string_view header, std::uint64_t size) {
@@ -735,6 +778,12 @@ Descriptor parse_descriptor(std::string_view text) {
                 throw std::runtime_error("unsupported archive container");
             result.container = value;
         }
+        else if (key == "MEMBER_KEY") {
+            if (!result.member_key.empty() || value.empty() || value.size() > 128 ||
+                value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != value.npos)
+                throw std::runtime_error("invalid member key");
+            result.member_key = value;
+        }
         else if (key == "MEMBER_DATA") {
             if (result.member_data) throw std::runtime_error("duplicate member data");
             result.member_data = parse_member_data(value);
@@ -771,6 +820,10 @@ Descriptor parse_descriptor(std::string_view text) {
     // A download that is one audio file is its own member: from its first byte, not packed, never part of a CUE image.
     if (result.container == "file" && (result.member_data->offset != 0 || result.member_coding || result.track_frames))
         throw std::runtime_error("a whole file starts at its first byte and is not packed");
+    // What a host needs besides the address belongs to a whole file; a MEGA folder's file cannot be read without it.
+    if (!result.member_key.empty() && result.container != "file") throw std::runtime_error("a member key belongs to a whole file");
+    if (mega_folder_file_address(result.url) && result.member_key.empty())
+        throw std::runtime_error("a file inside a MEGA folder needs its key");
     // A stored member's packed bytes are its bytes; a compressed one says how it is packed.
     if (result.member_coding && !result.member_data) throw std::runtime_error("member coding requires member data");
     if (result.member_data && !result.member_coding && result.member_data->packed_size != result.member_data->size)

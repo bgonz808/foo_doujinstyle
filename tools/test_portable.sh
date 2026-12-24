@@ -220,6 +220,8 @@ timed member_packing_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" 
 timed member_packing_run build-linux/test_member_packing
 timed picture_absence_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_picture_absence.cpp -o build-linux/test_picture_absence
 timed picture_absence_run build-linux/test_picture_absence
+timed member_keys_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_member_keys.cpp -o build-linux/test_member_keys
+timed member_keys_run build-linux/test_member_keys
 timed flac_frames_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_frames.cpp -o build-linux/test_flac_frames
 timed flac_frames_run build-linux/test_flac_frames
 timed flac_seek_points_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_flac_seek_points.cpp -o build-linux/test_flac_seek_points

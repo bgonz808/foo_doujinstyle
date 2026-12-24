@@ -25,7 +25,11 @@ int main() {
     // What follows a '#' is not part of a MediaFire file's address.
     assert(readable("mediafire.com", "https://www.mediafire.com/file/abc/x%20#1.zip/file"));
     const std::string mega = "https://mega.nz/file/PublicID#" + std::string(43, 'A');
-    assert(readable("mega.nz", mega) && !readable("mega.nz", "https://mega.nz/folder/FolderID#" + std::string(22, 'A')));
+    assert(readable("mega.nz", mega));
+    // A MEGA folder is read too: the folder, or a folder or a file inside it.
+    const std::string folder = "https://mega.nz/folder/FolderID#" + std::string(22, 'A');
+    assert(readable("mega.nz", folder) && readable("mega.nz", folder + "/folder/SubSubID") &&
+           readable("mega.nz", folder + "/file/FileFile") && !readable("mega.nz", "https://mega.nz/folder/FolderID"));
     assert(!readable("mega.nz", "https://mega.nz/file/PublicID"));
     assert(!readable("drive.google.com", "https://drive.google.com/file/d/abc/view"));
     assert(!readable("mediafire.com", "not a url"));
