@@ -485,10 +485,12 @@ public:
         return chosen;
     }
 
+    // `stepped_back`: the reader jumped back to here; the first byte it may read (fetch_gate.hpp, step_back_start).
     std::size_t read_at(std::uint64_t at, void* output, std::size_t requested, abort_callback& abort,
                         std::size_t read_ahead = block_size, std::uint64_t end_limit = UINT64_MAX,
                         std::size_t exact_range_limit = stream_block_size,
-                        doujin::ReadClass klass = doujin::ReadClass::metadata) {
+                        doujin::ReadClass klass = doujin::ReadClass::metadata,
+                        std::optional<std::uint64_t> stepped_back = std::nullopt) {
         read_ahead = sized_window(read_ahead, klass);
         // Steady playback reads that had to wait are next-chunk samples; cache hits are not.
         const auto asked = Clock::now();
@@ -536,8 +538,9 @@ public:
                 if (count) g_read_effort = std::max(g_read_effort, 1);  // another read fetched it meanwhile
                 source = &g_read_tally.joined;
                 if (!count) {
+                    // Only the read that jumped back reaches back; what follows it reads on.
                     count = fetch_and_copy(at, limit, read_ahead, exact_range_limit, dst + written,
-                                           wanted - written, abort, klass);
+                                           wanted - written, abort, klass, written ? std::nullopt : stepped_back);
                     source = nullptr;
                 }
             }
@@ -880,7 +883,8 @@ private:
 
     std::size_t fetch_and_copy(std::uint64_t at, std::uint64_t limit, std::size_t read_ahead, std::size_t exact_range_limit,
                                unsigned char* out, std::size_t wanted, abort_callback& abort,
-                               doujin::ReadClass klass = doujin::ReadClass::metadata) {
+                               doujin::ReadClass klass = doujin::ReadClass::metadata,
+                               std::optional<std::uint64_t> stepped_back = std::nullopt) {
         // Healing: transient failures (timeouts, resets, 429/5xx, truncated bodies) get bounded,
         // abortable retries; changed, forbidden or missing archives stay fatal. Bytes an
         // interrupted attempt received are kept, so a retry serves them and fetches the rest.
@@ -909,7 +913,11 @@ private:
             if (at < tail_.first) end = std::min(end, tail_.first - 1);
             {
                 std::lock_guard lock(cache_mutex_);
+                const auto asked_end = end;
                 std::tie(start, end) = spans_.trim(at, start, end);
+                // A step back that stops at held bytes: reach back for the next one, to what is not held before it.
+                if (stepped_back && end < asked_end && start == at)
+                    start = spans_.trim(at, doujin::step_back_start(at, end + 1, *stepped_back), end).first;
                 in_flight_.emplace_back(start, end);
             }
             const struct InFlight {

@@ -55,7 +55,9 @@ public:
                     resource_->stream_reader(this, at, sequential, klass, start_ + length_, 0, count);
                 const auto before = g_read_tally;
                 const auto got = resource_->read_at(at, output + written, count, abort, window,
-                                                    start_ + length_, stream_block_size, klass);
+                                                    start_ + length_, stream_block_size, klass,
+                                                    move == 2 && role_ == doujin::ReaderRole::playback
+                                                        ? std::optional<std::uint64_t>(start_) : std::nullopt);
                 tally_.cached += g_read_tally.cached - before.cached;
                 tally_.joined += g_read_tally.joined - before.joined;
                 tally_.total += g_read_tally.total - before.total;

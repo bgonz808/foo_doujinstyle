@@ -83,8 +83,12 @@ inline std::uint64_t fetch_start(std::uint64_t at, std::uint64_t read_ahead, Rea
 // it: its next step is likely a smaller one, further back still. The request then begins as far before the read as
 // the gap it fills is long, at most `step_back_most`, and never before `floor` (the file's or member's first byte),
 // so that the next step back is already held. `held_from`: the first byte held after the read.
-inline constexpr std::uint64_t step_back_most = 512 * 1024;
-inline std::uint64_t step_back_start(std::uint64_t at, std::uint64_t, std::uint64_t) { return at; }
+inline constexpr std::uint64_t step_back_most = 524'288;  // 512 KiB
+inline std::uint64_t step_back_start(std::uint64_t at, std::uint64_t held_from, std::uint64_t floor) {
+    if (held_from <= at || at <= floor) return at;
+    const auto back = std::min({held_from - at, step_back_most, at - floor});
+    return at - back;
+}
 
 class FetchGate {
 public:
