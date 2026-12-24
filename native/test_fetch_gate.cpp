@@ -79,6 +79,14 @@ int main() {
            143 * mib + 77);
     assert(fetch_start(10 * block + 5, 2048 * kib, ReadClass::streaming, block) == 10 * block);
     assert(fetch_start(10 * block + 5, 256 * kib, ReadClass::background, block) == 10 * block);
+    // A step back that lands just before held bytes reaches as far back again as the gap it fills, so that the next,
+    // smaller step back is already held; at most step_back_most, and never before the file's first byte.
+    using doujin::step_back_start;
+    assert(step_back_start(7'411'541, 8'127'707, 0) == 7'411'541 - doujin::step_back_most);   // a gap of 716 KiB: capped
+    assert(step_back_start(7'283'151, 7'411'541, 0) == 7'283'151 - (7'411'541 - 7'283'151));   // a gap of 128 KiB: as far again
+    assert(step_back_start(1000, 3000, 0) == 0 && step_back_start(1000, 3000, 500) == 500);    // not before its first byte
+    assert(step_back_start(1000, 3000, 1000) == 1000);
+    assert(step_back_start(5000, 5000, 0) == 5000 && step_back_start(5000, 4000, 0) == 5000);  // nothing held after it
     assert(fetch_start(10 * block + 5, 0, ReadClass::streaming, block) == 10 * block + 5);  // exact read
     assert(class_read_ahead(ReadClass::metadata, 50 * mib) == 0);
     assert(class_read_ahead(ReadClass::streaming, 2048 * kib) == 2048 * kib);
