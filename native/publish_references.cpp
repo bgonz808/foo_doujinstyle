@@ -1845,6 +1845,19 @@ private:
     Emit emit_;
     std::chrono::hours keep_;  // how long a kept picture, or the site's "none", stands before the site is asked again
     std::mutex lock_;
+    static std::int64_t unix_now() {
+        return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+    // Marker files from before the catalog held this are taken in with their dates, once; a catalog that is busy is
+    // tried again at the next picture. Called with file_lock_ held.
+    void adopt_markers() {
+        if (adopted_ || !dates_) return;
+        try {
+            doujin::picture_dates::absent::adopt(dates_->get(), root_, unix_now());
+            adopted_ = true;
+        } catch (const std::exception&) {}
+    }
+    bool adopted_ = false;
     std::mutex file_lock_;  // also guards dates_
     std::optional<decltype(doujin::connect(std::string{}, 0))> dates_;
     std::condition_variable ready_;
@@ -1888,7 +1901,15 @@ private:
                 bool ready = doujin::picture_absence::recent(target, keep_);
                 // The site said lately that it has no picture for this release: it is not asked again yet.
                 const auto none = root_ / doujin::picture_absence::marker(std::to_string(item.id));
-                absent = item.id && !ready && doujin::picture_absence::recent(none, keep_);
+                // The catalog says so; the marker file still does for the player, which does not read the catalog.
+                if (item.id && !ready) {
+                    std::lock_guard files(file_lock_);
+                    adopt_markers();
+                    absent = doujin::picture_absence::recent(none, keep_);
+                    try {
+                        absent = absent || (dates_ && doujin::picture_dates::absent::recent(dates_->get(), item.id, unix_now(), keep_));
+                    } catch (const std::exception&) {}  // the catalog is busy: the marker file has spoken
+                }
                 if (absent && !doujin::site_ledger::file().empty())
                     doujin::site_ledger::append(doujin::site_ledger::file(), doujin::site_ledger::not_asked(
                         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
@@ -1914,6 +1935,9 @@ private:
                     if (item.id && response.value("status", 0) == 404) {
                         std::lock_guard files(file_lock_);
                         doujin::picture_absence::mark(none);
+                        try {
+                            if (dates_) doujin::picture_dates::absent::mark(dates_->get(), item.id, unix_now());
+                        } catch (const std::exception&) {}  // taken in from the marker file later
                         absent = true;
                     }
                     if (held && response.value("status", 0) == 304) {
