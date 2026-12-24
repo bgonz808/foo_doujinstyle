@@ -317,9 +317,9 @@ int main() {
         exported.record(file);
         assert(export_rows(exported, "reads") ==
                std::string(export_header) +
-                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\t\t\t\n"
-                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\t\t\t\n"
-                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\t1\t<=1s\t\t\t\n");
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\t\t\t\t\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\t\t\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\t1\t<=1s\t\t\t\t\n");
         // The judgment of a start or a seek: one place holds the levels.
         {
             using namespace doujin::policy;
@@ -375,9 +375,9 @@ int main() {
         late.outcome = Outcome::cancelled;  // never reached audio: no band
         slow.record(late);
         const auto rows = export_rows(slow, "starts");
-        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\n") != rows.npos);
-        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
-        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\n"));
+        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\t\n") != rows.npos);
+        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\texplained\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 

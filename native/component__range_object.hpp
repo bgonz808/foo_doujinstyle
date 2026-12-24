@@ -175,6 +175,11 @@ public:
         return estimate.first_byte(true);
     }
 
+    // What this host's link explains of something that took these requests and bytes (link_estimate.hpp).
+    std::optional<double> explained_seconds(bool new_connection, unsigned requests, std::uint64_t bytes) const {
+        return doujin::link::explained_seconds(doujin::link::registry().estimate(reuse_key()), new_connection, requests, bytes);
+    }
+
     std::filesystem::path checkpoint_directory(const doujin::ZipMember& entry) const {
         if (etag_.size() < 2 || etag_.front() != L'"' || etag_.back() != L'"') return {};
         // ETag is an opaque HTTP revision identifier. Encode UTF-16 into

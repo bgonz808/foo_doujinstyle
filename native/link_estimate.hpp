@@ -91,7 +91,19 @@ inline std::uint64_t reach(const Estimate& estimate, bool new_connection, std::u
 // for its first byte (the first on a new connection when `new_connection`, the rest on the open one), and the bytes
 // at the measured rate. Nothing when the host has no estimate yet. What it does not explain is ours: decoding,
 // waiting on another reader, looking a link up.
-inline std::optional<double> explained_seconds(const Estimate&, bool, unsigned, std::uint64_t) { return std::nullopt; }
+inline std::optional<double> explained_seconds(const Estimate& estimate, bool new_connection, unsigned requests,
+                                               std::uint64_t bytes) {
+    if (!requests) return 0.0;
+    auto open = estimate.first_byte(false);
+    auto fresh = estimate.first_byte(true);
+    if (!open) open = fresh;
+    if (!fresh) fresh = open;
+    auto rate = estimate.throughput(new_connection);
+    if (!rate) rate = estimate.throughput(!new_connection);
+    if (!open || !fresh) return std::nullopt;
+    const auto waits = (new_connection ? *fresh : *open) + (requests - 1) * *open;
+    return waits + (rate && *rate > 0 ? static_cast<double>(bytes) / *rate : 0.0);
+}
 
 // What a start needs in hand so that its audio lasts until more can arrive: the wait for the next request's first
 // byte and for `next_request` bytes of it, a margin, and that much audio at the track's bitrate after its header.
@@ -99,9 +111,12 @@ struct Runway {
     double wait_seconds;
     std::uint64_t bytes;
 };
-inline std::optional<Runway> runway(const Estimate&, bool, std::uint32_t, std::uint64_t,
-                                    std::uint64_t = units::kibi{128}, double = 0.5) {
-    return std::nullopt;
+inline std::optional<Runway> runway(const Estimate& estimate, bool new_connection, std::uint32_t kbps, std::uint64_t header,
+                                    std::uint64_t next_request = units::kibi{128}, double margin_seconds = 0.5) {
+    const auto wait = explained_seconds(estimate, new_connection, 1, next_request);
+    if (!wait || !kbps) return std::nullopt;
+    const auto audio = static_cast<double>(kbps) * 1000.0 / 8.0 * (*wait + margin_seconds);
+    return Runway{*wait, header + static_cast<std::uint64_t>(audio)};
 }
 
 class Registry {

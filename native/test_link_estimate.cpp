@@ -86,7 +86,8 @@ int main() {
         assert(cold && near(cold->wait_seconds, 0.8) && cold->bytes == 8000 + 125000 * 13 / 10);
         const auto warm = runway(known, false, 1000, 8000, 0, 0.5);
         assert(warm && near(warm->wait_seconds, 0.2) && warm->bytes == 8000 + 125000 * 7 / 10);
-        assert(runway(known, false, 1000, 0, 2000000, 0)->bytes == 125000 * 12 / 10);  // 0.2 s and 1 s for the bytes
+        const auto far = runway(known, false, 1000, 0, 2000000, 0);  // 0.2 s and 1 s for the bytes
+        assert(far && far->bytes == 125000 * 12 / 10);
         Estimate mediafire;
         mediafire.record({true, 0.15, 1.0, 1782579});  // 150 ms to the first byte, 1.7 MiB/s
         assert(reach(mediafire, true, 1000, 38575, block, maximum) == 2 * block - 1000);
