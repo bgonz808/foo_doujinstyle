@@ -340,16 +340,25 @@ int main() {
             assert(level({.us = 100, .bytes = 60 * mib, .unit = 100 * mib}) == Level::error);
             assert(level({.us = 100, .bytes = std::uint64_t{921'600}, .unit = mib}) == Level::fine);   // most of a small track, but little
             assert(level({.us = 100, .bytes = 60 * mib}) == Level::fine);                  // size not known: not judged on it
+            // The amount itself, whatever share it is: a large image hides a large fetch.
+            assert(level({.us = 100, .bytes = 4 * mib, .unit = 400 * mib}) == Level::fine);
+            assert(level({.us = 100, .bytes = 5 * mib, .unit = 400 * mib}) == Level::warning);
+            assert(level({.us = 100, .bytes = 17 * mib, .unit = 400 * mib}) == Level::error);
+            assert(std::string_view(judge({.us = 100, .bytes = 17 * mib}).why) == "over 16 MiB fetched");  // size not known
+            // All of it fetched (nine tenths or more) is an error with a name of its own, to be counted.
+            assert(std::string_view(judge({.us = 100, .bytes = 19 * mib, .unit = 20 * mib}).why) == "all of it fetched");
+            assert(std::string_view(judge({.us = 100, .bytes = 12 * mib, .unit = 20 * mib}).why) == "over half of it fetched");
+            assert(std::string_view(judge({.us = 100, .bytes = 30 * mib, .unit = 20 * mib}).why) == "all of it fetched");
             // Requests: many, and many small ones.
-            assert(level({.us = 100, .requests = 7, .bytes = 7 * mib}) == Level::fine);
-            assert(level({.us = 100, .requests = 8, .bytes = 8 * mib}) == Level::warning);
-            assert(level({.us = 100, .requests = 20, .bytes = 20 * mib}) == Level::error);
+            assert(level({.us = 100, .requests = 7, .bytes = 3 * mib}) == Level::fine);
+            assert(level({.us = 100, .requests = 8, .bytes = 3 * mib}) == Level::warning);
+            assert(level({.us = 100, .requests = 20, .bytes = 3 * mib}) == Level::error);
             assert(level({.us = 100, .seek = true, .requests = 3, .bytes = 3 * mib}) == Level::warning);
-            assert(level({.us = 100, .seek = true, .requests = 8, .bytes = 8 * mib}) == Level::error);
+            assert(level({.us = 100, .seek = true, .requests = 8, .bytes = 3 * mib}) == Level::error);
             assert(std::string_view(judge({.us = 100, .requests = 9, .bytes = std::uint64_t{82'944}}).why) == "very small requests");
             assert(level({.us = 100, .requests = 9, .bytes = std::uint64_t{368'640}}) == Level::warning);
             // The worst rule decides, and says why.
-            const auto both = judge({.us = 700'000, .requests = 25, .bytes = 25 * mib});
+            const auto both = judge({.us = 700'000, .requests = 25, .bytes = 3 * mib});
             assert(both.level == Level::error && std::string_view(both.why) == "too many requests");
             assert(std::string_view(level_names[static_cast<std::size_t>(Level::warning)]) == "warning");
         }
