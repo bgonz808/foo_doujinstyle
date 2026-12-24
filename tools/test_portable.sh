@@ -323,6 +323,7 @@ linked_test cache_usage
 linked_test checkpoint_index build-linux/checkpoint-index
 linked_test deflate_stream
 linked_test failure_report
+linked_test hosts
 linked_test idle_gate
 linked_test mediafire_download_policy
 linked_test mega_filename
