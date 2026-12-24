@@ -65,9 +65,28 @@ private:
                 return;
             }
             written_ = generation;
+            // The timelines kept for its starts and seeks, beside it: "<name>.timelines.txt".
+            const auto timelines = doujin::stats::export_timelines(doujin::start_log, "starts", [](std::uint32_t id) {
+                const auto trace = doujin::timeline::book().find(id);
+                return trace ? std::optional<std::string>(trace->text()) : std::nullopt;
+            });
+            const auto beside = timelines_name(path);
+            {
+                std::ofstream file(beside + L".tmp", std::ios::binary | std::ios::trunc);
+                file.write(timelines.data(), static_cast<std::streamsize>(timelines.size()));
+                if (!file) return;
+            }
+            if (!MoveFileExW((beside + L".tmp").c_str(), beside.c_str(), MOVEFILE_REPLACE_EXISTING))
+                DeleteFileW((beside + L".tmp").c_str());
             prune(folder);
         } catch (...) {
         }
+    }
+
+    // "session-<n>.tsv" -> "session-<n>.timelines.txt"
+    static std::wstring timelines_name(const std::wstring& statistics) {
+        const auto dot = statistics.rfind(L'.');
+        return statistics.substr(0, dot == std::wstring::npos ? statistics.size() : dot) + L".timelines.txt";
     }
 
     static void prune(const std::wstring& folder) {
@@ -81,7 +100,10 @@ private:
         FindClose(search);
         std::sort(names.begin(), names.end());
         constexpr std::size_t kept = 10;
-        for (std::size_t at = 0; at + kept < names.size(); ++at) DeleteFileW((folder + L"\\" + names[at]).c_str());
+        for (std::size_t at = 0; at + kept < names.size(); ++at) {
+            DeleteFileW((folder + L"\\" + names[at]).c_str());
+            DeleteFileW(timelines_name(folder + L"\\" + names[at]).c_str());
+        }
     }
 
     std::wstring name_;

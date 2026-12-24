@@ -588,7 +588,19 @@ inline constexpr const char* export_header =
 // The timelines kept for a log's starts and seeks, as text: each under a line "<log> <n><TAB><kind><TAB><value>"
 // that names its row of the statistics file (export_rows counts rows the same way), and a blank line after.
 // `find(id)` gives a timeline's text (start_timeline.hpp, Trace::text), or nothing when it is no longer kept.
-template <class Find> std::string export_timelines(const StartLog&, std::string_view, Find&&) { return {}; }
+template <class Find> std::string export_timelines(const StartLog& log, std::string_view name, Find&& find) {
+    std::string text;
+    std::size_t n = 0;
+    log.visit([&](const Start& start, std::string_view) {
+        ++n;
+        if (!start.timeline) return;
+        const auto found = find(start.timeline);
+        if (!found) return;
+        text += std::string(name) + ' ' + std::to_string(n) + '\t' + kind_names[static_cast<std::size_t>(start.kind)] +
+                '\t' + std::to_string(start.us) + '\n' + *found + '\n';
+    });
+    return text;
+}
 
 inline std::string export_rows(const StartLog& log, std::string_view name) {
     static constexpr std::array<const char*, 3> outcomes{"completed", "cancelled", "failed"};
