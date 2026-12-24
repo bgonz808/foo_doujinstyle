@@ -69,6 +69,10 @@ inline constexpr ArchiveFormat archive_formats[] = {
     {"rar", ".rar", "rar", Kind::rar5, true}, {"7z", ".7z", "7z", Kind::seven_zip, false},
 };
 
+// A download that is one audio file, not an archive, is kept as a container of one member: the file itself.
+inline constexpr std::string_view whole_file_format = "file";
+inline bool audio(Kind) { return false; }
+
 inline bool publishable_catalog_format(std::string_view format) {
     for (const auto& entry : archive_formats) if (entry.publishable && entry.catalog_format == format) return true;
     return false;
