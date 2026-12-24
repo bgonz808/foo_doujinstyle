@@ -936,7 +936,9 @@ private:
             try {
                 g_fetch_attempt = attempt;
                 record_value(doujin::stats::Kind::window, reason, end - start + 1, 0);
-                auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, window,
+                // A step back that reached back asks for more than its window: the reply may be as long as was asked.
+                const auto most = std::max<std::size_t>(window, static_cast<std::size_t>(end - start + 1));
+                auto [range, bytes] = fetch("bytes=" + std::to_string(start) + "-" + std::to_string(end), abort, most,
                                             doujin::range_retry::timeouts(attempt, doujin::range_retry::max_attempts));
                 g_fetch_attempt = 1;
                 if (range.first != start || range.last != end)
