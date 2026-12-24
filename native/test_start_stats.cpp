@@ -457,6 +457,27 @@ int main() {
         const auto last = told_rows.substr(told_rows.rfind('\t') + 1);
         const auto explained = std::stoull(last);
         assert(explained > 760'000 && explained < 840'000);
+        // The timelines kept for starts and seeks are written out by the row they belong to.
+        StartLog traced;
+        Start plain_start{};
+        plain_start.us = 100;
+        plain_start.kind = Kind::file_start;
+        traced.record(plain_start);                // row 1: no timeline
+        Start sought{};
+        sought.us = 5'670'000;
+        sought.kind = Kind::seek;
+        sought.timeline = 7;
+        traced.record(sought);                     // row 2
+        Start gone{};
+        gone.us = 200;
+        gone.kind = Kind::seek;
+        gone.timeline = 9;                         // row 3: its timeline is no longer kept
+        traced.record(gone);
+        const auto timelines = export_timelines(traced, "starts", [](std::uint32_t id) {
+            return id == 7 ? std::optional<std::string>("+0.000 s\t0.9 s\tstream from byte 100\n") : std::nullopt;
+        });
+        assert(timelines == "starts 2\tSeek\t5670000\n+0.000 s\t0.9 s\tstream from byte 100\n\n");
+        assert(export_rows(traced, "starts").find("starts\t2\tSeek\t") != std::string::npos);
     }
     {
         // What a log costs in memory: its records, each track's path once, and its histograms.
