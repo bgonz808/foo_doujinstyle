@@ -679,26 +679,12 @@ public:
             bool mega = false;
             if (doujin::mega::is_folder_link(url)) {
                 mega = true;
-                opened = open_mega_folder(url);
-            } else if ((url.starts_with("https://mega.nz/") || url.starts_with("https://www.mega.nz/") ||
-                 url.starts_with("https://mega.co.nz/") || url.starts_with("https://www.mega.co.nz/"))) {
-                mega = true;
-                opened = open_mega_zip(args);
+                opened = open_mega_folder(url, request.value("headers", false));
             } else {
-                if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
-                if (doujin::hosts::plain_file(url)) {
-                    args["plain"] = true;
-                } else if (doujin::mediafire_index_url(url, true)) {
-                    const auto resolved = mediafire_->resolve({{"url", url}, {"referrer", request.value("referrer", "")}});
-                    if (resolved.at("status") != 200)
-                        throw std::runtime_error("MediaFire archive link resolution failed: HTTP " + std::to_string(resolved.at("status").get<unsigned>()));
-                    args["url"] = resolved.at("url");
-                    args["referrer"] = resolved.value("referrer", "");
-                    args["policy"] = resolved.value("policy", "");
-                } else if (!doujin::mediafire_index_url(url, false)) {
-                    throw std::runtime_error("Unsupported archive inspection destination");
-                }
-                opened = open_mediafire_zip(args);
+                auto file = open_host_file(url, request.value("referrer", ""));
+                mega = file.mega;
+                opened = open_remote_zip(args, std::move(file.fetch), file.name);
+                if (zip_) active_zip_ = mega ? ZipProvider::mega : ZipProvider::mediafire;
             }
             if (opened.is_null()) throw std::runtime_error("Archive reader unavailable");
             nlohmann::ordered_json report;
@@ -1333,7 +1319,6 @@ private:
 
     ZipProvider active_zip_ = ZipProvider::none;
     std::unique_ptr<doujin::CatalogZipRange> zip_;
-    std::unique_ptr<doujin::mega::WindowsCipher> mega_cipher_;
 
     nlohmann::ordered_json open_remote_zip(const nlohmann::ordered_json& args, doujin::CatalogFetch fetch, std::string filename = {}) {
         zip_.reset();
@@ -1367,12 +1352,19 @@ private:
         return result;
     }
 
-    nlohmann::ordered_json open_mediafire_zip(const nlohmann::ordered_json& args) {
+    // A file at a host, opened for ranges the host's own way (hosts.hpp): the archive reader and the reading of a
+    // whole file's start both go through `fetch`.
+    struct HostFile {
+        doujin::CatalogFetch fetch;
+        std::string name;   // when the host said it on opening
+        bool mega = false;
+        unsigned opening_requests = 0;  // asked of the host before any range
+    };
+
+    // A file asked for by a Range header: at a MediaFire download host, or (`plain`) at a host whose link is the file.
+    HostFile ranged_file(std::string url, std::string referrer, std::string policy, bool plain) {
         if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
-        mega_cipher_.reset();
-        // `plain`: a host whose link is the file itself; the same reader, asked of that host.
-        auto result = open_remote_zip(args, [this, url = args.at("url").get<std::string>(),
-            referrer = args.value("referrer", ""), policy = args.value("policy", ""), plain = args.value("plain", false)]
+        return {[this, url = std::move(url), referrer = std::move(referrer), policy = std::move(policy), plain]
             (auto offset, auto length, const auto& validator) {
                 auto range = mediafire_->range_bytes(url, referrer, policy, offset, length, validator, plain);
                 if (range.status != 206)
@@ -1380,14 +1372,71 @@ private:
                         " range returned HTTP " + std::to_string(range.status) + "; response body skipped");
                 return doujin::CatalogRangeReply{range.span, std::move(range.body), std::move(range.etag),
                                                 std::move(range.modified), std::move(range.disposition)};
-            });
+            }, {}, false, 0};
+    }
+
+    // A MEGA file: a public file by its link, or a folder's file by its address and key. MEGA's API is sent the
+    // file's handle (and the folder's) only; never a key.
+    HostFile mega_file(const std::string& url, const std::string& key) {
+        const auto link = doujin::mega_file(url, key);
+        if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
+        const auto api_url = "https://g.api.mega.co.nz/cs?id=" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+            (link.folder.empty() ? std::string() : "&n=" + link.folder);
+        const auto body = nlohmann::ordered_json::array(
+            {{{"a", "g"}, {link.folder.empty() ? "p" : "n", link.handle}, {"g", 1}, {"ssl", 2}}}).dump();
+        const auto [status, api_reply] = mediafire_->json_request(api_url, body, 65536);
+        if (status != 200) throw std::runtime_error("MEGA public-file API returned HTTP " + std::to_string(status));
+        auto file = doujin::mega::parse_public_file(api_reply);
+        const auto cipher = std::make_shared<doujin::mega::WindowsCipher>(link);
+        auto name = cipher->decrypt_filename(file.attributes);
+        // Range responses are unauthenticated until the whole-file MEGA MAC is checked;
+        // inspect only bounded metadata and verify ZIP CRC on complete members.
+        return {[this, cipher, file = std::move(file)](auto offset, auto length, const std::string& validator) {
+                if (!validator.empty()) throw std::runtime_error("MEGA range cannot use an HTTP validator");
+                const auto first = offset.value_or(file.size - std::min<std::uint64_t>(file.size, length));
+                const auto amount = static_cast<std::size_t>(std::min<std::uint64_t>(length, file.size - first));
+                auto response = mediafire_->mega_storage_range(file, first, amount);
+                cipher->decrypt(first, response.body);
+                return doujin::CatalogRangeReply{{first, first + amount - 1, file.size},
+                                                 std::move(response.body), "", "", ""};
+            }, std::move(name), true, 1};
+    }
+
+    // Any file we read, by its address as the catalog keeps it: the host table says how.
+    HostFile open_host_file(const std::string& url, const std::string& referrer, const std::string& key = {}) {
+        if (url.starts_with("https://mega.nz/") || url.starts_with("https://www.mega.nz/") ||
+            url.starts_with("https://mega.co.nz/") || url.starts_with("https://www.mega.co.nz/"))
+            return mega_file(url, key);
+        if (doujin::hosts::plain_file(url)) return ranged_file(url, {}, {}, true);
+        if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
+        if (doujin::mediafire_index_url(url, true)) {
+            const auto resolved = mediafire_->resolve({{"url", url}, {"referrer", referrer}});
+            if (resolved.at("status") != 200)
+                throw std::runtime_error("MediaFire archive link resolution failed: HTTP " +
+                                         std::to_string(resolved.at("status").get<unsigned>()));
+            auto file = ranged_file(resolved.at("url").get<std::string>(), resolved.value("referrer", ""),
+                                    resolved.value("policy", ""), false);
+            file.opening_requests = 1;
+            return file;
+        }
+        if (!doujin::mediafire_index_url(url, false)) throw std::runtime_error("Unsupported archive inspection destination");
+        return ranged_file(url, referrer, {}, false);
+    }
+
+    nlohmann::ordered_json open_mediafire_zip(const nlohmann::ordered_json& args) {
+        // `plain`: a host whose link is the file itself; the same reader, asked of that host.
+        auto result = open_remote_zip(args, ranged_file(args.at("url").get<std::string>(), args.value("referrer", ""),
+                                                        args.value("policy", ""), args.value("plain", false)).fetch);
         if (zip_) active_zip_ = ZipProvider::mediafire;
         return result;
     }
 
+    static constexpr std::size_t folder_start_limit = 64;  // audio files of one folder whose starts are read in one pass
+
     // A MEGA folder: its listing as a container whose members are its files, each whole at its own address.
     // Only the folder's handle is sent; the key after '#' never is.
-    nlohmann::ordered_json open_mega_folder(const std::string& url) {
+    nlohmann::ordered_json open_mega_folder(const std::string& url, bool headers) {
         const auto link = doujin::mega::parse_folder_link(url);
         if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
         const auto api_url = "https://g.api.mega.co.nz/cs?id=" +
@@ -1404,44 +1453,43 @@ private:
         for (const auto* key : {"members", "audio_members", "audio", "inventory", "member_types", "unknown_suffixes", "artwork"})
             result[key] = projected.at(key);
         if (folder.unreadable) result["unreadable_members"] = folder.unreadable;
-        // Each file's start is read when it is played; none is asked for here. Saying so for each keeps the folder
-        // from being listed again for want of them.
+        // The start of each audio file, read as an archive member's is: its length, its tags and its seek table come
+        // from it. Each is a file of its own, opened the host's way; one that cannot be read says why and is read
+        // when it is played. Every file has an entry, so the folder is not listed again for want of one.
+        unsigned requests = 1;
+        std::uint64_t fetched = reply.size();
         result["audio_probes"] = nlohmann::ordered_json::object();
-        for (const auto& member : projected.at("inventory"))
-            if (member.value("kind", std::string()) == "audio_candidate")
-                result["audio_probes"][member.at("path").get<std::string>()] = {{"prefix_status", "read when played"}};
+        std::size_t read = 0;
+        for (const auto& member : projected.at("inventory")) {
+            if (member.value("kind", std::string()) != "audio_candidate") continue;
+            const auto path = member.at("path").get<std::string>();
+            if (!headers || read >= folder_start_limit) {
+                result["audio_probes"][path] = {{"prefix_status", "read when played"}};
+                continue;
+            }
+            ++read;
+            try {
+                const auto file = open_host_file(member.at("address").get<std::string>(), {}, member.value("key", std::string()));
+                const auto size = member.at("uncompressed_bytes").get<std::uint64_t>();
+                const auto start = file.fetch(std::uint64_t{0}, static_cast<std::size_t>(std::min<std::uint64_t>(size, 4096)), {});
+                requests += file.opening_requests + 1;
+                fetched += start.body.size();
+                result["audio_probes"][path] = doujin::catalog_audio_prefix(
+                    start.body, doujin::zip_inventory::suffix(path), size);
+            } catch (const std::runtime_error& error) {
+                result["audio_probes"][path] = {{"prefix_status", error.what()}};
+            }
+        }
         result["header_probe_pass_complete"] = true;
         result["cue_sheets"] = nlohmann::ordered_json::object();
-        result["archive_http"] = {{"requests", 1}, {"body_bytes", reply.size()}};
+        result["archive_http"] = {{"requests", requests}, {"body_bytes", fetched}};
         return result;
     }
 
     nlohmann::ordered_json open_mega_zip(const nlohmann::ordered_json& args) {
-        // MEGA API sends the public file HANDLE only; never transmit the fragment key.
-        const auto link = doujin::parse_mega_link(args.at("url").get<std::string>());
-        if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
-        const auto api_url = "https://g.api.mega.co.nz/cs?id=" +
-            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-        const auto body = nlohmann::ordered_json::array({{{"a", "g"}, {"p", link.handle}, {"g", 1}, {"ssl", 2}}}).dump();
-        const auto [status, api_reply] = mediafire_->json_request(api_url, body, 65536);
-        if (status != 200) throw std::runtime_error("MEGA public-file API returned HTTP " + std::to_string(status));
-        auto file = doujin::mega::parse_public_file(api_reply);
-        auto cipher = std::make_unique<doujin::mega::WindowsCipher>(link);
-        const auto name = cipher->decrypt_filename(file.attributes);
-        mega_cipher_ = std::move(cipher);
         // Same validated ZIP reader and probe limits used for MediaFire.
-        // Range responses are unauthenticated until the whole-file MEGA MAC is checked;
-        // inspect only bounded metadata and verify ZIP CRC on complete members.
-        auto result = open_remote_zip(args, [this, file = std::move(file)]
-            (auto offset, auto length, const std::string& validator) {
-                if (!validator.empty()) throw std::runtime_error("MEGA range cannot use an HTTP validator");
-                const auto first = offset.value_or(file.size - std::min<std::uint64_t>(file.size, length));
-                const auto amount = static_cast<std::size_t>(std::min<std::uint64_t>(length, file.size - first));
-                auto response = mediafire_->mega_storage_range(file, first, amount);
-                mega_cipher_->decrypt(first, response.body);
-                return doujin::CatalogRangeReply{{first, first + amount - 1, file.size},
-                                                 std::move(response.body), "", "", ""};
-            }, name);
+        auto file = mega_file(args.at("url").get<std::string>(), {});
+        auto result = open_remote_zip(args, std::move(file.fetch), file.name);
         if (zip_) active_zip_ = ZipProvider::mega;
         return result;
     }
