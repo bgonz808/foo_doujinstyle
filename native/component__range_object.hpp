@@ -1026,7 +1026,7 @@ private:
                                       doujin::trace_duration(seconds - first_byte).c_str(), rate / 1048576.0);
                         phases = transfer + phases;
                     }
-                    if (g_stage_trace)
+                    if (timeline_pending())
                         timeline_event(asked, Clock::now() - asked,
                                        key + " request " + (range ? *range : std::string{}) + " \xc2\xb7 " +
                                        std::to_string(bytes) + " B \xc2\xb7 " + (fresh ? "new" : "reused") +
