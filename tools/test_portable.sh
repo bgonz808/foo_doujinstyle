@@ -326,6 +326,7 @@ linked_test failure_report
 linked_test idle_gate
 linked_test mediafire_download_policy
 linked_test mega_filename
+linked_test mega_folder
 linked_test mega_mac
 linked_test mega_public
 linked_test mega_transfer
