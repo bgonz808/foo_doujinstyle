@@ -318,17 +318,46 @@ struct StageTrace {
 };
 thread_local StageTrace* g_stage_trace = nullptr;
 
-// One event in the pending start's timeline on this thread (none outside a start).
+// The pending seek's trace, for what other threads do for it: foobar2000's playback read-ahead reads the file on a
+// thread of its own, where no trace is current. The lock guards it and every event added through it.
+std::mutex g_seek_trace_lock;
+std::atomic<StageTrace*> g_seek_trace{nullptr};
+void follow_seek(StageTrace* trace) noexcept {
+    const std::lock_guard lock(g_seek_trace_lock);
+    g_seek_trace.store(trace, std::memory_order_relaxed);
+}
+// After this returns no other thread adds to `trace`.
+void unfollow_seek(const StageTrace* trace) noexcept {
+    const std::lock_guard lock(g_seek_trace_lock);
+    if (g_seek_trace.load(std::memory_order_relaxed) == trace) g_seek_trace.store(nullptr, std::memory_order_relaxed);
+}
+// Whether an event would be kept: a start or seek pending on this thread, or a seek pending that others read for.
+bool timeline_pending() noexcept { return g_stage_trace || g_seek_trace.load(std::memory_order_relaxed); }
+
+// One event in the pending start's or seek's timeline (none outside one). From a thread with no trace of its own it
+// goes to the pending seek's, marked as another thread's.
 void timeline_event(std::chrono::steady_clock::time_point at, std::chrono::steady_clock::duration took,
                     std::string what) noexcept {
-    auto* trace = g_stage_trace;
-    if (!trace || trace->began == std::chrono::steady_clock::time_point{}) return;
     try {
         const auto us = [](auto span) {
             return static_cast<std::uint64_t>(std::max<std::int64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(span).count(), 0));
         };
-        trace->events.add(us(at - trace->began), us(took), std::move(what));
+        if (auto* trace = g_stage_trace) {
+            if (trace->began == std::chrono::steady_clock::time_point{}) return;
+            // The pending seek's own thread adds under the lock too: another thread may be adding to it.
+            if (trace == g_seek_trace.load(std::memory_order_relaxed)) {
+                const std::lock_guard guard(g_seek_trace_lock);
+                trace->events.add(us(at - trace->began), us(took), std::move(what));
+            } else {
+                trace->events.add(us(at - trace->began), us(took), std::move(what));
+            }
+            return;
+        }
+        const std::lock_guard guard(g_seek_trace_lock);
+        auto* trace = g_seek_trace.load(std::memory_order_relaxed);
+        if (!trace || trace->began == std::chrono::steady_clock::time_point{}) return;
+        trace->events.add(us(at - trace->began), us(took), "(read-ahead) " + what);
     } catch (...) {
     }
 }

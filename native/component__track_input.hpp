@@ -66,6 +66,7 @@ public:
     TrackInput(TrackInput&&) = delete;
     TrackInput& operator=(TrackInput&&) = delete;
     ~TrackInput() {
+        unfollow_seek(&seek_stage_);
         if (sampling_) PlayingSampler::get().decoder_stopped();
         try {
             release_kept_track();
@@ -380,6 +381,7 @@ public:
                     // Start log: a seek served from cache, or one a checkpoint restore made direct.
                     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(PlaybackClock::now() - started).count();
                     const bool cached = archive_resource_ && archive_resource_->range_count() == ranges;
+                    unfollow_seek(&seek_stage_);
                     seek_stage_.work->close();
                     record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, restored != 0, true),
                                  doujin::stats::Kind::seek, doujin::stats::Outcome::completed, ranges, bytes);
@@ -507,9 +509,11 @@ public:
         if (budgeted_source_.is_valid() && budgeted_source_->can_seek()) budgeted_source_->permit_playback_reads();
         finish_unfinished_seek();
         seek_trace_.reset();
+        unfollow_seek(&seek_stage_);
         seek_stage_.work->close();
         seek_stage_ = {};
         seek_stage_.began = std::chrono::steady_clock::now();
+        if (playback_ && archive_resource_) follow_seek(&seek_stage_);  // what the read-ahead thread fetches for it
         const StageScope tracing(playback_ && archive_resource_ ? &seek_stage_ : nullptr);
         const auto started = PlaybackClock::now();
         if (playback_) doujin::host_trace::emit("component.decoder.seek.begin");
@@ -854,6 +858,7 @@ private:
         const auto ranges = seek_trace_->ranges;
         const auto bytes = seek_trace_->bytes;
         seek_trace_.reset();
+        unfollow_seek(&seek_stage_);
         seek_stage_.work->close();
         record_start(static_cast<std::uint64_t>(us), doujin::stats::prior_of(cached, false, true), doujin::stats::Kind::seek,
                      doujin::stats::Outcome::cancelled, ranges, bytes);
