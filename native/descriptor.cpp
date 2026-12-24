@@ -728,7 +728,8 @@ Descriptor parse_descriptor(std::string_view text) {
             result.member_at = parse_member_at(value);
         }
         else if (key == "ARCHIVE_CONTAINER") {
-            if (!result.container.empty() || value != "rar") throw std::runtime_error("unsupported archive container");
+            if (!result.container.empty() || (value != "rar" && value != "file"))
+                throw std::runtime_error("unsupported archive container");
             result.container = value;
         }
         else if (key == "MEMBER_DATA") {
@@ -764,6 +765,9 @@ Descriptor parse_descriptor(std::string_view text) {
     if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
         (result.member_data && result.zip_locator))
         throw std::runtime_error("archive container requires member data and a member");
+    // A download that is one audio file is its own member: from its first byte, not packed, never part of a CUE image.
+    if (result.container == "file" && (result.member_data->offset != 0 || result.member_coding || result.track_frames))
+        throw std::runtime_error("a whole file starts at its first byte and is not packed");
     // A stored member's packed bytes are its bytes; a compressed one says how it is packed.
     if (result.member_coding && !result.member_data) throw std::runtime_error("member coding requires member data");
     if (result.member_data && !result.member_coding && result.member_data->packed_size != result.member_data->size)

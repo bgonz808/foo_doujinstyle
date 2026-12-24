@@ -458,12 +458,12 @@ public:
         const auto method = get(item, "zip_method");
         const auto& bytes = get(item, "uncompressed_bytes");
         const auto& packed = get(item, "compressed_bytes");
-        if (text(get(archive_, "format")) == "rar") {
+        if (const auto format = text(get(archive_, "format")); format == "rar" || format == "file") {
             // No central directory to search at playback: publish the member's exact data location, and how it
-            // is packed when it is.
+            // is packed when it is. A download that is one audio file ("file") is its own only member.
             const auto place = rar_place(item);
             if (!place) return {};
-            add_text("ARCHIVE_CONTAINER", "rar");
+            add_text("ARCHIVE_CONTAINER", format);
             add_text("MEMBER_DATA", format_member_data(place->data));
             if (place->coding) add_text("MEMBER_CODING", format_member_coding(*place->coding));
         } else if (!raw.empty() && decode_hex(raw) != member && (method == 0 || method == 8) &&

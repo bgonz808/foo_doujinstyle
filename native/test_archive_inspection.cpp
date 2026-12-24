@@ -40,6 +40,8 @@ int main(int argc, char** argv) {
         assert(member.at("zip_method") == 0 && member.at("zip_header_offset") == 0);
         assert(member.at("uncompressed_bytes") == 70000 && member.at("compressed_bytes") == 70000);
         assert(report.at("audio_probes").contains("01 Song.flac") && report.at("header_probe_pass_complete") == true);
+        // What it cost to read is reported as for any archive: the catalog refuses a report without it.
+        assert(report.at("archive_http").at("body_bytes").is_number() && report.at("archive_http").at("body_bytes") > 0);
         assert(doujin::content::publishable_catalog_format("file") && doujin::content::audio(doujin::content::Kind::flac) &&
                doujin::content::audio(doujin::content::Kind::tta) && !doujin::content::audio(doujin::content::Kind::zip) &&
                !doujin::content::audio(doujin::content::Kind::unknown));

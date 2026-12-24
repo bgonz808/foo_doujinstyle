@@ -188,7 +188,9 @@ public:
                     // Bounded decoder startup for every audio format and member storage. CUE tracks
                     // are excluded: their track-start seek is deliberate and bounded by seek points.
                     const auto storage = packed->startup;
-                    storage_ = descriptor_.container == "rar" ? doujin::stats::Storage::rar : packed->stats;
+                    storage_ = descriptor_.container == "rar"    ? doujin::stats::Storage::rar
+                               : descriptor_.container == "file" ? doujin::stats::Storage::plain
+                                                                 : packed->stats;
                     {
                         member_format_ = stats_format();
                         archive_resource_->stats_context(storage_, member_format_);

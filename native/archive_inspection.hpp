@@ -310,6 +310,7 @@ inline nlohmann::ordered_json head_probe(CatalogZipRange& reader, std::string_vi
                 result["header_probe_pass_complete"] = true;
                 result["cue_sheets"] = nlohmann::ordered_json::object();
             }
+            result["archive_http"] = stats(reader);
             return result;
         }
     }
