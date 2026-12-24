@@ -4,6 +4,7 @@
 #include "mediafire_page.hpp"
 
 #include <array>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,7 +25,6 @@ struct Host {
     const char* label;                      // as the statistics name it
     std::span<const Name> names;            // host names of the family
     std::span<const std::string_view> web;  // names a link may be written to as plain http: read as https
-    bool (*link)(std::string_view url);     // whether a link is one we can read
     Resolve resolve;
     Ranges ranges;
     Decode decode;
@@ -48,10 +48,17 @@ inline constexpr std::string_view mega_web[] = {"mega.nz", "www.mega.nz", "mega.
 
 // In the order copies are tried.
 inline constexpr Host table[] = {
-    {"mediafire.com", "MediaFire", detail::mediafire_names, detail::mediafire_web, detail::mediafire_link,
-     Resolve::share_page, Ranges::header, Decode::none},
-    {"mega.nz", "MEGA", detail::mega_names, detail::mega_web, detail::mega_link, Resolve::api, Ranges::address, Decode::mega},
+    {"mediafire.com", "MediaFire", detail::mediafire_names, detail::mediafire_web, Resolve::share_page, Ranges::header,
+     Decode::none},
+    {"mega.nz", "MEGA", detail::mega_names, detail::mega_web, Resolve::api, Ranges::address, Decode::mega},
 };
+
+namespace detail {
+// Whether a link is one we can read, row for row with the table. Kept apart from it, so that code that only asks
+// which hosts are read does not need the link rules' own code.
+inline constexpr bool (*links[])(std::string_view url) = {mediafire_link, mega_link};
+static_assert(std::size(links) == std::size(table));
+}  // namespace detail
 
 inline const Host* of(std::string_view family) {
     for (const auto& host : table)
@@ -77,7 +84,7 @@ inline bool readable(std::string_view family, std::string_view url) {
     const auto* host = of(family);
     if (!host) return false;
     try {
-        return host->link(url);
+        return detail::links[host - table](url);
     } catch (const std::exception&) {
         return false;
     }
