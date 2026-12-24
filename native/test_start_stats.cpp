@@ -317,9 +317,42 @@ int main() {
         exported.record(file);
         assert(export_rows(exported, "reads") ==
                std::string(export_header) +
-                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\n"
-                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\n"
-                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\ttrial-0\t<=1s\n");
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\t\t\t\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\t\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\t1\t<=1s\t\t\t\n");
+        // The judgment of a start or a seek: one place holds the levels.
+        {
+            using namespace doujin::policy;
+            const auto level = [](Measured m) { return judge(m).level; };
+            // Time: a cold start warns from 1 s, a warm one and a seek from 0.5 s; all are an error from 5 s.
+            assert(level({.us = 999'999, .cold = true}) == Level::fine && level({.us = 1'000'000, .cold = true}) == Level::warning);
+            assert(level({.us = 499'999}) == Level::fine && level({.us = 500'000}) == Level::warning);
+            assert(level({.us = 700'000, .seek = true, .cold = true}) == Level::warning);  // a seek is never cold
+            assert(level({.us = 4'999'999, .cold = true}) == Level::warning && level({.us = 5'000'000, .cold = true}) == Level::error);
+            assert(std::string_view(judge({.us = 5'000'000}).why) == "5 s or more");
+            // A failure is an error however quick; a start left before it reached audio is not judged.
+            assert(level({.us = 100, .reached = false, .failed = true}) == Level::error);
+            assert(level({.us = 9'000'000, .reached = false}) == Level::fine);
+            // How much of what is played was fetched, once the amount is more than a little.
+            const std::uint64_t mib = 1'048'576;
+            assert(level({.us = 100, .bytes = 4 * mib, .unit = 100 * mib}) == Level::fine);
+            assert(level({.us = 100, .bytes = 12 * mib, .unit = 100 * mib}) == Level::warning);
+            assert(level({.us = 100, .bytes = 60 * mib, .unit = 100 * mib}) == Level::error);
+            assert(level({.us = 100, .bytes = std::uint64_t{921'600}, .unit = mib}) == Level::fine);   // most of a small track, but little
+            assert(level({.us = 100, .bytes = 60 * mib}) == Level::fine);                  // size not known: not judged on it
+            // Requests: many, and many small ones.
+            assert(level({.us = 100, .requests = 7, .bytes = 7 * mib}) == Level::fine);
+            assert(level({.us = 100, .requests = 8, .bytes = 8 * mib}) == Level::warning);
+            assert(level({.us = 100, .requests = 20, .bytes = 20 * mib}) == Level::error);
+            assert(level({.us = 100, .seek = true, .requests = 3, .bytes = 3 * mib}) == Level::warning);
+            assert(level({.us = 100, .seek = true, .requests = 8, .bytes = 8 * mib}) == Level::error);
+            assert(std::string_view(judge({.us = 100, .requests = 9, .bytes = std::uint64_t{82'944}}).why) == "very small requests");
+            assert(level({.us = 100, .requests = 9, .bytes = std::uint64_t{368'640}}) == Level::warning);
+            // The worst rule decides, and says why.
+            const auto both = judge({.us = 700'000, .requests = 25, .bytes = 25 * mib});
+            assert(both.level == Level::error && std::string_view(both.why) == "too many requests");
+            assert(std::string_view(level_names[static_cast<std::size_t>(Level::warning)]) == "warning");
+        }
         // A start is judged by the policy's lines; the row names the policy and the band, and keeps the raw time.
         using doujin::policy::band;
         assert(band(0) == 0 && band(1'000'000) == 0 && band(1'000'001) == 1);
@@ -333,9 +366,9 @@ int main() {
         late.outcome = Outcome::cancelled;  // never reached audio: no band
         slow.record(late);
         const auto rows = export_rows(slow, "starts");
-        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\ttrial-0\t5-60s\n") != rows.npos);
-        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\n") != rows.npos);
-        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\n"));
+        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\n") != rows.npos);
+        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 
