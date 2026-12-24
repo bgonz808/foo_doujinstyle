@@ -58,7 +58,8 @@ private:
         doujin::Descriptor descriptor;
         std::string path;  // its reference, as foobar2000 names it
     };
-    static std::map<std::string, Sibling> siblings(const PrewarmJob& job) {
+    // `own`: the release's other tracks that are files at addresses of their own (a host folder's files).
+    static std::map<std::string, Sibling> siblings(const PrewarmJob& job, std::map<std::string, Sibling>* own = nullptr) {
         std::map<std::string, Sibling> found;
         std::error_code error;
         for (std::filesystem::directory_iterator it(job.folder, error), end; !error && it != end; it.increment(error)) {
@@ -71,12 +72,14 @@ private:
             text.resize(static_cast<std::size_t>(file.gcount()));
             try {
                 auto descriptor = doujin::parse_descriptor(text);
-                if (descriptor.url == job.url && !descriptor.member.empty() && descriptor.member != job.member) {
+                const bool same = descriptor.url == job.url;
+                const bool apart = own && !same && descriptor.container == "file" && descriptor.member_data;
+                if ((same || apart) && !descriptor.member.empty() && descriptor.member != job.member) {
                     const auto native = it->path().u8string();
                     pfc::string8 canonical;
                     filesystem::g_get_canonical_path(reinterpret_cast<const char*>(native.c_str()), canonical);
                     auto member = descriptor.member;
-                    found.emplace(std::move(member), Sibling{std::move(descriptor), canonical.get_ptr()});
+                    (same ? found : *own).emplace(std::move(member), Sibling{std::move(descriptor), canonical.get_ptr()});
                 }
             } catch (...) {
             }
@@ -84,8 +87,61 @@ private:
         return found;
     }
 
-    static void fill(const PrewarmJob& job, abort_callback& abort) {
-        const auto references = siblings(job);
+    // The tracks that follow at addresses of their own: each one's host is asked for it now and its start is
+    // fetched, so that it starts as a track of an open archive does. Its session is held until the next job.
+    static constexpr std::size_t files_ahead = 1;
+
+    unsigned fill_files(const PrewarmJob& job, const std::map<std::string, Sibling>& files, std::uint64_t& fetched,
+                        abort_callback& abort) {
+        std::vector<std::string> members;
+        members.reserve(files.size());
+        for (const auto& [member, file] : files) members.push_back(member);
+        std::vector<std::shared_ptr<RangeObject>> held;
+        unsigned warmed = 0;
+        for (const auto& member : doujin::prewarm_order(job.member, members, 24, files_ahead)) {
+            abort.check();
+            const auto& [descriptor, reference] = files.at(member);
+            doujin::member_keys::keep(descriptor.url, descriptor.member_key);
+            const auto began = std::chrono::steady_clock::now();
+            const auto file = shared_range_object(descriptor.url, descriptor.referrer, abort,
+                                                  member_opening(descriptor.member_data));
+            held.push_back(file);
+            const auto entry = doujin::member_from_data(*descriptor.member_data, file->size(), descriptor.member_coding);  // NOLINT(bugprone-unchecked-optional-access): siblings() takes only files with member data
+            if (!entry) continue;
+            const auto key = start_set_key(descriptor.url, member, entry->size, entry->crc);
+            if (doujin::start_sets().ranges(key)) continue;
+            const auto codec = descriptor.technical_text.find("CODEC");
+            const auto format = doujin::stats::format_of(codec == descriptor.technical_text.end()
+                                                             ? std::string_view{} : std::string_view(codec->second));
+            bool any = false, tail_warmed = false;
+            for (const auto& extent : doujin::predict_sibling(job.learned, job.size, entry->size)) {
+                if (fetched + extent.size > budget) break;
+                std::vector<unsigned char> bytes(static_cast<std::size_t>(extent.size));
+                for (std::size_t done = 0; done < bytes.size();) {
+                    const auto got = file->read_at(entry->offset + extent.at + done, bytes.data() + done, bytes.size() - done,
+                                                   abort, 0, entry->offset + entry->size, stream_block_size,
+                                                   doujin::ReadClass::background);
+                    if (!got) throw exception_io_data("Short read while pre-warming");
+                    done += got;
+                }
+                doujin::start_sets().learn(key, extent.at, bytes, doujin::StartSets::Source::warmed);
+                fetched += extent.size;
+                tail_warmed |= extent.at > 0;
+                any = true;
+            }
+            if (any)
+                file->record_prewarm(tail_warmed ? 1 : 0, std::chrono::steady_clock::now() - began, file->range_count(),
+                                     file->body_bytes(), doujin::stats::Storage::plain, format, doujin::read_log.track(reference));
+            warmed += any;
+        }
+        const std::lock_guard lock(mutex_);
+        held_ = std::move(held);
+        return warmed;
+    }
+
+    void fill(const PrewarmJob& job, abort_callback& abort) {
+        std::map<std::string, Sibling> files;
+        const auto references = siblings(job, &files);
         std::vector<std::string> members;
         members.reserve(references.size());
         for (const auto& [member, descriptor] : references) members.push_back(member);
@@ -162,6 +218,7 @@ private:
             if (any) record(warmed_tail ? 1 : 0);
             warmed += any;
         }
+        if (!files.empty()) warmed += fill_files(job, files, fetched, abort);
         if (warmed || skipped)
             console::print(("DoujinStyle: pre-warmed " + std::to_string(warmed) + " tracks of release " + job.release +
                             " (" + std::to_string(heads) + " heads, " + std::to_string(tails) + " tails, " +
@@ -173,6 +230,7 @@ private:
     std::condition_variable wake_;
     std::optional<PrewarmJob> next_;
     std::set<std::string> done_;  // url and release pre-warmed this session
+    std::vector<std::shared_ptr<RangeObject>> held_;  // the sessions of the files warmed last, until the next job
     abort_callback_impl abort_;
     bool stopping_ = false;
     std::thread thread_;
