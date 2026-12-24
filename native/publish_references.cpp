@@ -677,7 +677,10 @@ public:
                          {"headers", request.value("headers", false)}, {"cover", request.value("cover", false)}};
             nlohmann::ordered_json opened;
             bool mega = false;
-            if ((url.starts_with("https://mega.nz/") || url.starts_with("https://www.mega.nz/") ||
+            if (doujin::mega::is_folder_link(url)) {
+                mega = true;
+                opened = open_mega_folder(url);
+            } else if ((url.starts_with("https://mega.nz/") || url.starts_with("https://www.mega.nz/") ||
                  url.starts_with("https://mega.co.nz/") || url.starts_with("https://www.mega.co.nz/"))) {
                 mega = true;
                 opened = open_mega_zip(args);
@@ -1382,6 +1385,37 @@ private:
         return result;
     }
 
+    // A MEGA folder: its listing as a container whose members are its files, each whole at its own address.
+    // Only the folder's handle is sent; the key after '#' never is.
+    nlohmann::ordered_json open_mega_folder(const std::string& url) {
+        const auto link = doujin::mega::parse_folder_link(url);
+        if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
+        const auto api_url = "https://g.api.mega.co.nz/cs?id=" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "&n=" + link.handle;
+        const auto [status, reply] = mediafire_->json_request(api_url, doujin::mega::folder_listing_request(),
+                                                             doujin::mega::folder_reply_limit);
+        if (status != 200) throw std::runtime_error("MEGA folder API returned HTTP " + std::to_string(status));
+        const auto folder = doujin::mega::parse_folder(reply, link,
+            [](const doujin::mega::Key16& key, std::string& blocks, bool chained) { doujin::mega::aes_decrypt(key, blocks, chained); });
+        const auto projected = doujin::zip_inventory::project(doujin::mega::folder_records(folder, link));
+        std::uint64_t total = 0;
+        for (const auto& file : folder.files) total += file.size;
+        nlohmann::ordered_json result{{"format", std::string(doujin::content::host_folder_format)}, {"archive_bytes", total}};
+        for (const auto* key : {"members", "audio_members", "audio", "inventory", "member_types", "unknown_suffixes", "artwork"})
+            result[key] = projected.at(key);
+        if (folder.unreadable) result["unreadable_members"] = folder.unreadable;
+        // Each file's start is read when it is played; none is asked for here. Saying so for each keeps the folder
+        // from being listed again for want of them.
+        result["audio_probes"] = nlohmann::ordered_json::object();
+        for (const auto& member : projected.at("inventory"))
+            if (member.value("kind", std::string()) == "audio_candidate")
+                result["audio_probes"][member.at("path").get<std::string>()] = {{"prefix_status", "read when played"}};
+        result["header_probe_pass_complete"] = true;
+        result["cue_sheets"] = nlohmann::ordered_json::object();
+        result["archive_http"] = {{"requests", 1}, {"body_bytes", reply.size()}};
+        return result;
+    }
+
     nlohmann::ordered_json open_mega_zip(const nlohmann::ordered_json& args) {
         // MEGA API sends the public file HANDLE only; never transmit the fragment key.
         const auto link = doujin::parse_mega_link(args.at("url").get<std::string>());
@@ -1468,10 +1502,8 @@ private:
         if (!doujin::next(row.get())) return nullptr;
         const auto url = doujin::string_column(row.get(), 1);
         if (!url.starts_with("http://") && !url.starts_with("https://")) return nullptr;
-        if (url.find('#') != url.npos) {
-            try { doujin::parse_mega_link(url); }
-            catch (const std::runtime_error&) { return nullptr; }
-        }
+        // A link with a '#' is MEGA's: a public file, or a folder.
+        if (url.find('#') != url.npos && !doujin::hosts::readable("mega.nz", url)) return nullptr;
         auto tracks = nlohmann::ordered_json::array();
         // Sorted object keys make track equality independent of the source's field order.
         std::set<nlohmann::json> seen;

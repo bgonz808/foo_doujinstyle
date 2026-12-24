@@ -60,6 +60,7 @@ struct Descriptor {
     std::string container;
     std::optional<MemberCoding> member_coding;  // a compressed "rar" member
     std::optional<MemberData> member_data;
+    std::string member_key;  // what the host needs to read this file besides its address (a MEGA folder file's key)
     std::optional<TrackFrames> track_frames;
     std::string filename;
     std::string release_id;
@@ -78,8 +79,14 @@ struct ContentRange {
 struct MegaLink {
     std::string handle;
     std::array<unsigned char, 32> key;
+    std::string folder;  // the folder the file is asked for through; empty for a public file of its own
 };
 MegaLink parse_mega_link(std::string_view url);
+// Whether an address is MEGA's own for one file inside a folder: "https://mega.nz/folder/<folder>#<key>/file/<file>".
+bool mega_folder_file_address(std::string_view url);
+// A MEGA file by its address and, for a file inside a folder, the file's own key (43 characters, from the folder's
+// listing; the address does not hold it). A public file's link holds its key: `key` is then empty.
+MegaLink mega_file(std::string_view url, std::string_view key);
 ContentRange mega_range(std::string_view header, std::uint64_t size);
 void validate_archive_url(std::string_view url);
 std::string format_release_date(std::string_view value);

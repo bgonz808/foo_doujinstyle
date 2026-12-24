@@ -1,4 +1,5 @@
 #include "mega_folder.hpp"
+#include "zip_inventory.hpp"
 #include <openssl/evp.h>
 #include <cassert>
 #include <stdexcept>
@@ -106,6 +107,36 @@ int main() {
     assert(folder.files[1].handle == "fileBBBB" && folder.files[1].path == "Disc 2/01 Second.flac" && folder.files[1].size == 2000);
     assert(folder.files[2].path == "cover.jpg");
     for (unsigned i = 0; i < 32; ++i) assert(folder.files[0].key[i] == static_cast<unsigned char>(20 + i * 7));
+
+    // The listing as inventory records: each file whole, at its own address, with its own key beside it.
+    const auto records = folder_records(folder, link);
+    assert(records.size() == 3);
+    assert(records.at(1).at("filename") == "Disc 2/01 Second.flac" && records.at(1).at("file_size") == 2000 &&
+           records.at(1).at("compress_size") == 2000 && records.at(1).at("header_offset") == 0 &&
+           records.at(1).at("compress_type") == 0);
+    assert(records.at(1).at("address") == whole + "/file/fileBBBB");
+    const auto key_text = records.at(0).at("key").get<std::string>();
+    assert(key_text.size() == 43);
+    const auto projected = doujin::zip_inventory::project(records);
+    assert(projected.at("audio_members") == 2 && projected.at("inventory").size() == 3);
+    assert(projected.at("inventory").at(0).at("address") == whole + "/file/fileAAAA" &&
+           projected.at("inventory").at(0).at("key") == key_text);
+
+    // One file of a folder is read by its address and its key; the request then names the folder.
+    assert(doujin::mega_folder_file_address(whole + "/file/fileAAAA") && !doujin::mega_folder_file_address(whole));
+    assert(!doujin::mega_folder_file_address(whole + "/folder/SubSubID") &&
+           !doujin::mega_folder_file_address("https://example.com/folder/FolderID#" + coded + "/file/fileAAAA"));
+    const auto inside_file = doujin::mega_file(whole + "/file/fileAAAA", key_text);
+    assert(inside_file.handle == "fileAAAA" && inside_file.folder == "FolderID");
+    for (unsigned i = 0; i < 32; ++i) assert(inside_file.key[i] == static_cast<unsigned char>(20 + i * 7));
+    const auto own_link = "https://mega.nz/file/PublicID#" + key_text;
+    assert(doujin::mega_file(own_link, "").handle == "PublicID" && doujin::mega_file(own_link, "").folder.empty());
+    bad([&] { (void)doujin::mega_file(whole + "/file/fileAAAA", ""); });
+    bad([&] { (void)doujin::mega_file(whole + "/file/fileAAAA", "short"); });
+    bad([&] { (void)doujin::mega_file(whole, key_text); });
+    bad([&] { (void)doujin::mega_file(own_link, key_text); });
+    doujin::validate_archive_url(whole + "/file/fileAAAA");
+    bad([&] { doujin::validate_archive_url(whole); });
 
     // A link that points inside: a folder gives what is below it, a file gives itself.
     auto inside = link;

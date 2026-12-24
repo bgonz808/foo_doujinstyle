@@ -102,5 +102,41 @@ private:
     BCRYPT_KEY_HANDLE cbc_key_ = nullptr;
 };
 
+// AES-128 decryption of whole blocks in place under any key: ECB, or CBC from a zero IV (mega_folder.hpp).
+inline void aes_decrypt(const std::array<unsigned char, 16>& key, std::string& blocks, bool chained) {
+    if (blocks.empty() || blocks.size() % 16 || blocks.size() > 65536) throw std::runtime_error("Invalid MEGA AES block buffer");
+    struct Handles {
+        BCRYPT_ALG_HANDLE algorithm = nullptr;
+        BCRYPT_KEY_HANDLE key = nullptr;
+        Handles() = default;
+        Handles(const Handles&) = delete;
+        Handles& operator=(const Handles&) = delete;
+        ~Handles() {
+            if (key) BCryptDestroyKey(key);
+            if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+        }
+    } handles;
+    auto mode = BCRYPT_CHAIN_MODE_ECB;
+    auto material = key;
+    if (BCryptOpenAlgorithmProvider(&handles.algorithm, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0 ||
+        BCryptSetProperty(handles.algorithm, BCRYPT_CHAINING_MODE, reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(mode)),
+                          sizeof(BCRYPT_CHAIN_MODE_ECB), 0) < 0 ||
+        BCryptGenerateSymmetricKey(handles.algorithm, &handles.key, nullptr, 0, material.data(),
+                                   static_cast<ULONG>(material.size()), 0) < 0)
+        throw std::runtime_error("Windows AES provider unavailable");
+    std::array<unsigned char, 16> previous{}, ciphertext{};
+    for (std::size_t at = 0; at < blocks.size(); at += 16) {
+        std::memcpy(ciphertext.data(), blocks.data() + at, 16);
+        ULONG written = 0;
+        if (BCryptDecrypt(handles.key, reinterpret_cast<PUCHAR>(blocks.data() + at), 16, nullptr, nullptr, 0,
+                          reinterpret_cast<PUCHAR>(blocks.data() + at), 16, &written, 0) < 0 || written != 16)
+            throw std::runtime_error("MEGA AES block decryption failed");
+        if (chained) {
+            for (std::size_t j = 0; j < 16; ++j) blocks[at + j] ^= static_cast<char>(previous[j]);  // NOLINT(bugprone-narrowing-conversions): byte XOR
+            previous = ciphertext;
+        }
+    }
+}
+
 } // namespace doujin::mega
 #endif

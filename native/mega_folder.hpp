@@ -95,6 +95,28 @@ inline std::string folder_file_request(std::string_view file) {
     return R"([{"a":"g","g":1,"n":")" + std::string(file) + R"("}])";
 }
 
+// The folder's files as inventory records (zip_inventory::project): each a whole file at its own address, with its key.
+inline nlohmann::ordered_json folder_records(const Folder& folder, const FolderLink& link) {
+    auto records = nlohmann::ordered_json::array();
+    for (const auto& file : folder.files) {
+        std::string key;
+        unsigned pending = 0, bits = 0;
+        for (const auto byte : file.key) {
+            pending = (pending << 8) | byte;
+            bits += 8;
+            while (bits >= 6) {
+                bits -= 6;
+                key.push_back(folder_detail::alphabet[(pending >> bits) & 63]);
+            }
+        }
+        if (bits) key.push_back(folder_detail::alphabet[(pending << (6 - bits)) & 63]);
+        records.push_back({{"filename", file.path}, {"compress_size", file.size}, {"file_size", file.size}, {"CRC", 0},
+                           {"header_offset", 0}, {"compress_type", 0}, {"flag_bits", 0}, {"encoding", "utf-8"},
+                           {"address", folder_file_address(link, file.handle)}, {"key", std::move(key)}});
+    }
+    return records;
+}
+
 // `decrypt(key, blocks, chained)` decrypts a multiple of 16 bytes in place with AES-128: ECB, or CBC from a zero IV.
 template <class Decrypt> Folder parse_folder(std::string_view body, const FolderLink& link, Decrypt&& decrypt) {
     if (body.empty() || body.size() > folder_reply_limit || body.find('\0') != body.npos)

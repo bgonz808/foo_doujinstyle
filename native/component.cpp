@@ -19,6 +19,7 @@
 #include <bcrypt.h>
 #include "descriptor.hpp"
 #include "member_packing.hpp"
+#include "member_keys.hpp"
 #include "picture_absence.hpp"
 #include "site_ledger.hpp"
 #include "rar_catalog.hpp"
@@ -1388,7 +1389,9 @@ doujin::Descriptor read_track(const file::ptr& file, abort_callback& abort, std:
     std::string text(static_cast<std::size_t>(size), '\0');
     file->read_object(text.data(), text.size(), abort);
     if (fingerprint) *fingerprint = doujin::sha256_key(text);
-    return as_io([&] { return doujin::parse_descriptor(text); });
+    auto track = as_io([&] { return doujin::parse_descriptor(text); });
+    doujin::member_keys::keep(track.url, track.member_key);  // the transport is given the address alone
+    return track;
 }
 
 constexpr std::string_view metadata_signature = "DOUJIN-PLAYBACK-METADATA 1\n";
