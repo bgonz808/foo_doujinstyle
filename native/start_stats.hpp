@@ -195,7 +195,14 @@ struct Start {
     std::array<std::uint32_t, priors> stages{};
     std::uint32_t timeline = 0;  // its timeline in timeline::book() (0: none kept)
     Reader reader = Reader::none;  // in the record's padding
-    std::uint64_t unit = 0;        // the size of what was played, for its share fetched (policy::Measured); 0: not known
+    // The size of what was played, in blocks of 64 KiB rounded up, for its share fetched (policy::Measured); 0: not
+    // known. In the record's padding: a start stays 72 bytes.
+    std::uint16_t unit_blocks = 0;
+    static constexpr std::uint64_t unit_block = 65'536;
+    std::uint64_t unit() const { return unit_blocks * unit_block; }
+    void unit(std::uint64_t size) {
+        unit_blocks = static_cast<std::uint16_t>(std::min<std::uint64_t>((size + unit_block - 1) / unit_block, UINT16_MAX));
+    }
 };
 
 // A start's time and prior alone (what the zoomable chart draws).
@@ -563,7 +570,7 @@ private:
 };
 
 inline constexpr const char* export_header =
-    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\tpolicy\tband\n";
+    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\tpolicy\tband\tmark\twhy\tsize\n";
 
 // The whole log as tab-separated rows with raw values (UTF-8), one per start, in recording order.
 inline std::string export_rows(const StartLog& log, std::string_view name) {
@@ -578,6 +585,12 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
                 stages += (at ? "," : "") + std::to_string(start.stages[at]);
         // A start that reached audio is judged; the raw time stays in its own column.
         const bool judged = start.outcome == Outcome::completed && (start.kind == Kind::file_start || start.kind == Kind::cue_track);
+        // Starts and seeks are judged, with what they took (start_policy.hpp); other rows carry no mark.
+        const bool weighed = start.kind == Kind::file_start || start.kind == Kind::cue_track || start.kind == Kind::seek;
+        const auto verdict = weighed ? policy::judge({start.us, start.outcome == Outcome::completed, start.outcome == Outcome::failed,
+                                                      start.kind == Kind::seek, start.prior == Prior::nothing, start.requests,
+                                                      start.bytes, start.unit()})
+                                     : policy::Verdict{};
         std::string reference(path);
         std::replace_if(reference.begin(), reference.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
         text += std::string(name) + '\t' + std::to_string(++n) + '\t' + named(kind_names, start.kind) + '\t' +
@@ -587,7 +600,9 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
                 (measures_bytes(start.kind) ? "B" : measures_rate(start.kind) ? "B/s" : "us") + '\t' +
                 std::to_string(start.bytes) + '\t' + std::to_string(start.requests) + '\t' + stages + '\t' +
                 reference + '\t' + (judged ? policy::version : "") + '\t' +
-                (judged ? policy::band_labels[policy::band(start.us)] : "") + '\n';
+                (judged ? policy::band_labels[policy::band(start.us)] : "") + '\t' +
+                policy::level_names[static_cast<std::size_t>(verdict.level)] + '\t' + verdict.why + '\t' +
+                (start.unit_blocks ? std::to_string(start.unit()) : std::string()) + '\n';
     });
     return text;
 }

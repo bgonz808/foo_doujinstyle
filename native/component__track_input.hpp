@@ -120,6 +120,7 @@ public:
         }
         ranges_at_open_ = 0;
         bytes_at_open_ = 0;
+        played_bytes_ = 0;
         storage_ = doujin::stats::Storage::plain;
         budgeted_member_.reset();
         release_kept_track();
@@ -159,6 +160,7 @@ public:
                     throw exception_io_data("Archive member locator no longer matches the archive. Reindex the release.");
                 const auto* packed = entry ? doujin::packing::of(entry->method) : nullptr;
                 const bool streaming = entry && doujin::packing::readable(entry->method, host_deflate_api() != nullptr);
+                played_bytes_ = entry ? entry->size : 0;
                 if (entry) {
                     locator += "~" + doujin::encode_hex(descriptor_.member);
                     if (descriptor_.zip_locator) locator += "!" + doujin::format_zip_locator(*descriptor_.zip_locator);
@@ -772,6 +774,8 @@ private:
         doujin::stats::Start start{us, prior, host, storage_,
                                    stats_format(),
                                    kind, outcome, track, requests, bytes};
+        // A CUE track is a stretch of its image, whose own size is not known here: its share is not judged.
+        start.unit(descriptor_.track_frames ? 0 : played_bytes_);
         // Other is the rest of the start's time.
         if (kind == doujin::stats::Kind::file_start || kind == doujin::stats::Kind::cue_track) {
             constexpr std::uint64_t most = UINT32_MAX - 1;
@@ -874,6 +878,7 @@ private:
     }
     unsigned ranges_at_open_ = 0;
     std::uint64_t bytes_at_open_ = 0;
+    std::uint64_t played_bytes_ = 0;  // the member's size, for the share of it a start fetched
     doujin::stats::Storage storage_ = doujin::stats::Storage::plain;
     // Decoders opened without the playback flag (waveform seekbars, ReplayGain, scanners) never
     // compete with playback for the archive's one transport.

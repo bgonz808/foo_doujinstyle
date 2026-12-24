@@ -334,11 +334,11 @@ int main() {
             assert(level({.us = 100, .reached = false, .failed = true}) == Level::error);
             assert(level({.us = 9'000'000, .reached = false}) == Level::fine);
             // How much of what is played was fetched, once the amount is more than a little.
-            const std::uint64_t mib = 1024 * 1024;
+            const std::uint64_t mib = 1'048'576;
             assert(level({.us = 100, .bytes = 4 * mib, .unit = 100 * mib}) == Level::fine);
             assert(level({.us = 100, .bytes = 12 * mib, .unit = 100 * mib}) == Level::warning);
             assert(level({.us = 100, .bytes = 60 * mib, .unit = 100 * mib}) == Level::error);
-            assert(level({.us = 100, .bytes = 900 * 1024, .unit = mib}) == Level::fine);   // most of a small track, but little
+            assert(level({.us = 100, .bytes = std::uint64_t{921'600}, .unit = mib}) == Level::fine);   // most of a small track, but little
             assert(level({.us = 100, .bytes = 60 * mib}) == Level::fine);                  // size not known: not judged on it
             // Requests: many, and many small ones.
             assert(level({.us = 100, .requests = 7, .bytes = 7 * mib}) == Level::fine);
@@ -346,8 +346,8 @@ int main() {
             assert(level({.us = 100, .requests = 20, .bytes = 20 * mib}) == Level::error);
             assert(level({.us = 100, .seek = true, .requests = 3, .bytes = 3 * mib}) == Level::warning);
             assert(level({.us = 100, .seek = true, .requests = 8, .bytes = 8 * mib}) == Level::error);
-            assert(std::string_view(judge({.us = 100, .requests = 9, .bytes = 9 * 9 * 1024}).why) == "very small requests");
-            assert(level({.us = 100, .requests = 9, .bytes = 9 * 40 * 1024}) == Level::warning);
+            assert(std::string_view(judge({.us = 100, .requests = 9, .bytes = std::uint64_t{82'944}}).why) == "very small requests");
+            assert(level({.us = 100, .requests = 9, .bytes = std::uint64_t{368'640}}) == Level::warning);
             // The worst rule decides, and says why.
             const auto both = judge({.us = 700'000, .requests = 25, .bytes = 25 * mib});
             assert(both.level == Level::error && std::string_view(both.why) == "too many requests");
@@ -366,9 +366,9 @@ int main() {
         late.outcome = Outcome::cancelled;  // never reached audio: no band
         slow.record(late);
         const auto rows = export_rows(slow, "starts");
-        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\ttrial-0\t5-60s\n") != rows.npos);
-        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\n") != rows.npos);
-        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tunit\n"));
+        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\n") != rows.npos);
+        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 
