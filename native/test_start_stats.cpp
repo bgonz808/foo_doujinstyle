@@ -339,7 +339,7 @@ int main() {
             assert(level({.us = 100, .bytes = 12 * mib, .unit = 100 * mib}) == Level::warning);
             assert(level({.us = 100, .bytes = 60 * mib, .unit = 100 * mib}) == Level::error);
             assert(level({.us = 100, .bytes = std::uint64_t{921'600}, .unit = mib}) == Level::fine);   // most of a small track, but little
-            assert(level({.us = 100, .bytes = 60 * mib}) == Level::fine);                  // size not known: not judged on it
+            assert(level({.us = 100, .bytes = 3 * mib}) == Level::fine);                   // size not known: no share to judge
             // The amount itself, whatever share it is: a large image hides a large fetch.
             assert(level({.us = 100, .bytes = 4 * mib, .unit = 400 * mib}) == Level::fine);
             assert(level({.us = 100, .bytes = 5 * mib, .unit = 400 * mib}) == Level::warning);

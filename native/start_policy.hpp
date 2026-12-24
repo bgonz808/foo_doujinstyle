@@ -45,6 +45,8 @@ inline constexpr std::uint64_t warm_warning_us = 500'000, cold_warning_us = 1'00
 inline constexpr std::uint32_t start_requests_warning = 8, start_requests_error = 20;
 inline constexpr std::uint32_t seek_requests_warning = 3, seek_requests_error = 8;
 inline constexpr std::uint64_t share_floor = 1'048'576;
+// The amount itself, whatever share it is: a large image hides a large fetch.
+inline constexpr std::uint64_t amount_warning = 4 * share_floor, amount_error = 16 * share_floor;
 inline constexpr std::uint32_t small_trips_from = 8;  // this many requests or more
 inline constexpr std::uint64_t small_trip_warning = 65'536, small_trip_error = 16'384;  // bytes a request, below
 
@@ -59,9 +61,13 @@ inline Verdict judge(const Measured& m) {
     if (m.us >= error_us) raise(Level::error, "5 s or more");
     else if (m.us >= (warm ? warm_warning_us : cold_warning_us)) raise(Level::warning, warm ? "0.5 s or more" : "1 s or more");
     if (m.unit && m.bytes > share_floor) {
-        if (m.bytes > m.unit / 2) raise(Level::error, "over half of it fetched");
+        // Nine tenths or more is the whole of it: named apart, so that whole reads can be counted.
+        if (m.bytes >= m.unit / 10 * 9) raise(Level::error, "all of it fetched");
+        else if (m.bytes > m.unit / 2) raise(Level::error, "over half of it fetched");
         else if (m.bytes > m.unit / 10) raise(Level::warning, "over a tenth of it fetched");
     }
+    if (m.bytes > amount_error) raise(Level::error, "over 16 MiB fetched");
+    else if (m.bytes > amount_warning) raise(Level::warning, "over 4 MiB fetched");
     if (m.requests >= (m.seek ? seek_requests_error : start_requests_error)) raise(Level::error, "too many requests");
     else if (m.requests >= (m.seek ? seek_requests_warning : start_requests_warning)) raise(Level::warning, "many requests");
     if (m.requests >= small_trips_from) {
