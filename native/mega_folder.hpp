@@ -211,7 +211,8 @@ template <class Decrypt> Folder parse_folder(std::string_view body, const Folder
                 if (up == nodes.end() || !up->second.directory) break;
                 if (depth == folder_depth_limit) throw std::runtime_error("MEGA folder is nested too deeply");
                 named = named && up->second.readable;
-                prefix = up->second.name + "/" + prefix;
+                prefix.insert(0, "/");
+                prefix.insert(0, up->second.name);
                 at = up->second.parent;
             }
             if (!inside) continue;
