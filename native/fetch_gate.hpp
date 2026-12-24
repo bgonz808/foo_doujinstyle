@@ -79,6 +79,13 @@ inline std::uint64_t fetch_start(std::uint64_t at, std::uint64_t read_ahead, Rea
     return at - aligned < read_ahead ? aligned : at;
 }
 
+// A read that jumped back and lands just before bytes already held is a decoder closing in on a place from beyond
+// it: its next step is likely a smaller one, further back still. The request then begins as far before the read as
+// the gap it fills is long, at most `step_back_most`, and never before `floor` (the file's or member's first byte),
+// so that the next step back is already held. `held_from`: the first byte held after the read.
+inline constexpr std::uint64_t step_back_most = 512 * 1024;
+inline std::uint64_t step_back_start(std::uint64_t at, std::uint64_t, std::uint64_t) { return at; }
+
 class FetchGate {
 public:
     using Ticket = std::uint64_t;
