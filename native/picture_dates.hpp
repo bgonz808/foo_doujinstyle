@@ -63,9 +63,46 @@ inline std::string referrer(std::int64_t release) {
 // A release the site said it has no picture for, and when (seconds since 1970): kept in the catalog beside the
 // dates. It holds when the site answered, never when to ask again, so a changed setting applies to what is kept.
 namespace absent {
-inline bool recent(sqlite3*, std::int64_t, std::int64_t, std::chrono::hours = picture_absence::kept) { return false; }
-inline void mark(sqlite3*, std::int64_t, std::int64_t) {}
-inline std::size_t adopt(sqlite3*, const std::filesystem::path&, std::int64_t) { return 0; }
+inline void ensure(sqlite3* db) {
+    execute(db, "CREATE TABLE IF NOT EXISTS picture_absent(release INTEGER PRIMARY KEY, answered INTEGER NOT NULL)");
+}
+
+// Whether the site said so within `within` of `now`, and not at a time after it.
+inline bool recent(sqlite3* db, std::int64_t release, std::int64_t now, std::chrono::hours within = picture_absence::kept) {
+    ensure(db);
+    auto row = query(db, "SELECT answered FROM picture_absent WHERE release=?", {release});
+    if (!next(row.get())) return false;
+    const auto answered = sqlite3_column_int64(row.get(), 0);
+    return answered <= now && now - answered < std::chrono::duration_cast<std::chrono::seconds>(within).count();
+}
+
+inline void mark(sqlite3* db, std::int64_t release, std::int64_t now) {
+    ensure(db);
+    write(db, "INSERT OR REPLACE INTO picture_absent VALUES (?,?)", {release, now});
+}
+
+// Takes in the marker files of `folder` ("<release>.none", dated when the site answered) that say more than the
+// catalog does, so that nothing is asked of the site again because the record moved. The files are left.
+inline std::size_t adopt(sqlite3* db, const std::filesystem::path& folder, std::int64_t now) {
+    ensure(db);
+    std::size_t taken = 0;
+    std::error_code error;
+    for (std::filesystem::directory_iterator at(folder, error), end; !error && at != end; at.increment(error)) {
+        const auto name = at->path().filename().string();
+        const auto dot = name.find('.');
+        if (dot == 0 || dot == name.npos || dot > 18 || name.substr(dot) != ".none" ||
+            name.find_first_not_of("0123456789") != dot)
+            continue;
+        const auto written = picture_absence::written(at->path());
+        if (!written || *written > now) continue;
+        const auto release = std::stoll(name.substr(0, dot));
+        auto row = query(db, "SELECT answered FROM picture_absent WHERE release=?", {release});
+        if (next(row.get()) && sqlite3_column_int64(row.get(), 0) >= *written) continue;
+        write(db, "INSERT OR REPLACE INTO picture_absent VALUES (?,?)", {release, *written});
+        ++taken;
+    }
+    return taken;
+}
 }  // namespace absent
 
 }  // namespace doujin::picture_dates
