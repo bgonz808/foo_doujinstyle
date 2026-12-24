@@ -683,7 +683,9 @@ public:
                 opened = open_mega_zip(args);
             } else {
                 if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
-                if (doujin::mediafire_index_url(url, true)) {
+                if (doujin::hosts::plain_file(url)) {
+                    args["plain"] = true;
+                } else if (doujin::mediafire_index_url(url, true)) {
                     const auto resolved = mediafire_->resolve({{"url", url}, {"referrer", request.value("referrer", "")}});
                     if (resolved.at("status") != 200)
                         throw std::runtime_error("MediaFire archive link resolution failed: HTTP " + std::to_string(resolved.at("status").get<unsigned>()));
@@ -1365,13 +1367,14 @@ private:
     nlohmann::ordered_json open_mediafire_zip(const nlohmann::ordered_json& args) {
         if (!mediafire_) mediafire_ = std::make_unique<doujin::MediaFireHttp>();
         mega_cipher_.reset();
+        // `plain`: a host whose link is the file itself; the same reader, asked of that host.
         auto result = open_remote_zip(args, [this, url = args.at("url").get<std::string>(),
-            referrer = args.value("referrer", ""), policy = args.value("policy", "")]
+            referrer = args.value("referrer", ""), policy = args.value("policy", ""), plain = args.value("plain", false)]
             (auto offset, auto length, const auto& validator) {
-                auto range = mediafire_->range_bytes(url, referrer, policy, offset, length, validator);
+                auto range = mediafire_->range_bytes(url, referrer, policy, offset, length, validator, plain);
                 if (range.status != 206)
-                    throw doujin::MediaFireRangeError("MediaFire archive range returned HTTP " +
-                        std::to_string(range.status) + "; response body skipped");
+                    throw doujin::MediaFireRangeError(std::string(plain ? "Archive" : "MediaFire archive") +
+                        " range returned HTTP " + std::to_string(range.status) + "; response body skipped");
                 return doujin::CatalogRangeReply{range.span, std::move(range.body), std::move(range.etag),
                                                 std::move(range.modified), std::move(range.disposition)};
             });

@@ -3,6 +3,7 @@
 #include "http3_policy.hpp"
 #include "live_provider_trace.hpp"
 
+#include "hosts.hpp"
 #include "mediafire_page.hpp"
 #include "mega_public.hpp"
 #include "mediafire_download_policy.hpp"
@@ -365,8 +366,11 @@ public:
         std::string header, body, etag, modified, disposition;
     };
 
+    // `plain`: the address is a file on a host whose link is the file itself (hosts.hpp); it and whatever it
+    // redirects to must be such an address. Otherwise a MediaFire download host.
     Range range_bytes(const std::string& url, const std::string& referrer, const std::string& policy,
-                      std::optional<std::uint64_t> offset, std::uint64_t length, const std::string& validator) {
+                      std::optional<std::uint64_t> offset, std::uint64_t length, const std::string& validator,
+                      bool plain = false) {
         const auto start = offset.value_or(0);
         const bool suffix = !offset;
         if (!length || length > units::mebi{2} || start > UINT64_MAX - length)
@@ -378,7 +382,8 @@ public:
                 throw std::runtime_error("Invalid MediaFire range validator");
             headers += L"If-Range: " + wide(validator) + L"\r\n";
         }
-        return get(url, referrer, policy, headers, [](std::string_view url) { return mediafire_index_url(url, false); },
+        return get(url, referrer, policy, headers,
+                   [plain](std::string_view next) { return plain ? hosts::plain_file(next) : mediafire_index_url(next, false); },
                    [&](HINTERNET request, DWORD status, const std::string&) -> Range {
             if (status != 206) {
                 Range response{};
