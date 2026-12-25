@@ -1,4 +1,5 @@
 // The site's page layouts are rows of one table: each is told from the page, and its readers give the same records.
+#include "catalog_chart_job.hpp"
 #include "site_discovery.hpp"
 #include "site_offers.hpp"
 
@@ -112,7 +113,12 @@ int main() {
     assert(ranked.at("month").at(0).at("id") == 32706 && ranked.at("month").at(0).at("album") == "First of the month" &&
            ranked.at("month").at(0).at("artist") == "canoue" && ranked.at("month").at(0).at("chart_rank") == 1);
     assert(ranked.at("all").at(1).at("id") == 202 && ranked.at("all").at(1).at("chart_rank") == 2);
-    assert(ranked.at("all").at(1).at("chart_downloads") == 0);  // the layout of 2026 does not say how many
+    assert(ranked.at("all").at(1).at("chart_downloads").is_null());  // the layout of 2026 does not say how many: not known
+    // A ranking kept with its downloads not known is a ranking; one with a count below nothing is not.
+    assert(doujin::chart_job::chart_listing(ranked.at("all").at(1)).at("id") == 202);
+    assert(refused([] {
+        (void)doujin::chart_job::chart_listing({{"id", 7}, {"album", "A"}, {"chart_rank", 3}, {"chart_downloads", -1}});
+    }).find("Invalid persisted chart ranking") != std::string::npos);
 
     // A release's page.
     const auto old_read = detail(old_release, 548, "", "");

@@ -119,14 +119,16 @@ inline std::string record(const nlohmann::ordered_json& release, std::string_vie
     std::string rank;
     const auto rank_value = release.find("chart_rank");
     const auto downloads_value = release.find("chart_downloads");
-    if (rank_value != release.end() && downloads_value != release.end() &&
-        rank_value->is_number_integer() && downloads_value->is_number_integer() &&
-        *rank_value > 0 && *downloads_value >= 0) {
-        auto number = std::to_string(downloads_value->get<std::uint64_t>());
-        for (std::size_t pos = number.size(); pos > 3; pos -= 3)
-            number.insert(pos - 3, ",");
-        rank = "#" + std::to_string(rank_value->get<std::uint64_t>()) +
-            " · " + number + " downloads";
+    if (rank_value != release.end() && rank_value->is_number_integer() && *rank_value > 0) {
+        // The rank, and how many downloads when the site says.
+        if (downloads_value != release.end() && downloads_value->is_number_integer() && *downloads_value >= 0) {
+            auto number = std::to_string(downloads_value->get<std::uint64_t>());
+            for (std::size_t pos = number.size(); pos > 3; pos -= 3)
+                number.insert(pos - 3, ",");
+            rank = "#" + std::to_string(rank_value->get<std::uint64_t>()) + " · " + number + " downloads";
+        } else if (downloads_value != release.end() && downloads_value->is_null()) {
+            rank = "#" + std::to_string(rank_value->get<std::uint64_t>());
+        }
     }
     return "\x1e" + std::to_string(id) + "\t" + album + "\t" +
            safe_text(text(release, "artist")) + "\t" + format + "\t" +

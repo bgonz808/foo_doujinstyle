@@ -499,7 +499,7 @@ inline nlohmann::ordered_json charts_2026(const CatalogHtml& doc) {
             const auto artist = doc.first(item, [&](auto i) { return doc.has_class(i, "top-who"); });
             auto row = release_row(*id, doc.clean(title), artist ? doc.clean(artist) : "", nlohmann::ordered_json::array(), "");
             row["chart_rank"] = rankings.size() + 1;
-            row["chart_downloads"] = 0;  // not said by this layout
+            row["chart_downloads"] = nullptr;  // not said by this layout: not known
             rankings.push_back(std::move(row));
         }
     }
