@@ -204,8 +204,8 @@ inline nlohmann::ordered_json browse_links(std::string_view body, std::string_vi
     return result;
 }
 
-inline nlohmann::ordered_json listing(std::string_view body, std::size_t limit, bool include_forms) {
-    const CatalogHtml doc(body);
+// The layout seen from 2019: a `mainbar`, a listing's releases are of class gridBox, a release's fields a table.
+inline nlohmann::ordered_json listing_2019(const CatalogHtml& doc, std::size_t limit, bool include_forms) {
     auto rows = nlohmann::ordered_json::array();
     std::size_t count = 0;
     for (std::size_t card = 1; card < doc.nodes.size(); ++card) {
@@ -274,8 +274,7 @@ inline std::optional<std::int64_t> download_count(std::string_view text) {
     return {};
 }
 
-inline nlohmann::ordered_json charts(std::string_view body) {
-    const CatalogHtml doc(body);
+inline nlohmann::ordered_json charts_2019(const CatalogHtml& doc) {
     std::map<std::size_t, std::string_view> headings;
     for (std::size_t i = 1; i < doc.nodes.size(); ++i) {
         if (!html_token("h1 h2 h3 h4 h5 h6", doc.nodes[i].name)) continue;
@@ -353,8 +352,7 @@ inline std::string site_date(std::string value) {
     return formatted.empty() ? value : formatted;
 }
 
-inline nlohmann::ordered_json detail(std::string_view body, std::int64_t id, const std::string& url, std::string policy) {
-    const CatalogHtml doc(body);
+inline nlohmann::ordered_json detail_2019(const CatalogHtml& doc, std::int64_t id, const std::string& url, std::string policy) {
     const auto main = doc.first(0, [&](auto i) { return doc.nodes[i].name == "mainbar"; });
     const auto heading = main ? doc.first(main, [&](auto i) { return doc.nodes[i].name == "h2"; }) : 0;
     const auto title = heading ? doc.clean(heading) : "";
@@ -407,6 +405,231 @@ inline nlohmann::ordered_json detail(std::string_view body, std::int64_t id, con
     return {{"row", std::move(row)}, {"forms", std::move(downloads)}};
 }
 
+// The layout of 2026-12-25: a listing's releases are `article.card`, a release is `article.album`, the charts are
+// blocks with ids; a release's id is in its download form.
+inline std::optional<std::int64_t> form_release_2026(const CatalogHtml& doc, std::size_t form) {
+    std::string_view action, id;
+    for (auto j = form + 1; j < doc.nodes[form].end; ++j) {
+        if (doc.nodes[j].name != "input" || doc.attr(j, "type") != "hidden") continue;
+        if (doc.attr(j, "name") == "do") action = doc.attr(j, "value");
+        else if (doc.attr(j, "name") == "id") id = doc.attr(j, "value");
+    }
+    return action == "download" ? integer(id) : std::nullopt;
+}
+inline std::optional<std::int64_t> release_within_2026(const CatalogHtml& doc, std::size_t scope) {
+    for (auto i = scope + 1; i < doc.nodes[scope].end; ++i)
+        if (doc.nodes[i].name == "form")
+            if (const auto id = form_release_2026(doc, i)) return id;
+    return std::nullopt;
+}
+
+inline nlohmann::ordered_json forms_2026(const CatalogHtml& doc, std::size_t scope, std::int64_t id, std::string_view page = {},
+                                         std::string_view policy = {}) {
+    std::map<std::int64_t, nlohmann::ordered_json> sorted;
+    for (auto i = scope + 1; i < doc.nodes[scope].end; ++i) {
+        if (doc.nodes[i].name != "form") continue;
+        auto data = nlohmann::ordered_json::object();
+        for (auto j = i + 1; j < doc.nodes[i].end; ++j) {
+            const auto name = doc.attr(j, "name");
+            if (doc.nodes[j].name == "input" && doc.attr(j, "type") == "hidden" &&
+                (name == "do" || name == "id" || name == "type" || name == "source")) data[name] = doc.attr(j, "value");
+        }
+        if (data.value("do", "") != "download" || data.value("id", "") != std::to_string(id) || data.value("type", "") != "1")
+            continue;
+        const auto slot = integer(data.value("source", "0"));
+        if (!slot) continue;
+        if (!page.empty()) {
+            const auto method = doc.attr(i, "method");
+            data["action"] = resolve_url(page, doc.attr(i, "action"));
+            data["document_url"] = page;
+            data["method"] = method.empty() ? "get" : lower_ascii(std::string(method));
+            data["button_value"] = "";  // the action is the `do` field; its button has no name
+            data["referrer_policy"] = policy;
+        }
+        sorted.try_emplace(*slot, std::move(data));
+    }
+    auto output = nlohmann::ordered_json::array();
+    for (auto& [slot, entry] : sorted) output.push_back(std::move(entry));
+    return output;
+}
+
+inline nlohmann::ordered_json listing_2026(const CatalogHtml& doc, std::size_t limit, bool include_forms) {
+    auto rows = nlohmann::ordered_json::array();
+    std::size_t count = 0;
+    for (std::size_t card = 1; card < doc.nodes.size(); ++card) {
+        if (doc.nodes[card].name != "article" || !doc.has_class(card, "card")) continue;
+        const auto id = release_within_2026(doc, card);
+        if (!id) continue;
+        ++count;
+        if (rows.size() >= limit) continue;
+        const auto title = doc.first(card, [&](auto i) { return doc.has_class(i, "card-title"); });
+        const auto artist = doc.first(card, [&](auto i) { return doc.has_class(i, "card-who"); });
+        auto tags = nlohmann::ordered_json::array();
+        for (auto i = card + 1; i < doc.nodes[card].end; ++i)
+            if (doc.nodes[i].name == "a" && doc.has_class(i, "tag")) tags.push_back(doc.clean(i));
+        const auto format = doc.first(card, [&](auto i) { return doc.has_class(i, "badge-kind") && doc.attr(i, "title") == "Format"; });
+        auto row = release_row(*id, title ? doc.clean(title) : "", artist ? doc.clean(artist) : "", std::move(tags),
+                               format ? doc.clean(format) : "");
+        if (include_forms) row["download_forms"] = forms_2026(doc, card, *id);
+        rows.push_back(std::move(row));
+    }
+    // The layout does not say how many there are in all. A search that found nothing has no cards.
+    std::optional<std::int64_t> total;
+    if (!count) {
+        const auto body = doc.first(0, [&](auto i) { return doc.nodes[i].name == "body"; });
+        if (!body || !doc.has_class(body, "page-search")) throw std::runtime_error("DoujinStyle returned no recognizable catalog cards");
+        total = 0;
+    }
+    nlohmann::ordered_json result{{"total_results", total ? nlohmann::ordered_json(*total) : nlohmann::ordered_json()}, {"rows_on_page", count}, {"releases", std::move(rows)}};
+    if (auto icon = site_icon(doc); !icon.is_null()) result["site_icon"] = std::move(icon);
+    return result;
+}
+
+inline nlohmann::ordered_json charts_2026(const CatalogHtml& doc) {
+    nlohmann::ordered_json rows{{"month", nlohmann::ordered_json::array()}, {"all", nlohmann::ordered_json::array()}};
+    for (const auto& [panel_id, key] : {std::pair<std::string_view, const char*>{"top-month", "month"}, {"top-all", "all"}}) {
+        const auto panel = doc.first(0, [&](auto i) { return doc.attr(i, "id") == panel_id; });
+        if (!panel) continue;
+        auto& rankings = rows[key];
+        for (auto item = panel + 1; item < doc.nodes[panel].end; ++item) {
+            if (doc.nodes[item].name != "li") continue;
+            const auto id = release_within_2026(doc, item);
+            const auto title = doc.first(item, [&](auto i) { return doc.has_class(i, "top-title"); });
+            if (!id || !title) continue;
+            const auto artist = doc.first(item, [&](auto i) { return doc.has_class(i, "top-who"); });
+            auto row = release_row(*id, doc.clean(title), artist ? doc.clean(artist) : "", nlohmann::ordered_json::array(), "");
+            row["chart_rank"] = rankings.size() + 1;
+            row["chart_downloads"] = 0;  // not said by this layout
+            rankings.push_back(std::move(row));
+        }
+    }
+    if (rows["month"].empty() || rows["all"].empty())
+        throw std::runtime_error("DoujinStyle did not return both recognizable popularity charts");
+    return {{"charts", std::move(rows)}, {"site_icon", site_icon(doc)}, {"releases", nlohmann::ordered_json::array()}};
+}
+
+// "3 Aug 2019" as a date; anything else as site_date reads it.
+inline std::string site_date_2026(const std::string& value) {
+    const auto first = value.find(' ');
+    const auto second = first == value.npos ? value.npos : value.find(' ', first + 1);
+    if (second == value.npos) return site_date(value);
+    constexpr std::array<std::string_view, 12> months{"jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"};
+    const auto day = integer(std::string_view(value).substr(0, first));
+    const auto month = std::find(months.begin(), months.end(), lower_ascii(value.substr(first + 1, second - first - 1)).substr(0, 3));
+    const auto year = std::string_view(value).substr(second + 1);
+    if (!day || month == months.end() || !integer(year)) return site_date(value);
+    auto formatted = format_release_date(std::string(year) + "-" + std::to_string(month - months.begin() + 1) + "-" + std::to_string(*day));
+    return formatted.empty() ? value : formatted;
+}
+
+inline nlohmann::ordered_json detail_2026(const CatalogHtml& doc, std::int64_t id, const std::string& url, std::string policy) {
+    const auto album = doc.first(0, [&](auto i) { return doc.nodes[i].name == "article" && doc.has_class(i, "album"); });
+    const auto heading = album ? doc.first(album, [&](auto i) { return doc.has_class(i, "album-title"); }) : 0;
+    const auto title = heading ? doc.clean(heading) : "";
+    if (title.empty()) throw std::runtime_error("DoujinStyle did not return a recognizable release page");
+    std::map<std::string, std::size_t> fields;
+    for (auto item = album + 1; item < doc.nodes[album].end; ++item) {
+        if (!doc.has_class(item, "spec-row")) continue;
+        const auto label = doc.first(item, [&](auto i) { return doc.nodes[i].name == "dt"; });
+        const auto value = doc.first(item, [&](auto i) { return doc.nodes[i].name == "dd"; });
+        if (label && value) fields.insert_or_assign(lower_ascii(doc.clean(label)), value);
+    }
+    const auto value = [&](const char* field) {
+        const auto at = fields.find(field);
+        return at == fields.end() ? std::string{} : doc.clean(at->second);
+    };
+    auto tags = nlohmann::ordered_json::array();
+    if (const auto tag = fields.find("tags"); tag != fields.end()) {
+        for (auto i = tag->second + 1; i < doc.nodes[tag->second].end; ++i)
+            if (doc.nodes[i].name == "a") tags.push_back(doc.clean(i));
+    }
+    const auto artist = doc.first(album, [&](auto i) { return doc.has_class(i, "album-artist"); });
+    auto row = release_row(id, title, artist ? doc.clean(artist) : "", std::move(tags), value("format"));
+    row["listed_at"] = text_or_null(site_date_2026(value("added")));
+    row["updated_at"] = text_or_null(site_date_2026(value("updated")));
+    for (const auto& [label, index] : fields) {
+        auto key = label;
+        std::erase_if(key, [](char c) { return c < 'a' || c > 'z'; });
+        const char* field = nullptr;
+        if (key == "albumartist") field = "album_artist";
+        else if (key == "publisher" || key == "label" || key == "recordlabel") field = "publisher";
+        else if (html_token("catalog catalogid catalognumber catalogno catno", key)) field = "catalog_id";
+        else if (key == "releasedate") field = "release_date";
+        if (field) {
+            auto text = doc.clean(index);
+            if (text.empty()) continue;
+            row[field] = std::move(text);
+            row["evidence"][field] = "DoujinStyle detail";
+        }
+    }
+    // The page's own list of the release's tracks, in order.
+    if (const auto list = doc.first(album, [&](auto i) { return doc.has_class(i, "tl-list"); })) {
+        auto titles = nlohmann::ordered_json::array();
+        for (auto i = list + 1; i < doc.nodes[list].end; ++i)
+            if (doc.has_class(i, "tl-name")) titles.push_back(doc.clean(i));
+        if (!titles.empty()) row["track_titles"] = std::move(titles);
+    }
+    policy = std::string(referrer_policy(policy));
+    for (std::size_t i = 1; i < doc.nodes.size(); ++i) {
+        if (doc.nodes[i].name == "meta" && lower_ascii(std::string(doc.attr(i, "name"))) == "referrer")
+            if (const auto next = referrer_policy(doc.attr(i, "content")); !next.empty()) policy = next;
+    }
+    auto downloads = forms_2026(doc, album, id, url.empty() ? release_url(id) : url, policy);
+    row["download_offer"] = !downloads.empty();
+    return {{"row", std::move(row)}, {"forms", std::move(downloads)}};
+}
+
+// The site's page layouts, one row each: how a page of the layout is told, and its reader for each kind of page.
+// Every reader gives the same records; nothing after them knows which layout answered. The layout is told from each
+// page, so that two may be served side by side.
+struct Layout {
+    std::string_view name;  // the year it was first seen
+    bool (*recognises)(const CatalogHtml&);
+    nlohmann::ordered_json (*listing)(const CatalogHtml&, std::size_t, bool);
+    nlohmann::ordered_json (*charts)(const CatalogHtml&);
+    nlohmann::ordered_json (*detail)(const CatalogHtml&, std::int64_t, const std::string&, std::string);
+};
+inline bool is_2019(const CatalogHtml& doc) {
+    return doc.first(0, [&](auto i) { return doc.nodes[i].name == "mainbar"; }) != 0;
+}
+inline bool is_2026(const CatalogHtml& doc) {
+    return doc.first(0, [&](auto i) {
+        return doc.attr(i, "id") == "top-month" ||
+               (doc.nodes[i].name == "article" && (doc.has_class(i, "album") || doc.has_class(i, "card")));
+    }) != 0;
+}
+inline constexpr Layout layouts[] = {
+    {"2019", is_2019, listing_2019, charts_2019, detail_2019},
+    {"2026", is_2026, listing_2026, charts_2026, detail_2026},
+};
+inline const Layout* layout_of(const CatalogHtml& doc) {
+    for (const auto& layout : layouts)
+        if (layout.recognises(doc)) return &layout;
+    return nullptr;
+}
+// A page in no known layout is refused as the kind of page it was asked as, and for that reason.
+inline const Layout& known_layout(const CatalogHtml& doc, const char* refusal) {
+    if (const auto* layout = layout_of(doc)) return *layout;
+    throw std::runtime_error(std::string(refusal) + ": the page's layout is not recognised");
+}
+
 // Which of the site's page layouts a page is in ("2019", "2026"); empty for neither.
-inline std::string layout_name(std::string_view) { return {}; }
+inline std::string layout_name(std::string_view body) {
+    const CatalogHtml doc(body);
+    const auto* layout = layout_of(doc);
+    return layout ? std::string(layout->name) : std::string();
+}
+
+inline nlohmann::ordered_json listing(std::string_view body, std::size_t limit, bool include_forms) {
+    const CatalogHtml doc(body);
+    return known_layout(doc, "DoujinStyle returned no recognizable catalog cards").listing(doc, limit, include_forms);
+}
+inline nlohmann::ordered_json charts(std::string_view body) {
+    const CatalogHtml doc(body);
+    return known_layout(doc, "DoujinStyle did not return both recognizable popularity charts").charts(doc);
+}
+inline nlohmann::ordered_json detail(std::string_view body, std::int64_t id, const std::string& url, std::string policy) {
+    const CatalogHtml doc(body);
+    return known_layout(doc, "DoujinStyle did not return a recognizable release page").detail(doc, id, url, std::move(policy));
+}
 }

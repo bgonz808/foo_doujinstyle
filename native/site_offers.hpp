@@ -167,7 +167,20 @@ inline nlohmann::ordered_json describe_offer(std::string_view url) {
 }
 
 // What is posted for a download form.
-inline std::string offer_content(const nlohmann::ordered_json&) { return {}; }
+// The layout of 2026 names the action in a `do` field; the earlier one in its button's value.
+inline std::string offer_content(const nlohmann::ordered_json& form) {
+    std::string content;
+    for (const char* field : {"do", "id", "type", "source"}) {
+        if (!form.contains(field)) continue;
+        if (!content.empty()) content += '&';
+        content += field;
+        content += '=';
+        content += percent_encode(form.at(field).get_ref<const std::string&>(), {}, true);
+    }
+    if (!form.contains("do"))
+        content += "&download_link=" + percent_encode(form.at("button_value").get_ref<const std::string&>(), {}, true);
+    return content;
+}
 
 inline bool inspectable_offer(std::string_view url, const nlohmann::ordered_json& offer) {
     const std::string_view host(offer.at("host").get_ref<const std::string&>());
@@ -202,15 +215,7 @@ public:
         if (!allowed(action) || form.at("method") != "post" ||
             navigation_referrer(action, action, "origin") != navigation_referrer(source, source, "origin"))
             throw std::runtime_error("Unexpected DoujinStyle download form destination or method");
-        std::string content;
-        for (const char* field : {"id", "type", "source"}) {
-            if (!form.contains(field)) continue;
-            if (!content.empty()) content += '&';
-            content += field;
-            content += '=';
-            content += percent_encode(form.at(field).get_ref<const std::string&>(), {}, true);
-        }
-        content += "&download_link=" + percent_encode(form.at("button_value").get_ref<const std::string&>(), {}, true);
+        const auto content = offer_content(form);
         if (diagnostic) (*diagnostic)["stage"] = "post";
         const auto response = post(action, source, policy, content);
         if (diagnostic) {
