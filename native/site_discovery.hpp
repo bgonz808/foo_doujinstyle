@@ -406,4 +406,7 @@ inline nlohmann::ordered_json detail(std::string_view body, std::int64_t id, con
     row["download_offer"] = !downloads.empty();
     return {{"row", std::move(row)}, {"forms", std::move(downloads)}};
 }
+
+// Which of the site's page layouts a page is in ("2019", "2026"); empty for neither.
+inline std::string layout_name(std::string_view) { return {}; }
 }

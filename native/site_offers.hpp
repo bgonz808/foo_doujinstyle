@@ -166,6 +166,9 @@ inline nlohmann::ordered_json describe_offer(std::string_view url) {
     return offer;
 }
 
+// What is posted for a download form.
+inline std::string offer_content(const nlohmann::ordered_json&) { return {}; }
+
 inline bool inspectable_offer(std::string_view url, const nlohmann::ordered_json& offer) {
     const std::string_view host(offer.at("host").get_ref<const std::string&>());
     const auto last = host.find_last_not_of('.');
