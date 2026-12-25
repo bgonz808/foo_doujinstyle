@@ -588,8 +588,11 @@ inline std::vector<std::string> plan(const doujin::discovery::SiteLink& link, co
     };
     try {
         if (link.kind == doujin::discovery::SiteLink::Kind::release) {
-            const auto read = doujin::discovery::detail(page, link.release, doujin::discovery::release_url(link.release), "");
-            listed.push_back({link.release, text(read.at("row"), "album"), text(read.at("row"), "artist")});
+            // An address by name holds no id: the page says which release it is.
+            const auto id = link.release ? link.release : doujin::discovery::release_of(page).value_or(0);
+            if (!id) throw std::runtime_error("DoujinStyle did not return a recognizable release page");
+            const auto read = doujin::discovery::detail(page, id, doujin::discovery::release_url(id), "");
+            listed.push_back({id, text(read.at("row"), "album"), text(read.at("row"), "artist")});
         } else {
             const auto rows = doujin::discovery::listing(page, 100, false);
             for (const auto& row : rows.at("releases"))

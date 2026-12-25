@@ -629,6 +629,16 @@ template <class Read> nlohmann::ordered_json read_page(const CatalogHtml& doc, R
     }
 }
 
+// The release a release's page is of, for a page reached by an address that holds no id; nothing when the page
+// does not say.
+inline std::optional<std::int64_t> release_of(std::string_view body) {
+    const CatalogHtml doc(body);
+    const auto album = doc.first(0, [&](auto i) { return doc.nodes[i].name == "article" && doc.has_class(i, "album"); });
+    // Its own download form is in its actions; a related release's is further down.
+    const auto actions = album ? doc.first(album, [&](auto i) { return doc.has_class(i, "album-actions"); }) : 0;
+    return actions ? release_within_2026(doc, actions) : std::nullopt;
+}
+
 // Which of the site's page layouts a page is in ("2019", "2026"); empty for neither.
 inline std::string layout_name(std::string_view body) {
     const CatalogHtml doc(body);
