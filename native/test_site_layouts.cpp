@@ -112,7 +112,7 @@ int main() {
     assert(ranked.at("month").at(0).at("id") == 32706 && ranked.at("month").at(0).at("album") == "First of the month" &&
            ranked.at("month").at(0).at("artist") == "canoue" && ranked.at("month").at(0).at("chart_rank") == 1);
     assert(ranked.at("all").at(1).at("id") == 202 && ranked.at("all").at(1).at("chart_rank") == 2);
-    assert(ranked.at("all").at(1).at("chart_downloads") == 0);  // the layout of 2026 does not say how many
+    assert(ranked.at("all").at(1).at("chart_downloads").is_null());  // the layout of 2026 does not say how many: not known
 
     // A release's page.
     const auto old_read = detail(old_release, 548, "", "");
