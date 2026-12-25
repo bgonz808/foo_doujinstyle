@@ -107,6 +107,37 @@ int main() {
     assert(refused([] { (void)listing(new_page("page-home src-music", "<p>Nothing</p>"), 20, true); }).find("no recognizable catalog cards") !=
            std::string::npos);
 
+    // How many there are in all: a search says it; any listing's pager says how many pages.
+    const std::string count = R"(<p class="more-count">Showing <span class="more-range">1–20</span> of 7,379</p>)";
+    const std::string pager = R"(<nav class="pager" aria-label="Pages"><span class="pg-nums"><span class="pg is-on">1</span>)"
+        R"(<a class="pg" href="./?p=home&amp;page=1">2</a><span class="pg-gap">…</span><a class="pg" href="./?p=home&amp;page=1503">1504</a></span>)"
+        R"(<a class="pg pg-step" href="./?p=home&amp;page=1" rel="next"><span>Older</span></a></nav>)";
+    const auto counted = listing(new_page("page-search src-music", new_card("1", "A", "B") + count + pager), 20, false);
+    assert(counted.at("total_results") == 7379 && counted.at("pages") == 1504);
+    const auto paged = listing(new_page("page-home src-music", pager + new_card("1", "A", "B")), 20, false);
+    assert(paged.at("total_results").is_null() && paged.at("pages") == 1504);
+    assert(!now.contains("pages") && !was.contains("pages"));  // not said: not there
+
+    // A release's page says which release it is, for an address that holds no id.
+    using doujin::discovery::release_of;
+    assert(release_of(new_release) == 548);            // its own, not the related release's
+    assert(!release_of(new_listing) && !release_of(old_release) && !release_of("<html></html>"));
+
+    // An address by name is a release whose id its page gives.
+    using doujin::discovery::SiteLink;
+    const auto named = doujin::discovery::read_link("https://doujinstyle.com/music/alstroemeria-records-cloud-9");
+    assert(named && named->kind == SiteLink::Kind::release && named->release == 0 &&
+           named->named == "/music/alstroemeria-records-cloud-9");
+    assert(doujin::discovery::link_url(*named) == "https://doujinstyle.com/music/alstroemeria-records-cloud-9");
+    const auto typed = doujin::discovery::read_link("  www.doujinstyle.com/music/%E5%B0%91-x?utm=1#top \n");
+    assert(typed && typed->named == "/music/%E5%B0%91-x");
+    assert(!doujin::discovery::read_link("https://doujinstyle.com/music/") &&
+           !doujin::discovery::read_link("https://doujinstyle.com/music/a/b") &&
+           !doujin::discovery::read_link("https://example.com/music/a") &&
+           !doujin::discovery::read_link("https://doujinstyle.com/games/a"));
+    assert(doujin::discovery::link_url(*doujin::discovery::read_link("https://doujinstyle.com/?p=page&type=1&id=5")) ==
+           "https://doujinstyle.com/?p=page&type=1&id=5");
+
     // The charts.
     const auto ranked = charts(new_listing).at("charts");
     assert(ranked.at("month").size() == 1 && ranked.at("all").size() == 2);

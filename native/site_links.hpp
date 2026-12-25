@@ -122,6 +122,7 @@ struct SiteLink {
     std::string search;        // search: its kind
     std::string query;         // search: as typed
     std::int64_t page = 0;     // search, listing: from zero
+    std::string named;         // release: its address by name ("/music/…") when it holds no id; `release` is then 0
     bool operator==(const SiteLink&) const = default;
 };
 

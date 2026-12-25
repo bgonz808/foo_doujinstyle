@@ -618,6 +618,10 @@ template <class Read> nlohmann::ordered_json read_page(const CatalogHtml& doc, R
     }
 }
 
+// The release a release's page is of, for a page reached by an address that holds no id; nothing when the page
+// does not say.
+inline std::optional<std::int64_t> release_of(std::string_view) { return std::nullopt; }
+
 // Which of the site's page layouts a page is in ("2019", "2026"); empty for neither.
 inline std::string layout_name(std::string_view body) {
     const CatalogHtml doc(body);
