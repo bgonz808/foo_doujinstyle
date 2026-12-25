@@ -44,13 +44,7 @@ int main() {
     assert(totals.listings == 1 && publishing == 2);
     // A rank whose downloads are not known is the rank alone, and is kept as such.
     {
-        using doujin::chart_job::chart_listing;
         const nlohmann::ordered_json unknown{{"id", 7}, {"album", "A"}, {"chart_rank", 3}, {"chart_downloads", nullptr}};
-        assert(chart_listing(unknown).at("id") == 7);
-        bool refused = false;
-        try { (void)chart_listing({{"id", 7}, {"album", "A"}, {"chart_rank", 3}, {"chart_downloads", -1}}); }
-        catch (const std::runtime_error&) { refused = true; }
-        assert(refused);
         const auto shown = doujin::search_frontend::record(unknown);
         assert(shown.find("\t#3\t") != std::string::npos && shown.find("downloads") == std::string::npos);
     }

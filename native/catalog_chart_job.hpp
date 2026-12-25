@@ -35,7 +35,9 @@ inline nlohmann::ordered_json chart_listing(const nlohmann::ordered_json& row) {
         row["id"].get<std::int64_t>() <= 0 || !row.contains("album") || !row["album"].is_string() ||
         !row.contains("chart_rank") || !row["chart_rank"].is_number_integer() ||
         row["chart_rank"].get<std::int64_t>() < 1 || !row.contains("chart_downloads") ||
-        !row["chart_downloads"].is_number_integer() || row["chart_downloads"].get<std::int64_t>() < 0)
+        // a count, or null when the site's layout does not say it
+        !(row["chart_downloads"].is_null() ||
+          (row["chart_downloads"].is_number_integer() && row["chart_downloads"].get<std::int64_t>() >= 0)))
         throw std::runtime_error("Invalid persisted chart ranking");
     auto listing = nlohmann::ordered_json::object();
     for (auto it = row.begin(); it != row.end(); ++it)
