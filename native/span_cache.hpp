@@ -4,7 +4,8 @@
 // - each block holds one run of bytes; pieces that touch or overlap it merge, a piece apart from
 //   it replaces it;
 // - run starts (a track start, a seek target) live in a protected area of the budget, so a
-//   stream or a background scan cannot push them out before playback starts;
+//   stream or a background scan cannot push them out before playback starts; the area's least
+//   recently used leave it when it is full, and are then kept as any other bytes are;
 // - blocks playback has read to their end leave before older unread ones;
 // - otherwise least recently used first;
 // - bytes within the ranges of tracks open for playback are kept apart, within their own budget
@@ -178,8 +179,24 @@ private:
         counter(class_of(block)) += block.data.size();
     }
 
+    // The least recently used run start leaves the protected area and is kept as any other bytes are: an open
+    // track's, or plain ones under the whole budget.
+    bool demote() {
+        auto oldest = blocks_.end();
+        for (auto it = blocks_.begin(); it != blocks_.end(); ++it)
+            if (class_of(it->second) == Class::start && (oldest == blocks_.end() || it->second.tick < oldest->second.tick))
+                oldest = it;
+        if (oldest == blocks_.end()) return false;
+        auto& block = oldest->second;
+        start_bytes_ -= block.data.size();
+        block.retention = Retention::normal;
+        block.kept = within_kept(block);
+        counter(class_of(block)) += block.data.size();
+        return true;
+    }
+
     void evict() {
-        while (start_bytes_ > start_budget_ && drop(Class::start)) {}
+        while (start_bytes_ > start_budget_ && demote()) {}
         while (normal_bytes_ > max_bytes_ - start_budget_ && drop(Class::normal)) {}
         while (kept_bytes_ > kept_budget_ && drop(Class::kept)) {}
     }

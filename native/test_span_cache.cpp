@@ -78,12 +78,13 @@ int main() {
         assert(valued.bytes() <= 3000);
         valued.insert(50000, bytes_at(50000, 600), SpanCache::Retention::start);
         valued.insert(52000, bytes_at(52000, 600), SpanCache::Retention::start);
-        assert(valued.copy(100, out.data(), 10) == 0);  // the protected area is bounded too
-        // A run start pushed out of the protected area is kept like any other bytes, not let go at once: here it is
-        // newer than the stream's blocks, so one of those leaves instead.
+        // The protected area is bounded too. A run start pushed out of it is kept like any other bytes, not let go at
+        // once: these two were used more lately than the stream's blocks, so those leave instead.
+        assert(valued.copy(100, out.data(), 10) == 10);
         assert(valued.copy(50000, out.data(), 10) == 10);
         assert(valued.copy(52000, out.data(), 10) == 10);
         assert(valued.bytes() <= 3000);
+        assert(valued.copy(18000, out.data(), 10) == 0 && valued.copy(19000, out.data(), 10) == 0);
         const auto start_trim = valued.trim(52600, 52000, 53000);
         assert(start_trim.first == 52600);  // trimming sees protected blocks
     }
