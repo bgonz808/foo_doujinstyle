@@ -588,14 +588,19 @@ inline std::vector<std::string> plan(const doujin::discovery::SiteLink& link, co
     };
     try {
         if (link.kind == doujin::discovery::SiteLink::Kind::release) {
-            const auto read = doujin::discovery::detail(page, link.release, doujin::discovery::release_url(link.release), "");
-            listed.push_back({link.release, text(read.at("row"), "album"), text(read.at("row"), "artist")});
+            // An address by name holds no id: the page says which release it is.
+            const auto id = link.release ? link.release : doujin::discovery::release_of(page).value_or(0);
+            if (!id) throw std::runtime_error("DoujinStyle did not return a recognizable release page");
+            const auto read = doujin::discovery::detail(page, id, doujin::discovery::release_url(id), "");
+            listed.push_back({id, text(read.at("row"), "album"), text(read.at("row"), "artist")});
         } else {
             const auto rows = doujin::discovery::listing(page, 100, false);
             for (const auto& row : rows.at("releases"))
                 listed.push_back({row.at("id").get<std::int64_t>(), text(row, "album"), text(row, "artist")});
             const auto total = rows.value("total_results", nlohmann::ordered_json());
-            if (total.is_number_integer() && total.get<std::int64_t>() > 0) pages_in_all = (total.get<std::int64_t>() + 19) / 20;
+            const auto pages = rows.value("pages", nlohmann::ordered_json());
+            if (pages.is_number_integer() && pages.get<std::int64_t>() > 0) pages_in_all = pages.get<std::int64_t>();
+            else if (total.is_number_integer() && total.get<std::int64_t>() > 0) pages_in_all = (total.get<std::int64_t>() + 19) / 20;
             else if (listed.size() < 20) pages_in_all = link.page + 1;
         }
     } catch (const std::exception&) {

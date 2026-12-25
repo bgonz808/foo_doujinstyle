@@ -54,7 +54,7 @@ public:
             return;
         }
         std::vector<fs::path> references;
-        if (link->kind == doujin::discovery::SiteLink::Kind::release)
+        if (link->kind == doujin::discovery::SiteLink::Kind::release && link->release)
             references = release_references(places.tracks, std::to_string(link->release), abort);
         const auto address = doujin::discovery::link_url(*link);
         if (references.empty()) references = indexed(places, address, callback, abort);

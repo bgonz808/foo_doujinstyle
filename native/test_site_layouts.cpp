@@ -135,8 +135,8 @@ int main() {
            !doujin::discovery::read_link("https://doujinstyle.com/music/a/b") &&
            !doujin::discovery::read_link("https://example.com/music/a") &&
            !doujin::discovery::read_link("https://doujinstyle.com/games/a"));
-    assert(doujin::discovery::link_url(*doujin::discovery::read_link("https://doujinstyle.com/?p=page&type=1&id=5")) ==
-           "https://doujinstyle.com/?p=page&type=1&id=5");
+    const auto by_id = doujin::discovery::read_link("https://doujinstyle.com/?p=page&type=1&id=5");
+    assert(by_id && doujin::discovery::link_url(*by_id) == "https://doujinstyle.com/?p=page&type=1&id=5");
 
     // The charts.
     const auto ranked = charts(new_listing).at("charts");

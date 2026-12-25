@@ -473,14 +473,25 @@ inline nlohmann::ordered_json listing_2026(const CatalogHtml& doc, std::size_t l
         if (include_forms) row["download_forms"] = forms_2026(doc, card, *id);
         rows.push_back(std::move(row));
     }
-    // The layout does not say how many there are in all. A search that found nothing has no cards.
+    // A search says how many there are in all ("Showing 1–20 of 7,379"); a search that found nothing has no cards.
     std::optional<std::int64_t> total;
+    if (const auto shown = doc.first(0, [&](auto i) { return doc.has_class(i, "more-count"); })) {
+        const auto text = doc.clean(shown);
+        if (const auto of = text.rfind(" of "); of != text.npos) total = comma_number(std::string_view(text).substr(of + 4));
+    }
+    // Any listing's pager says how many pages: its last numbered link.
+    std::optional<std::int64_t> pages;
+    if (const auto pager = doc.first(0, [&](auto i) { return doc.nodes[i].name == "nav" && doc.has_class(i, "pager"); }))
+        for (auto i = pager + 1; i < doc.nodes[pager].end; ++i)
+            if (doc.has_class(i, "pg") && !doc.has_class(i, "pg-step"))
+                if (const auto number = integer(doc.clean(i)); number && *number > pages.value_or(0)) pages = number;
     if (!count) {
         const auto body = doc.first(0, [&](auto i) { return doc.nodes[i].name == "body"; });
         if (!body || !doc.has_class(body, "page-search")) throw std::runtime_error("DoujinStyle returned no recognizable catalog cards");
         total = 0;
     }
     nlohmann::ordered_json result{{"total_results", total ? nlohmann::ordered_json(*total) : nlohmann::ordered_json()}, {"rows_on_page", count}, {"releases", std::move(rows)}};
+    if (pages) result["pages"] = *pages;
     if (auto icon = site_icon(doc); !icon.is_null()) result["site_icon"] = std::move(icon);
     return result;
 }
@@ -620,7 +631,13 @@ template <class Read> nlohmann::ordered_json read_page(const CatalogHtml& doc, R
 
 // The release a release's page is of, for a page reached by an address that holds no id; nothing when the page
 // does not say.
-inline std::optional<std::int64_t> release_of(std::string_view) { return std::nullopt; }
+inline std::optional<std::int64_t> release_of(std::string_view body) {
+    const CatalogHtml doc(body);
+    const auto album = doc.first(0, [&](auto i) { return doc.nodes[i].name == "article" && doc.has_class(i, "album"); });
+    // Its own download form is in its actions; a related release's is further down.
+    const auto actions = album ? doc.first(album, [&](auto i) { return doc.has_class(i, "album-actions"); }) : 0;
+    return actions ? release_within_2026(doc, actions) : std::nullopt;
+}
 
 // Which of the site's page layouts a page is in ("2019", "2026"); empty for neither.
 inline std::string layout_name(std::string_view body) {

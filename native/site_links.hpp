@@ -140,24 +140,35 @@ inline std::optional<SiteLink> read_link(std::string_view text) {
         const auto given = parameter(url, "page");
         return given.empty() ? std::optional<std::int64_t>(0) : integer(given);
     };
+    // A release by name, as the layout of 2026 addresses it: one name below /music/, with no id.
+    constexpr std::string_view music = "/music/";
+    const auto path_at = url.find('/', 8);
+    auto path = path_at == url.npos ? std::string_view{} : std::string_view(url).substr(path_at);
+    path = path.substr(0, path.find_first_of("?#"));
+    if (path.starts_with(music)) {
+        const auto name = path.substr(music.size());
+        if (name.empty() || name.find('/') != name.npos) return {};
+        return SiteLink{SiteLink::Kind::release, 0, {}, {}, 0, std::string(path)};
+    }
     const auto p = parameter(url, "p");
     if (p == "page") {
         const auto id = integer(parameter(url, "id"));
         if (parameter(url, "type") != "1" || !id) return {};
-        return SiteLink{SiteLink::Kind::release, *id, {}, {}, 0};
+        return SiteLink{SiteLink::Kind::release, *id, {}, {}, 0, {}};
     }
     if (p == "search") {
         const auto kind = parameter(url, "type");
         const auto query = form_decode(parameter(url, "result"));
         const auto page = page_of();
         if (!search_kind(kind) || !query || query->empty() || !page) return {};
-        return SiteLink{SiteLink::Kind::search, 0, std::string(kind), *query, *page};
+        return SiteLink{SiteLink::Kind::search, 0, std::string(kind), *query, *page, {}};
     }
-    if (p == "random") return SiteLink{SiteLink::Kind::random, 0, {}, {}, 0};
-    if (p == "home" || (p.empty() && url.find('?') == url.npos)) {
+    if (p == "random") return SiteLink{SiteLink::Kind::random, 0, {}, {}, 0, {}};
+    // The site's own address is its first page; another path names something else.
+    if (p == "home" || (p.empty() && url.find('?') == url.npos && (path.empty() || path == "/"))) {
         const auto page = page_of();
         if (!page) return {};
-        return SiteLink{SiteLink::Kind::listing, 0, {}, {}, *page};
+        return SiteLink{SiteLink::Kind::listing, 0, {}, {}, *page, {}};
     }
     return {};
 }
@@ -165,7 +176,7 @@ inline std::optional<SiteLink> read_link(std::string_view text) {
 // The address of what a link asks for, as this module writes it.
 inline std::string link_url(const SiteLink& link) {
     switch (link.kind) {
-    case SiteLink::Kind::release: return release_url(link.release);
+    case SiteLink::Kind::release: return link.release ? release_url(link.release) : std::string(origin) + link.named;
     case SiteLink::Kind::search: return search_url(link.search, link.query, link.page);
     case SiteLink::Kind::listing: return listing_url(link.page);
     default: return random_url();
