@@ -590,7 +590,7 @@ struct Layout {
     nlohmann::ordered_json (*detail)(const CatalogHtml&, std::int64_t, const std::string&, std::string);
 };
 inline bool is_2019(const CatalogHtml& doc) {
-    return doc.first(0, [&](auto i) { return doc.nodes[i].name == "mainbar"; }) != 0;
+    return doc.first(0, [&](auto i) { return doc.nodes[i].name == "mainbar" || doc.has_class(i, "gridBox"); }) != 0;
 }
 inline bool is_2026(const CatalogHtml& doc) {
     return doc.first(0, [&](auto i) {
@@ -607,10 +607,15 @@ inline const Layout* layout_of(const CatalogHtml& doc) {
         if (layout.recognises(doc)) return &layout;
     return nullptr;
 }
-// A page in no known layout is refused as the kind of page it was asked as, and for that reason.
-inline const Layout& known_layout(const CatalogHtml& doc, const char* refusal) {
-    if (const auto* layout = layout_of(doc)) return *layout;
-    throw std::runtime_error(std::string(refusal) + ": the page's layout is not recognised");
+// A page that bears no layout's mark is read as the earliest (a bare fragment of it bears none); when that reader
+// refuses it, the refusal says that the page's layout is not recognised.
+template <class Read> nlohmann::ordered_json read_page(const CatalogHtml& doc, Read&& read) {
+    if (const auto* layout = layout_of(doc)) return read(*layout);
+    try {
+        return read(layouts[0]);
+    } catch (const std::runtime_error& error) {
+        throw std::runtime_error(std::string(error.what()) + ": the page's layout is not recognised");
+    }
 }
 
 // Which of the site's page layouts a page is in ("2019", "2026"); empty for neither.
@@ -622,14 +627,14 @@ inline std::string layout_name(std::string_view body) {
 
 inline nlohmann::ordered_json listing(std::string_view body, std::size_t limit, bool include_forms) {
     const CatalogHtml doc(body);
-    return known_layout(doc, "DoujinStyle returned no recognizable catalog cards").listing(doc, limit, include_forms);
+    return read_page(doc, [&](const Layout& layout) { return layout.listing(doc, limit, include_forms); });
 }
 inline nlohmann::ordered_json charts(std::string_view body) {
     const CatalogHtml doc(body);
-    return known_layout(doc, "DoujinStyle did not return both recognizable popularity charts").charts(doc);
+    return read_page(doc, [&](const Layout& layout) { return layout.charts(doc); });
 }
 inline nlohmann::ordered_json detail(std::string_view body, std::int64_t id, const std::string& url, std::string policy) {
     const CatalogHtml doc(body);
-    return known_layout(doc, "DoujinStyle did not return a recognizable release page").detail(doc, id, url, std::move(policy));
+    return read_page(doc, [&](const Layout& layout) { return layout.detail(doc, id, url, policy); });
 }
 }
