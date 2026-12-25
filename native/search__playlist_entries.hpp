@@ -595,7 +595,9 @@ inline std::vector<std::string> plan(const doujin::discovery::SiteLink& link, co
             for (const auto& row : rows.at("releases"))
                 listed.push_back({row.at("id").get<std::int64_t>(), text(row, "album"), text(row, "artist")});
             const auto total = rows.value("total_results", nlohmann::ordered_json());
-            if (total.is_number_integer() && total.get<std::int64_t>() > 0) pages_in_all = (total.get<std::int64_t>() + 19) / 20;
+            const auto pages = rows.value("pages", nlohmann::ordered_json());
+            if (pages.is_number_integer() && pages.get<std::int64_t>() > 0) pages_in_all = pages.get<std::int64_t>();
+            else if (total.is_number_integer() && total.get<std::int64_t>() > 0) pages_in_all = (total.get<std::int64_t>() + 19) / 20;
             else if (listed.size() < 20) pages_in_all = link.page + 1;
         }
     } catch (const std::exception&) {
