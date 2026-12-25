@@ -78,11 +78,31 @@ int main() {
         assert(valued.bytes() <= 3000);
         valued.insert(50000, bytes_at(50000, 600), SpanCache::Retention::start);
         valued.insert(52000, bytes_at(52000, 600), SpanCache::Retention::start);
-        assert(valued.copy(100, out.data(), 10) == 0);  // the protected area is bounded too
-        assert(valued.copy(50000, out.data(), 10) == 0);
+        // The protected area is bounded too. A run start pushed out of it is kept like any other bytes, not let go at
+        // once: these two were used more lately than the stream's blocks, so those leave instead.
+        assert(valued.copy(100, out.data(), 10) == 10);
+        assert(valued.copy(50000, out.data(), 10) == 10);
         assert(valued.copy(52000, out.data(), 10) == 10);
+        assert(valued.bytes() <= 3000);
+        assert(valued.copy(18000, out.data(), 10) == 0 && valued.copy(19000, out.data(), 10) == 0);
         const auto start_trim = valued.trim(52600, 52000, 53000);
         assert(start_trim.first == 52600);  // trimming sees protected blocks
+    }
+    {
+        // A seek: its first request fills the protected area, and a step back adds another run start. What the first
+        // request fetched stays while the whole budget has room: a seek does not fetch its own bytes twice.
+        SpanCache seek(1000, 10000, 2000);
+        seek.insert(8000, bytes_at(8000, 2000), SpanCache::Retention::start);   // the first guess
+        seek.insert(10000, bytes_at(10000, 2000));                              // reading on
+        seek.insert(6800, bytes_at(6800, 1200), SpanCache::Retention::start);   // a step back
+        assert(seek.copy(8000, out.data(), 1000) == 1000 && seek.copy(9000, out.data(), 1000) == 1000);
+        assert(seek.copy(6800, out.data(), 200) == 200 && seek.copy(7000, out.data(), 1000) == 1000);
+        assert(seek.bytes() == 5200);
+        // Past the whole budget the least recently used leave, the protected area's own last.
+        for (std::uint64_t at = 20000; at < 40000; at += 1000) seek.insert(at, bytes_at(at, 1000));
+        assert(seek.bytes() <= 10000);
+        assert(seek.copy(6800, out.data(), 200) == 200 && seek.copy(7000, out.data(), 1000) == 1000);  // still protected
+        assert(seek.copy(9000, out.data(), 10) == 0);  // pushed out of the area, and then the oldest of the rest
     }
     {
         // Thinning (a session no longer in use) keeps only the run starts.
