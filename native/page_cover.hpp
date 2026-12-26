@@ -99,6 +99,10 @@ inline std::optional<std::string> cover_link(std::string_view body) {
     return std::nullopt;
 }
 
+// The cover's link with the stamp the page gives it ("covers/548.jpg?v=1623814685"), which changes when the
+// picture does; the plain link when the page gives none.
+inline std::optional<std::string> stamped_cover_link(std::string_view body) { return cover_link(body); }
+
 inline bool no_cover(std::string_view body) {
     const auto link = cover_link(body);
     return link && link->starts_with("covers/default_cover.");
