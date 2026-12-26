@@ -618,11 +618,19 @@ inline bool is_2026(const CatalogHtml& doc) {
                (doc.nodes[i].name == "article" && (doc.has_class(i, "album") || doc.has_class(i, "card")));
     }) != 0;
 }
+inline constexpr std::string_view kinds_2019[] = {"blanket", "tags"};
+inline constexpr std::string_view kinds_2026[] = {"blanket", "title", "artist", "tags"};
+inline constexpr std::string_view orders_2026[] = {"new", "old", "title", "title_za", "who", "who_za", "rating"};
+inline constexpr std::string_view formats_2026[] = {"Lossless", "Lossy"};
 inline constexpr Layout layouts[] = {
-    {"2019", is_2019, listing_2019, charts_2019, detail_2019, {}},
-    {"2026", is_2026, listing_2026, charts_2026, detail_2026, {}},
+    {"2019", is_2019, listing_2019, charts_2019, detail_2019, {kinds_2019, {}, {}, false, false}},
+    {"2026", is_2026, listing_2026, charts_2026, detail_2026, {kinds_2026, orders_2026, formats_2026, true, true}},
 };
-inline const Layout* layout_named(std::string_view) { return nullptr; }
+inline const Layout* layout_named(std::string_view name) {
+    for (const auto& layout : layouts)
+        if (layout.name == name) return &layout;
+    return nullptr;
+}
 inline const Layout* layout_of(const CatalogHtml& doc) {
     for (const auto& layout : layouts)
         if (layout.recognises(doc)) return &layout;
@@ -630,11 +638,15 @@ inline const Layout* layout_of(const CatalogHtml& doc) {
 }
 // A page that bears no layout's mark is read as the earliest (a bare fragment of it bears none); when that reader
 // refuses it, the refusal says that the page's layout is not recognised.
+// What is read says which layout it was read as ("layout").
 template <class Read> nlohmann::ordered_json read_page(const CatalogHtml& doc, Read&& read) {
-    if (const auto* layout = layout_of(doc)) return read(*layout);
+    const auto* layout = layout_of(doc);
     try {
-        return read(layouts[0]);
+        auto result = read(layout ? *layout : layouts[0]);
+        if (result.is_object()) result["layout"] = (layout ? *layout : layouts[0]).name;
+        return result;
     } catch (const std::runtime_error& error) {
+        if (layout) throw;
         throw std::runtime_error(std::string(error.what()) + ": the page's layout is not recognised");
     }
 }
