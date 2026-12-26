@@ -469,12 +469,13 @@ Totals run(const Options& options, Submit submit, Emit emit, ReadListing read_li
             header += std::string("  •  ") + (batch.at("cache_hit") == true ? "cached" : "saved") +
                 " by catalog";
             emit(header);
-            // Progress: page, tab, pages expected (0 when the site gave no match count).
+            // Progress: page, tab, pages expected (0 when the site gave no match count), tab, the match count.
             std::size_t expected = 0;
             if (!total.is_null())
                 expected = std::min<std::size_t>(static_cast<std::size_t>(options.pages),
                                                  (total.template get<std::size_t>() + 19) / 20);
-            emit("\x16" + std::to_string(streamed.size() + 1) + "\t" + std::to_string(expected));
+            emit("\x16" + std::to_string(streamed.size() + 1) + "\t" + std::to_string(expected) + "\t" +
+                 (total.is_null() ? std::string{} : total.dump()));
             if (streamed.empty() && !options.artwork.empty())
                 schedule_artwork(0, text(batch, "site_icon"));
             for (const auto& observed : batch.at("releases")) {

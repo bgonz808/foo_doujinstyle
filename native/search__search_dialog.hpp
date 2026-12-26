@@ -847,6 +847,11 @@ private:
         const auto first = std::from_chars(text.data(), text.data() + tab, page);
         const auto second = std::from_chars(text.data() + tab + 1, text.data() + text.size(), pages);
         if (first.ec != std::errc{} || second.ec != std::errc{}) return;
+        // How many the site has in all follows, when it said.
+        std::size_t total = 0;
+        if (second.ptr != text.data() + text.size() && *second.ptr == '\t')
+            (void)std::from_chars(second.ptr + 1, text.data() + text.size(), total);
+        search_total_ = total;
         search_page_ = page;
         search_pages_ = pages;
         update_results_label();
@@ -858,6 +863,7 @@ private:
         if (location_) {
             label += L" (" + std::to_wstring(visible_.size() - pending_results_);
             if (visible_.size() != rows_.size() || pending_results_) label += L"/" + std::to_wstring(rows_.size());
+            if (search_total_ > rows_.size()) label += L" of " + std::to_wstring(search_total_);
             label += L')';
             if (pending_results_) label += L"  ·  " + std::to_wstring(pending_results_) + L" checking";
             if (search_running_ && search_page_ && (!search_pages_ || search_page_ < search_pages_))
@@ -1541,7 +1547,7 @@ private:
         rows_.clear();
         visible_.clear();
         pending_results_ = 0;
-        search_page_ = search_pages_ = 0;
+        search_page_ = search_pages_ = search_total_ = 0;
         projection_dirty_ = false;
         facets_dirty_ = true;
         next_chart_ids_.clear();
@@ -2255,6 +2261,7 @@ private:
     doujin::ResultFilter result_filter_;
     std::size_t pending_results_ = 0;
     std::size_t search_page_ = 0, search_pages_ = 0;  // page progress while a search fetches
+    std::size_t search_total_ = 0;                    // how many the site has in all; 0 unknown
     bool projection_dirty_ = false, facets_dirty_ = false;
     std::vector<std::wstring> download_queue_;
     std::vector<std::wstring> index_queue_, index_then_ids_;
