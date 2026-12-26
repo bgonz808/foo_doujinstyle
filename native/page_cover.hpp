@@ -76,15 +76,24 @@ inline std::optional<std::string> cover(std::string_view body, std::size_t bound
     return std::nullopt;
 }
 
-// Only a relative covers/ link with a plain picture name.
-inline std::optional<std::string> cover_link(std::string_view body) {
+// Only a relative covers/ link with a plain picture name, which may carry a stamp of digits ("?v=1623814685").
+// `stamped`: with its stamp, when it has one.
+inline std::optional<std::string> cover_link(std::string_view body, bool stamped = false) {
     for (std::size_t at = 0; (at = body.find("covers/", at)) != body.npos; at += 7) {
         const auto before = at >= 2 ? body.substr(at - 2, 2) : std::string_view{};
         if (before != "./" && (at == 0 || (body[at - 1] != '"' && body[at - 1] != '\'')))
             continue;  // relative to the page only
-        const auto end = body.find_first_of("\"')", at);
+        // Up to its quote, or to the "&quot;" that stands for one inside an attribute.
+        const auto end = body.find_first_of("\"')&", at);
         if (end == body.npos) return std::nullopt;
-        const auto name = body.substr(at + 7, end - at - 7);
+        auto name = body.substr(at + 7, end - at - 7);
+        std::string_view stamp;
+        if (const auto query = name.find('?'); query != name.npos) {
+            stamp = name.substr(query);
+            name = name.substr(0, query);
+            if (stamp.size() < 4 || !stamp.starts_with("?v=") || stamp.find_first_not_of("0123456789", 3) != stamp.npos)
+                continue;
+        }
         const auto dot = name.find('.');
         if (name.empty() || dot == name.npos || dot == 0 || name.find('.', dot + 1) != name.npos) continue;
         bool plain = true;
@@ -94,10 +103,14 @@ inline std::optional<std::string> cover_link(std::string_view body) {
         if (!plain || (extension != "jpg" && extension != "jpeg" && extension != "png" && extension != "gif" &&
                        extension != "webp"))
             continue;
-        return "covers/" + std::string(name);
+        return "covers/" + std::string(name) + (stamped ? std::string(stamp) : std::string());
     }
     return std::nullopt;
 }
+
+// The cover's link with the stamp the page gives it ("covers/548.jpg?v=1623814685"), which changes when the
+// picture does; the plain link when the page gives none.
+inline std::optional<std::string> stamped_cover_link(std::string_view body) { return cover_link(body, true); }
 
 inline bool no_cover(std::string_view body) {
     const auto link = cover_link(body);
