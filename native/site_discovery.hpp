@@ -654,8 +654,23 @@ inline nlohmann::ordered_json charts(std::string_view body) {
     const CatalogHtml doc(body);
     return read_page(doc, [&](const Layout& layout) { return layout.charts(doc); });
 }
+// A page that is not a release's but a short notice (what the site answers for a release it does not have) is
+// refused in the site's words.
 inline nlohmann::ordered_json detail(std::string_view body, std::int64_t id, const std::string& url, std::string policy) {
     const CatalogHtml doc(body);
-    return read_page(doc, [&](const Layout& layout) { return layout.detail(doc, id, url, policy); });
+    try {
+        return read_page(doc, [&](const Layout& layout) { return layout.detail(doc, id, url, policy); });
+    } catch (const std::runtime_error&) {
+        const auto main = doc.first(0, [&](auto i) { return doc.nodes[i].name == "mainbar"; });
+        auto says = main ? doc.clean(main) : std::string{};
+        // The notice ends in a broken closing tag, whose remains are not its words.
+        if (const auto at = says.find_first_of("<>"); at != says.npos) {
+            const auto slash = says[at] == '>' ? says.rfind('/', at) : says.npos;
+            says.resize(slash == says.npos ? at : slash);
+        }
+        while (!says.empty() && says.back() == ' ') says.pop_back();
+        if (says.empty() || says.size() > 200) throw;
+        throw std::runtime_error("DoujinStyle says: " + says);
+    }
 }
 }
