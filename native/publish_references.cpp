@@ -1165,7 +1165,8 @@ private:
             (void)write_reference(folder / fs::path(std::u8string(name.begin(), name.end())), bytes);
         };
         if (const auto cover = doujin::page_cover::cover(body)) save(std::to_string(id) + "-page.img", *cover);
-        if (const auto link = doujin::page_cover::cover_link(body)) save(std::to_string(id) + "-cover.link", *link);
+        // With its stamp: the kept link then changes when the picture does.
+        if (const auto link = doujin::page_cover::stamped_cover_link(body)) save(std::to_string(id) + "-cover.link", *link);
     }
     CatalogZlib zlib_;
     enum class ZipProvider { none, mediafire, mega };

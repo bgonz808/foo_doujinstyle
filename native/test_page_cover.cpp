@@ -36,8 +36,8 @@ int main() {
     assert(!cover_link("<a href=\"./covers/1.php\">"));               // pictures only
     assert(!cover_link("<html>no link</html>"));
     // The layout of 2026 stamps the link with when the picture changed, and names it first in a style, escaped.
-    const std::string stamped = R"(<header class="album-hero" style="--cover:url(&quot;./covers/548.jpg?v=1623814685&quot;)">)"
-                                R"(<a class="album-cover" href="./covers/548.jpg?v=1623814685"><img src="./covers/548.jpg?v=1623814685"></a>)";
+    const std::string stamped = R"x(<header class="album-hero" style="--cover:url(&quot;./covers/548.jpg?v=1623814685&quot;)">)x"
+                                R"x(<a class="album-cover" href="./covers/548.jpg?v=1623814685"><img src="./covers/548.jpg?v=1623814685"></a>)x";
     using doujin::page_cover::stamped_cover_link;
     assert(cover_link(stamped) == "covers/548.jpg");                         // what is asked for
     assert(stamped_cover_link(stamped) == "covers/548.jpg?v=1623814685");    // what is kept
