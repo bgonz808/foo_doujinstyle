@@ -366,19 +366,28 @@ private:
         GetClientRect(grid, &viewport);
         auto width = viewport.right;
         if (!(GetWindowLongPtrW(grid, GWL_STYLE) & WS_VSCROLL)) width -= GetSystemMetrics(SM_CXVSCROLL);
-        const int pixels = album_zoom.get() == 100 ?
-            doujin::automatic_tile_edge(static_cast<int>(width), static_cast<int>(viewport.bottom), dpi_) :
-            MulDiv(MulDiv(108, dpi_, 96), zoom_percent(album_zoom), 100);
-        if (tiles_ && pixels == tile_pixels_) return;
+        const auto fit = doujin::fit_tiles(static_cast<int>(width), static_cast<int>(viewport.bottom), dpi_,
+                                           album_zoom.get() == 100 ? 100 : zoom_percent(album_zoom));
+        const int pixels = fit.edge;
+        if (tiles_ && pixels == tile_pixels_) {
+            // The same tiles in wider or narrower columns.
+            if (fit.cell != tile_cell_) {
+                tile_cell_ = fit.cell;
+                ListView_SetIconSpacing(grid, fit.cell, pixels + MulDiv(38, dpi_, 96));
+                ListView_Arrange(grid, LVA_DEFAULT);
+            }
+            return;
+        }
         const auto next = ImageList_Create(pixels, pixels, ILC_COLOR32, 12, 12);
         if (!next) return;
         const auto focused = ListView_GetNextItem(grid, -1, LVNI_FOCUSED);
         const auto old = tiles_;
         tiles_ = next;
         tile_pixels_ = pixels;
+        tile_cell_ = fit.cell;
         SendMessageW(grid, WM_SETREDRAW, FALSE, 0);
         ListView_SetImageList(grid, tiles_, LVSIL_NORMAL);
-        ListView_SetIconSpacing(grid, pixels + MulDiv(26, dpi_, 96), pixels + MulDiv(38, dpi_, 96));
+        ListView_SetIconSpacing(grid, fit.cell, pixels + MulDiv(38, dpi_, 96));
         for (auto& row : rows_) row.tile_image = I_IMAGENONE;
         slot_owner_.clear();
         slot_used_.clear();
@@ -2215,7 +2224,7 @@ private:
     bool idle_running_ = false, search_running_ = false;
     bool index_visible_ = false, index_refresh_pending_ = false;
     bool drag_armed_ = false, dragging_ = false;
-    int view_ = list_view, cover_pixels_ = 144, tile_pixels_ = 108, dpi_ = 96, wheel_delta_ = 0, tile_wheel_ = 0;
+    int view_ = list_view, cover_pixels_ = 144, tile_pixels_ = 108, tile_cell_ = 0, dpi_ = 96, wheel_delta_ = 0, tile_wheel_ = 0;
     double pinch_distance_ = 0;
     SearchSource source_ = SearchSource::query;
     std::optional<SearchLocation> location_;

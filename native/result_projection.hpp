@@ -77,23 +77,22 @@ ResultProjection project_results(const std::vector<Row>& rows, const ResultFilte
     return projection;
 }
 
-// All measurements are in device pixels. Keep two rows and five columns in
-// view at default zoom whenever the viewport can fit the smallest tiles.
-inline int automatic_tile_edge(int width, int height, int dpi) {
-    const auto px = [dpi](int units) { return (units * dpi + 48) / 96; };
-    const int available = std::min(width / 5 - px(28), height / 2 - px(39));
-    return std::clamp(available, px(62), px(108));
-}
-
 // Album-art tiles that fill the width, in device pixels: as many columns as fit at the wanted size, the width shared
 // out among them. `edge` is a tile's picture, `cell` its column.
 struct TileFit {
     int edge = 0, cell = 0, columns = 1;
 };
+// The wanted size is the zoom's; at the default zoom a short view lowers it, so that two rows show. A tile grows
+// with its column in steps, up to half as large again, so that a resize does not redraw every tile at each pixel.
 inline TileFit fit_tiles(int width, int height, int dpi, int zoom) {
     const auto px = [dpi](int units) { return (units * dpi + 48) / 96; };
-    const int edge = zoom == 100 ? automatic_tile_edge(width, height, dpi) : px(108) * zoom / 100;
-    return {edge, edge + px(26), std::max(1, width / (edge + px(26)))};
+    const int pad = px(26);
+    const int wanted = zoom == 100 ? std::clamp(std::min(px(108), height / 2 - px(39)), px(62), px(108)) : px(108) * zoom / 100;
+    if (width < wanted + pad) return {std::max(px(32), width - pad), std::max(width, px(32) + pad), 1};
+    const int columns = width / (wanted + pad);
+    const int cell = width / columns;
+    const int grown = std::min(cell - pad, wanted * 3 / 2);
+    return {wanted + (grown - wanted) / px(8) * px(8), cell, columns};
 }
 
 } // namespace doujin
