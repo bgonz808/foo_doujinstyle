@@ -151,6 +151,22 @@ int main() {
            "DoujinStyle did not return a recognizable release page");
     assert(refused([&] { (void)detail(new_listing, 7, "", ""); }) == "DoujinStyle did not return a recognizable release page");
 
+    // Each layout says what it can be asked for, and what is read says which layout it was read as.
+    using doujin::discovery::layout_named;
+    const auto words = [](std::span<const std::string_view> said) { return std::vector<std::string>(said.begin(), said.end()); };
+    const auto* earlier = layout_named("2019");
+    const auto* later = layout_named("2026");
+    assert(earlier && later && !layout_named("2030") && !layout_named(""));
+    assert((words(earlier->asks.kinds) == std::vector<std::string>{"blanket", "tags"}));
+    assert(earlier->asks.orders.empty() && earlier->asks.formats.empty() && !earlier->asks.added && !earlier->asks.track_titles);
+    assert((words(later->asks.kinds) == std::vector<std::string>{"blanket", "title", "artist", "tags"}));
+    assert((words(later->asks.orders) == std::vector<std::string>{"new", "old", "title", "title_za", "who", "who_za", "rating"}));
+    assert((words(later->asks.formats) == std::vector<std::string>{"Lossless", "Lossy"}));
+    assert(later->asks.added && later->asks.track_titles);
+    assert(listing(old_listing, 20, true).at("layout") == "2019" && listing(new_listing, 20, true).at("layout") == "2026");
+    assert(detail(old_release, 548, "", "").at("layout") == "2019" && detail(new_release, 548, "", "").at("layout") == "2026");
+    assert(charts(new_charts).at("layout") == "2026");
+
     // The charts.
     const auto ranked = charts(new_listing).at("charts");
     assert(ranked.at("month").size() == 1 && ranked.at("all").size() == 2);
