@@ -12,6 +12,9 @@ inline constexpr std::string_view build_seek_index = "Build seek index";
 inline constexpr std::string_view open_release = "Open release";
 inline constexpr std::string_view repair_metadata = "Repair metadata";
 inline constexpr std::string_view search = "Search DoujinStyle\xe2\x80\xa6";
+inline constexpr std::string_view add_random = "Add random DoujinStyle releases";
+inline constexpr std::string_view add_latest = "Add latest DoujinStyle additions";
+inline constexpr std::string_view add_random_indexed = "Add a random indexed DoujinStyle release";
 
 // The label as shown: no accelerator marks ("&&" is a literal '&'), nothing after a tab (a shortcut).
 inline std::string shown(std::string_view label) {

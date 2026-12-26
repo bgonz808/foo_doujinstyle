@@ -10,6 +10,7 @@
 #include "playlist_entry.hpp"
 #include "link_progress.hpp"
 #include "menu_label.hpp"
+#include "menu_commands.hpp"
 #include "live_view.hpp"
 #include "http_settings.hpp"
 #include "thread_name.hpp"
@@ -28,6 +29,7 @@
 #include "heal_settle.hpp"
 #include "host_zlib.hpp"
 #include "result_projection.hpp"
+#include <random>
 #include "facet_sort.hpp"
 #include "host_trace_etw.hpp"
 #include "live_provider_trace.hpp"
@@ -899,19 +901,82 @@ class SearchShutdown : public initquit {
 
 initquit_factory_t<SearchShutdown> search_shutdown;
 
+// What a site address lists is added to the active playlist, as when the address is dropped there.
+void add_address(const std::string& address) {
+    pfc::list_t<const char*> addresses;
+    addresses.add_item(address.c_str());
+    playlist_manager::get()->activeplaylist_add_locations(addresses, true, core_api::get_main_window());
+}
+
+// One release among those whose tracks are published, by a draw, with nothing asked of the site.
+void add_random_indexed() {
+    const auto folder = SiteLinkLoader::folders(fb2k::noAbort).tracks;
+    fb2k::splitTask([folder] {
+        std::vector<std::wstring> names;
+        std::error_code error;
+        for (fs::recursive_directory_iterator at(folder, fs::directory_options::skip_permission_denied, error), end;
+             !error && at != end; at.increment(error))
+            if (at->path().extension() == L".djt") names.push_back(at->path().filename().wstring());
+        std::random_device device;
+        const auto release = doujin::menu_commands::drawn(doujin::menu_commands::releases(names),
+                                                          (static_cast<std::uint64_t>(device()) << 32) | device());
+        std::vector<std::string> tracks;
+        if (release)
+            for (const auto& reference : SiteLinkLoader::release_references(folder, std::to_string(*release), fb2k::noAbort))
+                tracks.push_back(utf8(reference.wstring()));
+        fb2k::inMainThread([tracks] {
+            if (tracks.empty()) {
+                popup_message::g_show("No release is indexed yet. Search DoujinStyle, or add an address, to index some.", "DoujinStyle");
+                return;
+            }
+            // As items, so that they stay in playing order: locations are sorted by the player as they are added.
+            metadb_handle_list items;
+            for (const auto& track : tracks) {
+                pfc::string8 location;
+                filesystem::g_get_canonical_path(track.c_str(), location);
+                items.add_item(metadb::get()->handle_create(location, 0));
+            }
+            const auto playlists = playlist_manager::get();
+            playlists->activeplaylist_undo_backup();
+            playlists->activeplaylist_clear_selection();
+            playlists->activeplaylist_add_items(items, pfc::bit_array_true());
+            metadb_io_v2::get()->load_info_async(items, metadb_io::load_info_default, core_api::get_main_window(),
+                                                 metadb_io_v2::op_flag_delay_ui | metadb_io_v2::op_flag_no_errors, nullptr);
+        });
+    });
+}
+
 class SearchMenu : public mainmenu_commands {
-    t_uint32 get_command_count() override { return 1; }
-    GUID get_command(t_uint32) override {
-        return {0x849de867, 0x91bb, 0x4d86, {0x9c,0x1a,0x32,0xf9,0x88,0x44,0xf0,0xd8}};
+    enum : t_uint32 { search, random_draw, latest, random_indexed, count };
+    t_uint32 get_command_count() override { return count; }
+    GUID get_command(t_uint32 index) override {
+        static constexpr GUID ids[count]{
+            {0x849de867, 0x91bb, 0x4d86, {0x9c,0x1a,0x32,0xf9,0x88,0x44,0xf0,0xd8}},
+            {0xeb7fe083, 0x3086, 0x45a1, {0x82,0xca,0x92,0x5b,0xe0,0xfc,0xeb,0x3d}},
+            {0xa073392a, 0x0132, 0x465a, {0x82,0x2c,0x6a,0x54,0x0a,0xbf,0xb5,0x62}},
+            {0x74ec453e, 0xb743, 0x4083, {0x81,0xd2,0x96,0x92,0xb2,0x9b,0xb7,0x7b}}};
+        return ids[index < count ? index : 0];
     }
-    void get_name(t_uint32, pfc::string_base& out) override { out = doujin::menu_label::search.data(); }
-    bool get_description(t_uint32, pfc::string_base& out) override {
-        out = "Search DoujinStyle, cache results, and index a bounded batch of archives.";
+    void get_name(t_uint32 index, pfc::string_base& out) override {
+        static constexpr std::string_view names[count]{doujin::menu_label::search, doujin::menu_label::add_random,
+                                                       doujin::menu_label::add_latest, doujin::menu_label::add_random_indexed};
+        out = names[index < count ? index : 0].data();
+    }
+    bool get_description(t_uint32 index, pfc::string_base& out) override {
+        static constexpr const char* said[count]{
+            "Search DoujinStyle, cache results, and index a bounded batch of archives.",
+            "Add the releases of one random draw from DoujinStyle to the active playlist.",
+            "Add the releases most lately added to DoujinStyle to the active playlist.",
+            "Add one release, chosen at random among those already indexed, to the active playlist. Nothing is asked of DoujinStyle."};
+        out = said[index < count ? index : 0];
         return true;
     }
     GUID get_parent() override { return mainmenu_groups::library; }
-    void execute(t_uint32, service_ptr_t<service_base>) override {
+    void execute(t_uint32 index, service_ptr_t<service_base>) override {
         try {
+            if (index == random_draw) return add_address(doujin::discovery::random_url());
+            if (index == latest) return add_address(doujin::discovery::listing_url(0));
+            if (index == random_indexed) return add_random_indexed();
             if (!search_dialog || !search_dialog->is_open()) search_dialog = std::make_shared<SearchDialog>();
             search_dialog->open();
         }
