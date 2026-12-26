@@ -166,6 +166,8 @@ timed stats_chart_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -st
 timed stats_chart_run build-linux/test_stats_chart
 timed search_layout_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_search_layout.cpp -o build-linux/test_search_layout
 timed search_layout_run build-linux/test_search_layout
+timed menu_commands_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_menu_commands.cpp -o build-linux/test_menu_commands
+timed menu_commands_run build-linux/test_menu_commands
 timed stats_view_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_stats_view.cpp -o build-linux/test_stats_view
 timed stats_view_run build-linux/test_stats_view
 timed sparse_histogram_compile "$CXX" "${san[@]}" -Wshadow "${coverage_flags[@]}" -std=c++20 -O0 -g0 -Wall -Wextra -Wpedantic -Werror -I native native/test_sparse_histogram.cpp -o build-linux/test_sparse_histogram
