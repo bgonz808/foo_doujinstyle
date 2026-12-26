@@ -593,12 +593,21 @@ inline nlohmann::ordered_json detail_2026(const CatalogHtml& doc, std::int64_t i
 // The site's page layouts, one row each: how a page of the layout is told, and its reader for each kind of page.
 // Every reader gives the same records; nothing after them knows which layout answered. The layout is told from each
 // page, so that two may be served side by side.
+// What a layout can be asked for, in the site's own words for each. A window offers these and no others.
+struct Asks {
+    std::span<const std::string_view> kinds;    // what a search looks in
+    std::span<const std::string_view> orders;   // the site's orders of a list; none: the site's own order only
+    std::span<const std::string_view> formats;  // a format to keep to
+    bool added = false;                         // a list from a year and month of adding
+    bool track_titles = false;                  // a release's page names its tracks
+};
 struct Layout {
     std::string_view name;  // the year it was first seen
     bool (*recognises)(const CatalogHtml&);
     nlohmann::ordered_json (*listing)(const CatalogHtml&, std::size_t, bool);
     nlohmann::ordered_json (*charts)(const CatalogHtml&);
     nlohmann::ordered_json (*detail)(const CatalogHtml&, std::int64_t, const std::string&, std::string);
+    Asks asks;
 };
 inline bool is_2019(const CatalogHtml& doc) {
     return doc.first(0, [&](auto i) { return doc.nodes[i].name == "mainbar" || doc.has_class(i, "gridBox"); }) != 0;
@@ -609,10 +618,19 @@ inline bool is_2026(const CatalogHtml& doc) {
                (doc.nodes[i].name == "article" && (doc.has_class(i, "album") || doc.has_class(i, "card")));
     }) != 0;
 }
+inline constexpr std::string_view kinds_2019[] = {"blanket", "tags"};
+inline constexpr std::string_view kinds_2026[] = {"blanket", "title", "artist", "tags"};
+inline constexpr std::string_view orders_2026[] = {"new", "old", "title", "title_za", "who", "who_za", "rating"};
+inline constexpr std::string_view formats_2026[] = {"Lossless", "Lossy"};
 inline constexpr Layout layouts[] = {
-    {"2019", is_2019, listing_2019, charts_2019, detail_2019},
-    {"2026", is_2026, listing_2026, charts_2026, detail_2026},
+    {"2019", is_2019, listing_2019, charts_2019, detail_2019, {kinds_2019, {}, {}, false, false}},
+    {"2026", is_2026, listing_2026, charts_2026, detail_2026, {kinds_2026, orders_2026, formats_2026, true, true}},
 };
+inline const Layout* layout_named(std::string_view name) {
+    for (const auto& layout : layouts)
+        if (layout.name == name) return &layout;
+    return nullptr;
+}
 inline const Layout* layout_of(const CatalogHtml& doc) {
     for (const auto& layout : layouts)
         if (layout.recognises(doc)) return &layout;
