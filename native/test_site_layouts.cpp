@@ -138,6 +138,19 @@ int main() {
     const auto by_id = doujin::discovery::read_link("https://doujinstyle.com/?p=page&type=1&id=5");
     assert(by_id && doujin::discovery::link_url(*by_id) == "https://doujinstyle.com/?p=page&type=1&id=5");
 
+    // For a release it does not have, the site answers with a short notice in place of the release, as written
+    // here. The refusal is then the site's words, without the remains of its broken closing tag.
+    const std::string notice = R"(<html><body><project><mainbar><p><div align="center"><h3 style="font-size:18px;">)"
+                               R"(Insufficient information to display content.<//h3></div></p></mainbar><sidebar><h3>This Month</h3>)"
+                               R"(<a href="./?p=page&type=1&id=1">Other</a></sidebar></project></body></html>)";
+    assert(refused([&] { (void)detail(notice, 33146, "", ""); }) == "DoujinStyle says: Insufficient information to display content.");
+    // A page with more to it than a notice is refused in our words, as is one that says nothing.
+    const std::string wordy = "<html><body><mainbar><p>" + std::string(300, 'x') + "</p></mainbar></body></html>";
+    assert(refused([&] { (void)detail(wordy, 1, "", ""); }) == "DoujinStyle did not return a recognizable release page");
+    assert(refused([] { (void)detail("<html><body><mainbar></mainbar></body></html>", 1, "", ""); }) ==
+           "DoujinStyle did not return a recognizable release page");
+    assert(refused([&] { (void)detail(new_listing, 7, "", ""); }) == "DoujinStyle did not return a recognizable release page");
+
     // The charts.
     const auto ranked = charts(new_listing).at("charts");
     assert(ranked.at("month").size() == 1 && ranked.at("all").size() == 2);
