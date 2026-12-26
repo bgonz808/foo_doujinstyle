@@ -151,7 +151,7 @@ int main() {
            "DoujinStyle did not return a recognizable release page");
     assert(refused([&] { (void)detail(new_listing, 7, "", ""); }) == "DoujinStyle did not return a recognizable release page");
 
-    // Each layout says what it can be asked for, and what is read says which layout it was read as.
+    // Each layout says what it can be asked for.
     using doujin::discovery::layout_named;
     const auto words = [](std::span<const std::string_view> said) { return std::vector<std::string>(said.begin(), said.end()); };
     const auto* earlier = layout_named("2019");
@@ -163,9 +163,10 @@ int main() {
     assert((words(later->asks.orders) == std::vector<std::string>{"new", "old", "title", "title_za", "who", "who_za", "rating"}));
     assert((words(later->asks.formats) == std::vector<std::string>{"Lossless", "Lossy"}));
     assert(later->asks.added && later->asks.track_titles);
-    assert(listing(old_listing, 20, true).at("layout") == "2019" && listing(new_listing, 20, true).at("layout") == "2026");
-    assert(detail(old_release, 548, "", "").at("layout") == "2019" && detail(new_release, 548, "", "").at("layout") == "2026");
-    assert(charts(new_charts).at("layout") == "2026");
+    // A page's layout is asked of the page; what is read of it stays as it was, which the reference readers match.
+    using doujin::discovery::layout_name;
+    assert(layout_named(layout_name(old_listing)) == earlier && layout_named(layout_name(new_release)) == later);
+    assert(!listing(new_listing, 20, true).contains("layout") && !detail(new_release, 548, "", "").contains("layout"));
 
     // The charts.
     const auto ranked = charts(new_listing).at("charts");

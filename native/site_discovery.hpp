@@ -638,15 +638,11 @@ inline const Layout* layout_of(const CatalogHtml& doc) {
 }
 // A page that bears no layout's mark is read as the earliest (a bare fragment of it bears none); when that reader
 // refuses it, the refusal says that the page's layout is not recognised.
-// What is read says which layout it was read as ("layout").
 template <class Read> nlohmann::ordered_json read_page(const CatalogHtml& doc, Read&& read) {
-    const auto* layout = layout_of(doc);
+    if (const auto* layout = layout_of(doc)) return read(*layout);
     try {
-        auto result = read(layout ? *layout : layouts[0]);
-        if (result.is_object()) result["layout"] = (layout ? *layout : layouts[0]).name;
-        return result;
+        return read(layouts[0]);
     } catch (const std::runtime_error& error) {
-        if (layout) throw;
         throw std::runtime_error(std::string(error.what()) + ": the page's layout is not recognised");
     }
 }
