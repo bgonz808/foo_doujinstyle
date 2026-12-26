@@ -85,4 +85,15 @@ inline int automatic_tile_edge(int width, int height, int dpi) {
     return std::clamp(available, px(62), px(108));
 }
 
+// Album-art tiles that fill the width, in device pixels: as many columns as fit at the wanted size, the width shared
+// out among them. `edge` is a tile's picture, `cell` its column.
+struct TileFit {
+    int edge = 0, cell = 0, columns = 1;
+};
+inline TileFit fit_tiles(int width, int height, int dpi, int zoom) {
+    const auto px = [dpi](int units) { return (units * dpi + 48) / 96; };
+    const int edge = zoom == 100 ? automatic_tile_edge(width, height, dpi) : px(108) * zoom / 100;
+    return {edge, edge + px(26), std::max(1, width / (edge + px(26)))};
+}
+
 } // namespace doujin
