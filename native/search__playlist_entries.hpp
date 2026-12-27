@@ -97,12 +97,14 @@ public:
         wake_.notify_all();
     }
 
-    // The listener asked for a page entry: its releases take its place, and are indexed.
-    void open_page(const std::string& path) {
+    // The listener asked for a page entry, by playing it or by a command: its releases take its place, and are indexed.
+    void open_page(const std::string& path, bool by_command = false) {
         {
             const std::lock_guard lock(guard_);
-            if (std::chrono::steady_clock::now() - asked_at_ > std::chrono::seconds(2)) return;
-            asked_at_ = {};
+            if (!by_command) {
+                if (std::chrono::steady_clock::now() - asked_at_ > std::chrono::seconds(2)) return;
+                asked_at_ = {};
+            }
             if (places_.tracks.empty() || !opening_.insert(path).second) return;
             Batch batch;
             batch.address = doujin::entry::address(path);

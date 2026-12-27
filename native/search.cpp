@@ -901,11 +901,16 @@ class SearchShutdown : public initquit {
 
 initquit_factory_t<SearchShutdown> search_shutdown;
 
-// What a site address lists is added to the active playlist, as when the address is dropped there.
+// A site address lands on the active playlist at once as one entry, which what it lists then replaces.
 void add_address(const std::string& address) {
-    pfc::list_t<const char*> addresses;
-    addresses.add_item(address.c_str());
-    playlist_manager::get()->activeplaylist_add_locations(addresses, true, core_api::get_main_window());
+    const auto entry = doujin::entry::make(address);
+    metadb_handle_list items;
+    items.add_item(metadb::get()->handle_create(entry.c_str(), 0));
+    const auto playlists = playlist_manager::get();
+    playlists->activeplaylist_undo_backup();
+    playlists->activeplaylist_clear_selection();
+    playlists->activeplaylist_add_items(items, pfc::bit_array_true());
+    entries::Service::get().open_page(entry, true);
 }
 
 // One release among those whose tracks are published, by a draw, with nothing asked of the site.

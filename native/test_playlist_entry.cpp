@@ -75,6 +75,10 @@ int main() {
         const std::string mark(entry::symbol(entry::State::waiting));
         assert(entry::page_title(*link, false, page) == mark + " page 15: " + page);
         assert(entry::page_title(*link, true, page) == mark + " pages 15 and after: " + page);
+        // A random draw has no page number to give.
+        const std::string draw = "https://doujinstyle.com/?p=random";
+        const auto drawn = doujin::discovery::read_link(draw);
+        assert(drawn && entry::page_title(*drawn, false, draw) == mark + " random releases: " + draw);
     }
 
     // What the row says: a mark for the state, then the album; the address while nothing is known of it yet.
