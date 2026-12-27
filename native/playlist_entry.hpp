@@ -139,6 +139,8 @@ private:
 
 // The row's title for a page entry: which page, counted from one as the site shows it, and its address.
 inline std::string page_title(const discovery::SiteLink& link, bool and_after, std::string_view target) {
+    if (link.kind == discovery::SiteLink::Kind::random)
+        return std::string(symbol(State::waiting)) + " random releases: " + std::string(target);
     return std::string(symbol(State::waiting)) + (and_after ? " pages " : " page ") + std::to_string(link.page + 1) +
            (and_after ? " and after: " : ": ") + std::string(target);
 }
