@@ -89,6 +89,15 @@ int main(int argc, char** argv) {
     assert(seen.before_first_refusal.at(60) == 0 && seen.before_first_refusal.at(600) == 21);
     assert(seen.first == 1'000'000 && seen.last == 1'101'000);
 
+    // The site answering that too much was asked is a refusal too.
+    {
+        std::vector<ledger::Request> some;
+        for (int at = 0; at < 5; ++at)
+            some.push_back({2'000'000 + at * 200, 50, "worker", 1, "release page", "GET", at == 4 ? 429 : 200, 0, 100, "/"});
+        const auto told = ledger::summarise(some);
+        assert(told.refused == 1 && told.first_refused == 2'000'800 && told.before_first_refusal.at(60) == 4);
+    }
+
     // Nothing recorded.
     const auto empty = ledger::summarise({});
     assert(empty.requests == 0 && empty.most_at_once == 0 && empty.first_refused == 0);

@@ -216,7 +216,10 @@ int main() {
     {
         auto db = database(4);
         std::atomic<int> looked_up{0};
-        const auto result = doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3,4}), 1'000'000, slots(1, 1),
+        int told_limited = 0;
+        auto options = slots(1, 1);
+        options.site_limited = [&] { ++told_limited; };
+        const auto result = doujin::queue_dispatch::run(db.get(), nlohmann::ordered_json::array({1,2,3,4}), 1'000'000, options,
             [&](const OfferTask& task, const std::stop_token&) {
                 if (++looked_up == 2) return nlohmann::ordered_json{{"observation", nullptr}, {"offers", nlohmann::ordered_json::array()},
                                                                    {"error", "HTTP 429"}, {"rate_limited", true}};
@@ -225,6 +228,7 @@ int main() {
             [&](const ArchiveTask&, const std::stop_token&) { return indexed(); },
             [](const nlohmann::ordered_json&) {}, nothing_raised);
         assert(result.at("rate_limited") == true && looked_up == 2);
+        assert(told_limited == 1);  // said once, so that it can be remembered past this run
         assert(result.at("archives").size() == 1 && result.at("unfinished") == 2);
     }
 

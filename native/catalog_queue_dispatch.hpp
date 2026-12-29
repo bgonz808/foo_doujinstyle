@@ -52,6 +52,7 @@ struct Options {
     double turn_wait = 2;  // seconds a turn is held for a request waiting on its allowance before the other kind goes
     std::function<bool()> site_paused;     // the site is not to be asked anything for now
     std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
+    std::function<void()> site_limited;    // the site answered that too much was asked (429)
     int refusals = 3;
 };
 
