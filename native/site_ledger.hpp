@@ -147,8 +147,8 @@ inline Request not_asked(std::int64_t started, std::string_view why) {
     return note;
 }
 
-// A request the site did not answer.
-inline bool refused(const Request& request) { return request.status == 0 && request.error != 0; }
+// A request the site did not answer, or answered by saying that too much was asked.
+inline bool refused(const Request& request) { return (request.status == 0 && request.error != 0) || request.status == 429; }
 
 inline Summary summarise(std::vector<Request> history) {
     Summary seen;

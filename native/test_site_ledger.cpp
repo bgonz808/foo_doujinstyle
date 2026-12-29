@@ -92,6 +92,7 @@ int main(int argc, char** argv) {
     // The site answering that too much was asked is a refusal too.
     {
         std::vector<ledger::Request> some;
+        some.reserve(5);
         for (int at = 0; at < 5; ++at)
             some.push_back({2'000'000 + at * 200, 50, "worker", 1, "release page", "GET", at == 4 ? 429 : 200, 0, 100, "/"});
         const auto told = ledger::summarise(some);
