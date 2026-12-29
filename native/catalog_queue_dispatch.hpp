@@ -52,6 +52,7 @@ struct Options {
     double turn_wait = 2;  // seconds a turn is held for a request waiting on its allowance before the other kind goes
     std::function<bool()> site_paused;     // the site is not to be asked anything for now
     std::function<void()> site_refused;    // the site dropped `refusals` lookups in a row
+    std::function<void()> site_limited;    // the site answered that too much was asked (429)
     int refusals = 3;
 };
 
@@ -293,7 +294,10 @@ nlohmann::ordered_json run(sqlite3* db, const nlohmann::ordered_json& ids, std::
             job.thread.join();
             const bool limited = item.reply.is_object() && item.reply.value("rate_limited", false);
             const auto site_answered = [&](bool was_refused) {
-                if (limited) site_halted = rate_limited = true;
+                if (limited) {
+                    if (!site_halted && options.site_limited) options.site_limited();
+                    site_halted = rate_limited = true;
+                }
                 refused_in_a_row = was_refused ? refused_in_a_row + 1 : 0;
                 if (refused_in_a_row >= options.refusals && !site_halted) {
                     site_halted = paused = true;

@@ -1220,7 +1220,8 @@ private:
             };
         }
         options.site_paused = [&, db] { return doujin::site_allowance::paused_until(db, wall()) > 0; };
-        options.site_refused = [&, db] {
+        // The site is left alone for a while, past this run, and the request record says why.
+        const auto leave = [&, db](const char* after) {
             doujin::site_allowance::pause(db, wall(), leave_alone);
             if (doujin::site_ledger::file().empty()) return;
             doujin::site_ledger::Request note;
@@ -1228,9 +1229,11 @@ private:
             note.who = "worker";
             note.kind = "left alone";
             note.method = "-";
-            note.target = "for " + std::to_string(static_cast<int>(leave_alone)) + " s after three requests in a row went unanswered";
+            note.target = "for " + std::to_string(static_cast<int>(leave_alone)) + " s after " + after;
             doujin::site_ledger::append(doujin::site_ledger::file(), note);
         };
+        options.site_refused = [leave] { leave("three requests in a row went unanswered"); };
+        options.site_limited = [leave] { leave("it answered that too much was asked (429)"); };
         // Where each page read and lookup spent its time goes into the request record, beside the requests themselves.
         options.job_timed = [&](const doujin::queue_dispatch::Timing& timing) {
             if (doujin::site_ledger::file().empty()) return;
