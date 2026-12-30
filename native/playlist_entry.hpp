@@ -57,6 +57,12 @@ inline std::optional<discovery::SiteLink> read(std::string_view path) {
     return target.empty() ? std::nullopt : discovery::read_link(target);
 }
 
+// The site address of the release an entry stands for; empty for a page's entry and for any other path.
+inline std::string release_address(std::string_view path) {
+    const auto link = read(path);
+    return link && link->kind == discovery::SiteLink::Kind::release ? address(path) : std::string{};
+}
+
 // The release an entry stands for; 0 for an entry that stands for a list or search page, and for any other path.
 inline std::int64_t release(std::string_view path) {
     const auto link = read(path);
