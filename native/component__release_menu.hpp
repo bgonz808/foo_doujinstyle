@@ -35,7 +35,7 @@ class ReleaseMenu : public contextmenu_item_simple {
             ShellExecuteW(core_api::get_main_window(), L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         }
     }
-    // The release when every selected item is a DoujinStyle track of the same one.
+    // The release when every selected item is a DoujinStyle track, or an entry, of the same one.
     static std::string url(metadb_handle_list_cref data) {
         const auto count = data.get_count();
         if (!count || count > 5000) return {};
@@ -57,6 +57,8 @@ class ReleaseMenu : public contextmenu_item_simple {
         return ids;
     }
     static std::string release_of(const metadb_handle_ptr& item) {
+        // An entry not indexed yet stands for its release's address.
+        if (auto pending = doujin::entry::release_address(item->get_path()); !pending.empty()) return pending;
         if (!std::string_view(item->get_path()).ends_with(".djt")) return {};
         file_info_impl info;
         if (item->get_info(info)) {
