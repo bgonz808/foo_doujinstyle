@@ -137,6 +137,18 @@ private:
     std::map<std::int64_t, Held> held_;
 };
 
+// The release the listener asked to play before it was ready: played once it is, unless the listener has asked the
+// player for something else since.
+class AskedFor {
+public:
+    void asked() { release_ = 0; }
+    void wait(std::int64_t release) { release_ = release; }
+    bool ready(std::int64_t) { return false; }
+
+private:
+    std::int64_t release_ = 0;
+};
+
 // The row's title for a page entry: which page, counted from one as the site shows it, and its address.
 inline std::string page_title(const discovery::SiteLink& link, bool and_after, std::string_view target) {
     if (link.kind == discovery::SiteLink::Kind::random)

@@ -95,6 +95,17 @@ int main() {
     {
         using Clock = std::chrono::steady_clock;
         const Clock::time_point start{};
+        // What the listener asked to play is played when ready, once, and not after asking for something else.
+        entry::AskedFor asked_for;
+        assert(!asked_for.ready(5));
+        asked_for.wait(5);
+        assert(!asked_for.ready(6) && asked_for.ready(5) && !asked_for.ready(5));
+        asked_for.wait(5);
+        asked_for.asked();
+        assert(!asked_for.ready(5));
+        asked_for.wait(5);
+        asked_for.wait(7);
+        assert(!asked_for.ready(5) && asked_for.ready(7));
         entry::Awaited<std::string> awaited;
         assert(!awaited.take(5, start));
         awaited.keep(5, {"a", "b"}, start);
