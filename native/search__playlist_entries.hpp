@@ -67,6 +67,7 @@ public:
     // Main thread: the listener just asked the player to play something (not playback rolling on by itself).
     void asked_to_play() {
         const std::lock_guard lock(guard_);
+        asked_for_.asked();
         asked_at_ = std::chrono::steady_clock::now();
     }
 
@@ -78,6 +79,8 @@ public:
             if (std::chrono::steady_clock::now() - asked_at_ > std::chrono::seconds(2)) return;
             asked_at_ = {};  // one request, one release
             play_ = release;
+            asked_for_.wait(release);
+            wait_here();
             const auto queued = std::any_of(batches_.begin(), batches_.end(), [&](const Batch& batch) {
                 return std::find(batch.releases.begin(), batch.releases.end(), release) != batch.releases.end();
             });
@@ -104,6 +107,7 @@ public:
             if (!by_command) {
                 if (std::chrono::steady_clock::now() - asked_at_ > std::chrono::seconds(2)) return;
                 asked_at_ = {};
+                wait_here();
             }
             if (places_.tracks.empty() || !opening_.insert(path).second) return;
             Batch batch;
@@ -194,7 +198,7 @@ public:
     // Main thread: the release's entries become its tracks; with no entry on a playlist yet, the tracks are held
     // for its arrival.
     void place(std::int64_t release, const std::vector<fs::path>& references) {
-        if (expand(release, references)) return;
+        if (std::optional<Place> first; expand(release, references, &first)) return play_if_asked(release, first);
         const std::lock_guard lock(guard_);
         awaited_.keep(release, references, std::chrono::steady_clock::now());
     }
@@ -205,14 +209,34 @@ public:
             const std::lock_guard lock(guard_);
             references = awaited_.take(release, std::chrono::steady_clock::now());
         }
-        if (references) (void)expand(release, *references);
+        std::optional<Place> first;
+        if (references && expand(release, *references, &first)) play_if_asked(release, first);
     }
 
 private:
+    struct Place {
+        t_size list, at;
+    };
+
+    // The player would go on to the next row, and the one after: it stops at the row that was asked for instead.
+    static void wait_here() {
+        fb2k::inMainThread([] { playback_control::get()->stop(); });
+    }
+
+    // Main thread: the release the listener asked to play has its tracks now, and plays from its first.
+    void play_if_asked(std::int64_t release, const std::optional<Place>& first) {
+        {
+            const std::lock_guard lock(guard_);
+            if (!asked_for_.ready(release)) return;
+        }
+        if (first && !playback_control::get()->is_playing())
+            playlist_manager::get()->playlist_execute_default_action(first->list, first->at);
+    }
+
     // Main thread: every entry `ours` picks, in every playlist, becomes `rows` where it stands. False when no
     // playlist held such an entry.
     template <class Ours>
-    static bool swap(const Ours& ours, const metadb_handle_list& rows) {
+    static bool swap(const Ours& ours, const metadb_handle_list& rows, std::optional<Place>* first = nullptr) {
         bool held = false;
         const auto playlists = playlist_manager::get();
         for (t_size list = 0; list < playlists->get_playlist_count(); ++list) {
@@ -223,13 +247,14 @@ private:
                 held = true;
                 if (!playlists->playlist_insert_items(list, at + 1, rows, pfc::bit_array_false())) continue;  // a playlist that takes no changes
                 playlists->playlist_remove_items(list, pfc::bit_array_one(at));
+                if (first && (!*first || (*first)->list == list)) *first = Place{list, at};  // the earliest in the first playlist
             }
         }
         return held;
     }
 
     // Main thread: every entry of the release becomes the release's tracks. False when no playlist held one.
-    static bool expand(std::int64_t release, const std::vector<fs::path>& references) {
+    static bool expand(std::int64_t release, const std::vector<fs::path>& references, std::optional<Place>* first = nullptr) {
         metadb_handle_list tracks;
         for (const auto& reference : references) {
             pfc::string8 location;
@@ -238,7 +263,7 @@ private:
             metadb::get()->handle_create(track, make_playable_location(location, 0));
             tracks.add_item(track);
         }
-        const bool held = swap([release](const char* path) { return release_of(path) == release; }, tracks);
+        const bool held = swap([release](const char* path) { return release_of(path) == release; }, tracks, first);
         // Their rows show their tags at once, not their file names until something else reads them.
         if (held)
             metadb_io_v2::get()->load_info_async(tracks, metadb_io::load_info_force, core_api::get_main_window(),
@@ -573,6 +598,7 @@ private:
     static constexpr int page_entries = 10;        // later pages given an entry each before one entry stands for the rest
     SiteLinkLoader::Folders places_;
     std::int64_t play_ = 0;
+    doujin::entry::AskedFor asked_for_;
     std::chrono::steady_clock::time_point asked_at_{};
     bool stopping_ = false;
     abort_callback_dummy quiet_;

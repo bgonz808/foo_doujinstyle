@@ -143,7 +143,11 @@ class AskedFor {
 public:
     void asked() { release_ = 0; }
     void wait(std::int64_t release) { release_ = release; }
-    bool ready(std::int64_t) { return false; }
+    bool ready(std::int64_t release) {
+        if (!release || release != release_) return false;
+        release_ = 0;
+        return true;
+    }
 
 private:
     std::int64_t release_ = 0;
