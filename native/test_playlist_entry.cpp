@@ -75,6 +75,11 @@ int main() {
         const std::string mark(entry::symbol(entry::State::waiting));
         assert(entry::page_title(*link, false, page) == mark + " page 15: " + page);
         assert(entry::page_title(*link, true, page) == mark + " pages 15 and after: " + page);
+        // A release's entry gives its address, by number or by name; a page's entry and other paths give none.
+        const std::string numbered = "https://doujinstyle.com/?p=page&type=1&id=548", named = "https://doujinstyle.com/music/some-name";
+        assert(entry::release_address(entry::make(numbered)) == numbered && entry::release_address(entry::make(named)) == named);
+        assert(entry::release_address(entry::make(page)).empty() && entry::release_address(onward).empty() &&
+               entry::release_address(numbered).empty() && entry::release_address("C:\\music\\548-01.djt").empty());
         // A random draw has no page number to give.
         const std::string draw = "https://doujinstyle.com/?p=random";
         const auto drawn = doujin::discovery::read_link(draw);
