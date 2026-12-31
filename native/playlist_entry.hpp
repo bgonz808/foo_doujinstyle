@@ -104,7 +104,7 @@ inline std::string_view symbol(State state) {
 }
 
 // The row's title: the mark, then the album; the address while nothing is known of it.
-inline std::string title(State state, std::string_view album, std::string_view target) {
+inline std::string title(State state, std::string_view album, std::string_view target, std::string_view = {}) {
     std::string text(symbol(state));
     text += ' ';
     text += album.empty() ? target : album;
