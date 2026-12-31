@@ -12,15 +12,17 @@ struct Row {
     State state = State::waiting;
     std::string album, artist;
     double seconds = 0;  // the lengths of the release's tracks whose headers have been read so far
+    std::string why;     // why it has no tracks yet, once that is known
 };
 
 // The fields of an entry's row.
 inline void fill(file_info& info, const Row& row, const std::string& address) {
-    info.meta_set("title", doujin::entry::title(row.state, row.album, address).c_str());
+    info.meta_set("title", doujin::entry::title(row.state, row.album, address, row.why).c_str());
     if (!row.album.empty()) info.meta_set("album", row.album.c_str());
     if (!row.artist.empty()) info.meta_set("artist", row.artist.c_str());
     info.meta_set("doujinstyle address", address.c_str());
     std::string status = row.state == State::waiting ? "waiting" : row.state == State::indexing ? "indexing" : "will retry";
+    if (row.state == State::retry && !row.why.empty()) status += ": " + row.why;
     if (row.seconds > 0) {  // how much of the release is known so far
         const auto whole = static_cast<long long>(row.seconds);
         status += ", " + std::to_string(whole / 60) + ":" + (whole % 60 < 10 ? "0" : "") + std::to_string(whole % 60) + " read";
@@ -151,12 +153,13 @@ private:
         bool again = false;      // the listener asked for it again
     };
 
-    void set(std::int64_t release, State state) {
+    void set(std::int64_t release, State state, std::string why = {}) {
         {
             const std::lock_guard lock(guard_);
             auto& row = rows_[release];
-            if (row.state == state) return;
+            if (row.state == state && row.why == why) return;
             row.state = state;
+            row.why = std::move(why);
         }
         fb2k::inMainThread([release] { Service::get().refresh(release); });
     }
@@ -339,7 +342,7 @@ private:
                     ++retry;
                     if (told != outcomes_.end() && retry <= 20)
                         reasons += "\n  release " + std::to_string(release) + " (kept): " + told->second.reason;
-                    set(release, State::retry);
+                    set(release, State::retry, told != outcomes_.end() ? told->second.reason : std::string{});
                 }
             }
             if (!gone.empty())
@@ -451,7 +454,7 @@ private:
                     locations.push_back(doujin::entry::make(doujin::discovery::release_url(release.release)));
                     releases.push_back(release.release);
                     const std::lock_guard lock(guard_);
-                    rows_[release.release] = {State::waiting, release.album, release.artist};
+                    rows_[release.release] = {State::waiting, release.album, release.artist, 0, {}};
                     continue;
                 }
                 for (const auto& reference : references) {
