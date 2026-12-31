@@ -103,11 +103,19 @@ inline std::string_view symbol(State state) {
     return "?";
 }
 
-// The row's title: the mark, then the album; the address while nothing is known of it.
-inline std::string title(State state, std::string_view album, std::string_view target) {
+// The row's title: the mark, then the album; the address while nothing is known of it. A row that has no tracks
+// yet says why, briefly.
+inline std::string title(State state, std::string_view album, std::string_view target, std::string_view why = {}) {
     std::string text(symbol(state));
     text += ' ';
     text += album.empty() ? target : album;
+    if (state == State::retry && !why.empty()) {
+        std::size_t kept = std::min<std::size_t>(why.size(), 96);
+        while (kept < why.size() && kept > 0 && (static_cast<unsigned char>(why[kept]) & 0xC0) == 0x80) --kept;  // whole characters
+        text += ": ";
+        text += why.substr(0, kept);
+        if (kept < why.size()) text += "\xE2\x80\xA6";
+    }
     for (auto& c : text)
         if (c == '\n' || c == '\r' || c == '\t') c = ' ';
     return text;

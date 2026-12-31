@@ -93,6 +93,11 @@ int main() {
     assert(entry::title(entry::State::waiting, "Ruthless Fear", release) == std::string(entry::symbol(entry::State::waiting)) + " Ruthless Fear");
     assert(entry::title(entry::State::indexing, "", release) == std::string(entry::symbol(entry::State::indexing)) + " " + release);
     assert(entry::title(entry::State::retry, "A\nB", release) == std::string(entry::symbol(entry::State::retry)) + " A B");
+    // A row that has no tracks yet says why, briefly; a row still being worked on does not.
+    const std::string failed(entry::symbol(entry::State::retry));
+    assert(entry::title(entry::State::retry, "A", release, "no download\nlink") == failed + " A: no download link");
+    assert(entry::title(entry::State::indexing, "A", release, "no download link") == std::string(entry::symbol(entry::State::indexing)) + " A");
+    assert(entry::title(entry::State::retry, "A", release, std::string(200, 'x')) == failed + " A: " + std::string(96, 'x') + "\xE2\x80\xA6");
 
     // A release can be ready before its entry is on a playlist (the player adds what was dropped a little later):
     // its references are held for the entry's arrival, once, and only for a short while, so that an entry brought
