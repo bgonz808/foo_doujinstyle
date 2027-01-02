@@ -53,7 +53,18 @@ int main() {
     assert(outcome::of(db, 5).kind == Kind::retry && outcome::of(db, 5).reason.find("503") != std::string::npos);
     release(db, 6, true, nullptr);
     copy(db, 60, 6, "mediafire.com", R"({"format":"7z","inspection":"No ZIP directory available"})", nullptr);
+    // An archive only foobar2000's archive unpacker reads is gone only when it has no link to hand to it...
     assert(outcome::of(db, 6).kind == Kind::gone && outcome::of(db, 6).reason.find("7z") != std::string::npos);
+    // ...with one, the player is to have it listed: the outcome says which format and which link.
+    doujin::write(db, "UPDATE copies SET share_url=? WHERE id=?", {"https://www.mediafire.com/file/abc/Album.7z/file", 60});
+    const auto listable = outcome::of(db, 6);
+    assert(listable.kind == Kind::unpack && listable.format == "7z" &&
+           listable.address == "https://www.mediafire.com/file/abc/Album.7z/file" && listable.reason.find("7z") != std::string::npos);
+    // Listed and holding music, it is ready; listed and holding none, it is gone.
+    release(db, 16, true, nullptr);
+    copy(db, 160, 16, "mediafire.com", R"({"format":"7z","listed_by":"foo_unpack","audio_members":0})", nullptr);
+    doujin::write(db, "UPDATE copies SET share_url=? WHERE id=?", {"https://www.mediafire.com/file/def/Scans.7z/file", 160});
+    assert(outcome::of(db, 16).kind == Kind::gone && outcome::of(db, 16).reason == "its archive holds nothing that can be played");
     release(db, 7, true, nullptr);
     copy(db, 70, 7, "mediafire.com", R"({"format":"zip","audio_members":0})", nullptr);
     assert(outcome::of(db, 7).kind == Kind::gone);
@@ -103,4 +114,11 @@ int main() {
     const auto read = outcome::read(line);
     assert(read && read->first == 6 && read->second.kind == Kind::gone && read->second.reason == "its archive is a 7z file");
     assert(!outcome::read("") && !outcome::read("\x1f" "x\tgone\twhy") && !outcome::read("\x1f" "6\tother\twhy"));
+    // One to be listed carries its format and its link after the reason.
+    const auto asked = outcome::line(6, listable);
+    assert(asked.starts_with("\x1f" "6\tunpack\t") && asked.ends_with("\t7z\thttps://www.mediafire.com/file/abc/Album.7z/file"));
+    const auto heard = outcome::read(asked);
+    assert(heard && heard->first == 6 && heard->second.kind == Kind::unpack && heard->second.format == "7z" &&
+           heard->second.address == listable.address && heard->second.reason == listable.reason);
+    assert(!outcome::read("\x1f" "6\tunpack\twhy") && !outcome::read("\x1f" "6\tunpack\twhy\t7z\tftp://x"));
 }

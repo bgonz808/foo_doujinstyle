@@ -10,11 +10,13 @@
 
 namespace doujin::entry_outcome {
 
-enum class Kind { ready, retry, gone };
+// `unpack`: its archive is of a format only foobar2000's archive unpacker reads, and has not been listed yet.
+enum class Kind { ready, retry, gone, unpack };
 
 struct Outcome {
     Kind kind = Kind::retry;
     std::string reason;
+    std::string format = {}, address = {};  // for `unpack`: the archive's format and its link
 };
 
 inline constexpr char mark = '\x1f';
