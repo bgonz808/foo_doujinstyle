@@ -72,7 +72,7 @@ struct Work {
     static constexpr std::size_t size_buckets = 33;  // std::bit_width of a read's size
     std::uint64_t restarts = 0, inflated = 0, inflate_ns = 0, delivered = 0, reads = 0, read_ns = 0, waits = 0,
                   wait_ns = 0, memory_reads = 0, memory_ns = 0, restored = 0, new_memory = 0,
-                  restored_sticky = 0, start_cache = 0;
+                  restored_sticky = 0, start_cache = 0, archive_read = 0;
     std::array<std::uint64_t, size_buckets> sizes{};
     Work operator-(const Work& earlier) const {
         auto diff = *this;
@@ -203,6 +203,8 @@ inline void note_start_cache(std::uint64_t bytes) {
     session().serve(bytes);
     if (counting()) current_tally->serve(bytes);
 }
+// Archive bytes read for the start, held already or not, on whichever thread works for it.
+inline void note_archive_read(std::uint64_t) {}
 // Memory newly asked of the system (not reused).
 inline void note_new_memory(std::uint64_t bytes) {
     session().allocate(bytes);
