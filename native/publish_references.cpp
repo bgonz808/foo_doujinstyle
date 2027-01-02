@@ -46,6 +46,7 @@
 #include "catalog_chart_frontend.hpp"
 #include "catalog_explicit_job_frontend.hpp"
 #include "catalog_status.hpp"
+#include "unpacker_listing.hpp"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -923,6 +924,7 @@ public:
         }
         if (operation == "bangumi") return bangumi_job(db_path, request);
         if (operation == "heal_seek_map") return heal_seek_map(db_path, request);
+        if (operation == "archive_listing") return keep_archive_listing(db_path, request);
         if (operation == "bangumi_idle") {
             const auto db = doujin::connect(db_path, SQLITE_OPEN_READONLY);
             return doujin::bangumi::idle_candidates(db.get(), doujin::bangumi::unix_seconds());
@@ -1545,7 +1547,9 @@ private:
             JOIN copies AS c ON c.id=rc.copy_id
             WHERE r.id=?1 AND (?2 IS NULL OR c.id=?2)
               AND COALESCE(c.archive_error,'')=''
-              AND json_extract(NULLIF(c.archive,''),'$.format') IN (SELECT value FROM json_each(?3))
+              -- A format the worker lists itself, or an archive the player had foobar2000's archive unpacker list.
+              AND (json_extract(NULLIF(c.archive,''),'$.format') IN (SELECT value FROM json_each(?3))
+                   OR json_extract(NULLIF(c.archive,''),'$.listed_by') IS NOT NULL)
             ORDER BY (rc.source='doujinstyle' AND rc.current=1) DESC,
                      rc.current DESC, rc.last_seen DESC, c.id
             LIMIT 1
@@ -1688,6 +1692,47 @@ private:
             (void)doujin::measured::record(db.get(), url, member, static_cast<std::uint32_t>(crc.get<std::uint64_t>()),
                 size.get<std::uint64_t>(), doujin::measured::method_version,
                 std::span(reinterpret_cast<const std::uint8_t*>(map.data()), map.size()), now);
+        }
+        auto references = nlohmann::ordered_json::array();
+        doujin::PublicationLock lock(fs::path(std::u8string(db_path.begin(), db_path.end())));
+        const auto published = publish_release(db_path, {{"id", id}, {"output", output_name}, {"root", root_key}});
+        if (published.is_array())
+            for (const auto& entry : published)
+                if (entry.at(1) == true) references.push_back(nlohmann::ordered_json::array({id, entry.at(0)}));
+        return {{"references", std::move(references)}};
+    }
+
+    // The player's list of an archive that only foobar2000's archive unpacker reads: kept for the release's download
+    // at that link, whose inspection named the same format, and the release published from it.
+    static nlohmann::ordered_json keep_archive_listing(const std::string& db_path, const nlohmann::ordered_json& request) {
+        const auto& id = request.at("id");
+        const auto& url = request.at("url").get_ref<const std::string&>();
+        const auto& format = request.at("format").get_ref<const std::string&>();
+        if (!id.is_number_integer() || id.get<std::int64_t>() <= 0 ||
+            (!url.starts_with("http://") && !url.starts_with("https://")))
+            throw std::runtime_error("Invalid archive listing request");
+        const auto members = doujin::unpacker_listing::parse(request.at("members").get_ref<const std::string&>());
+        const auto source = publication_output(request).u8string();
+        const auto [output_name, root_key] = canonical_output_and_key(std::string(source.begin(), source.end()));
+        {
+            const auto db = doujin::connect(db_path, SQLITE_OPEN_READWRITE);
+            std::int64_t copy = 0;
+            nlohmann::ordered_json inspected;
+            {
+                auto row = doujin::query(db.get(), "SELECT c.id, c.archive FROM release_copies r JOIN copies c ON c.id=r.copy_id "
+                                                   "WHERE r.release_id=? AND r.current=1 AND c.share_url=?", {id, url});
+                if (!doujin::next(row.get())) throw std::runtime_error("The release has no download at that link");
+                copy = sqlite3_column_int64(row.get(), 0);
+                const auto* text = sqlite3_column_text(row.get(), 1);
+                inspected = nlohmann::ordered_json::parse(text ? reinterpret_cast<const char*>(text) : "null", nullptr, false);
+            }
+            if (!inspected.is_object() || inspected.value("format", nlohmann::ordered_json()) != format)
+                throw std::runtime_error("The download was not inspected as that format");
+            const auto bytes = inspected.value("archive_bytes", nlohmann::ordered_json());
+            const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            doujin::save_archive(db.get(), {{"id", copy}, {"now", now}, {"error", nullptr},
+                {"archive", doujin::unpacker_listing::archive(format, bytes.is_number_unsigned() ? bytes.get<std::uint64_t>() : 0, members)}});
         }
         auto references = nlohmann::ordered_json::array();
         doujin::PublicationLock lock(fs::path(std::u8string(db_path.begin(), db_path.end())));
@@ -2328,6 +2373,42 @@ int native_catalog_read(const std::vector<std::string>& args) {
     }
 }
 
+// The player's list of an archive it had foobar2000's archive unpacker list (Publisher::keep_archive_listing): every
+// named flag exactly once, the list read from the file the component saved. Prints \x19<release>\t<file> per
+// reference written. Fails closed without echoing a value, and never creates a missing catalog.
+int native_archive_listing(const std::vector<std::string>& args) {
+    try {
+        constexpr std::array<std::string_view, 6> keys{"--cache", "--output", "--release", "--url", "--format", "--members"};
+        if (args.size() != 2 + 2 * keys.size()) throw std::runtime_error("usage");
+        std::map<std::string, std::string, std::less<>> values;
+        for (std::size_t i = 2; i < args.size(); i += 2)
+            if (std::find(keys.begin(), keys.end(), args[i]) == keys.end() || !values.emplace(args[i], args[i + 1]).second)
+                throw std::runtime_error("usage");
+        const auto& release = values.find("--release")->second;
+        std::int64_t id = 0;
+        const auto parsed = std::from_chars(release.data(), release.data() + release.size(), id);
+        if (release.empty() || parsed.ec != std::errc{} || parsed.ptr != release.data() + release.size()) throw std::runtime_error("number");
+        const auto& cache = values.find("--cache")->second;
+        const auto catalog = fs::path(std::u8string(cache.begin(), cache.end()));
+        if (!catalog.is_absolute() || !fs::is_regular_file(catalog)) throw std::runtime_error("catalog");
+        constexpr std::size_t most = doujin::unpacker_listing::most_members * (doujin::unpacker_listing::longest_path + 24);
+        const auto& list_name = values.find("--members")->second;
+        std::ifstream in(fs::path(std::u8string(list_name.begin(), list_name.end())), std::ios::binary);
+        std::string members((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (!in.good() && !in.eof()) throw std::runtime_error("members");
+        if (members.empty() || members.size() > most) throw std::runtime_error("members");
+        const auto result = Publisher{}.run({{"operation", "archive_listing"}, {"db", cache},
+            {"output", values.find("--output")->second}, {"id", id}, {"url", values.find("--url")->second},
+            {"format", values.find("--format")->second}, {"members", std::move(members)}});
+        for (const auto& entry : result.at("references"))
+            std::printf("\x19%s\t%s\n", entry.at(0).dump().c_str(), entry.at(1).get_ref<const std::string&>().c_str());
+        return std::fflush(stdout) == 0 ? 0 : 2;
+    } catch (const std::exception& exc) {
+        std::fputs(failure_line("Archive listing unavailable", "archive listing", args, exc).c_str(), stderr);
+        return 2;
+    }
+}
+
 // Playback's heal request (Publisher::heal_seek_map): every named flag exactly once, the map read
 // from the file the component saved. Prints \x19<release>\t<file> per changed reference. Fails
 // closed without echoing a value, and never creates a missing catalog.
@@ -2480,6 +2561,8 @@ int worker_main(const std::vector<std::string>& args) {
         return native_catalog_read(args);
     if (args.size() >= 2 && args[1] == "--heal-seek-map")
         return native_heal_seek_map(args);
+    if (args.size() >= 2 && args[1] == "--archive-listing")
+        return native_archive_listing(args);
     if (args.size() >= 2 && args[1] == "--explicit-archive")
         return native_explicit_archive(args);
     if (args.size() >= 2 && args[1] == "--idle-backfill") {
