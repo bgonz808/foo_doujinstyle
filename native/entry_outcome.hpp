@@ -28,7 +28,10 @@ inline std::string line(std::int64_t release, const Outcome& outcome) {
         if (static_cast<unsigned char>(ch) >= 0x20) reason += ch;
         else if (!reason.empty() && reason.back() != ' ') reason += ' ';
     while (!reason.empty() && reason.back() == ' ') reason.pop_back();
-    return std::string(1, mark) + std::to_string(release) + "\t" + (outcome.kind == Kind::gone ? "gone" : "retry") + "\t" + reason;
+    auto text = std::string(1, mark) + std::to_string(release) + "\t" +
+                (outcome.kind == Kind::gone ? "gone" : outcome.kind == Kind::unpack ? "unpack" : "retry") + "\t" + reason;
+    if (outcome.kind == Kind::unpack) text += "\t" + outcome.format + "\t" + outcome.address;
+    return text;
 }
 
 inline std::optional<std::pair<std::int64_t, Outcome>> read(std::string_view text) {
@@ -41,8 +44,19 @@ inline std::optional<std::pair<std::int64_t, Outcome>> read(std::string_view tex
     const auto [end, error] = std::from_chars(text.data(), text.data() + first, release);
     if (error != std::errc{} || end != text.data() + first || release <= 0) return {};
     const auto kind = text.substr(first + 1, second - first - 1);
+    const auto rest = text.substr(second + 1);
+    if (kind == "unpack") {
+        // After the reason: the archive's format, then its link.
+        const auto format_at = rest.find('\t');
+        const auto address_at = format_at == rest.npos ? rest.npos : rest.find('\t', format_at + 1);
+        if (address_at == rest.npos) return {};
+        Outcome outcome{Kind::unpack, std::string(rest.substr(0, format_at)),
+                        std::string(rest.substr(format_at + 1, address_at - format_at - 1)), std::string(rest.substr(address_at + 1))};
+        if (outcome.format.empty() || (!outcome.address.starts_with("https://") && !outcome.address.starts_with("http://"))) return {};
+        return std::pair{release, std::move(outcome)};
+    }
     if (kind != "gone" && kind != "retry") return {};
-    return std::pair{release, Outcome{kind == "gone" ? Kind::gone : Kind::retry, std::string(text.substr(second + 1))}};
+    return std::pair{release, Outcome{kind == "gone" ? Kind::gone : Kind::retry, std::string(rest)}};
 }
 
 }  // namespace doujin::entry_outcome
