@@ -58,6 +58,15 @@ int main() {
         }
         assert(waited.snapshot().waits == 1 && waited.snapshot().wait_ns == 120'000'000);
         assert(work_text(waited.snapshot()) == " \xc2\xb7 waited 120 ms on another reader");
+        // Archive bytes read for a start count for it; those read outside one do not.
+        Tally archive;
+        {
+            const WorkScope scope(&archive);
+            note_archive_read(4096);
+            note_archive_read(100);
+        }
+        note_archive_read(7);
+        assert(archive.snapshot().archive_read == 4196);
         Work twice;
         twice.waits = 2;
         twice.wait_ns = 1'500'000;

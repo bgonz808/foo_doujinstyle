@@ -331,6 +331,13 @@ void unfollow_seek(const StageTrace* trace) noexcept {
     const std::lock_guard lock(g_seek_trace_lock);
     if (g_seek_trace.load(std::memory_order_relaxed) == trace) g_seek_trace.store(nullptr, std::memory_order_relaxed);
 }
+// An archive read, counted for the start or seek it is for: the player's read-ahead thread reads for a pending seek.
+void count_archive_read(std::uint64_t bytes) noexcept {
+    if (doujin::timeline::counting()) return doujin::timeline::note_archive_read(bytes);
+    if (!g_seek_trace.load(std::memory_order_relaxed)) return;
+    const std::lock_guard lock(g_seek_trace_lock);
+    if (auto* trace = g_seek_trace.load(std::memory_order_relaxed)) trace->work->read_archive(bytes);
+}
 // Whether an event would be kept: a start or seek pending on this thread, or a seek pending that others read for.
 bool timeline_pending() noexcept { return g_stage_trace || g_seek_trace.load(std::memory_order_relaxed); }
 
@@ -724,7 +731,7 @@ void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clo
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(took).count();
         doujin::read_log.record({static_cast<std::uint64_t>(std::max<std::int64_t>(us, 0)),
                                  static_cast<doujin::stats::Prior>(category), host, storage, format, kind,
-                                 outcome, reading_track(), 1, bytes});
+                                 outcome, 0, reading_track(), 1, bytes});
     } catch (...) {
     }
 }

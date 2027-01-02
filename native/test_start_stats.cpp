@@ -71,13 +71,13 @@ int main() {
         const auto other = picked.track("C:\\refs\\7-bb.djt");
         assert(album == again && album != other && picked.track_path(other) == "C:\\refs\\7-bb.djt");
         picked.record({1'200'000, Prior::known_start, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
-                       Outcome::completed, album, 3, 196'608});
+                       Outcome::completed, 0, album, 3, 196'608});
         picked.record({1'300'000, Prior::warm_session, Host::mediafire, Storage::stored, Format::flac, Kind::cue_track,
-                       Outcome::completed, other, 1, 65'536});
+                       Outcome::completed, 0, other, 1, 65'536});
         picked.record({9'000'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
-                       Outcome::completed, other, 9, 6'291'456});
+                       Outcome::completed, 0, other, 9, 6'291'456});
         picked.record({2'000'000, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
-                       Outcome::cancelled, album, 2, 131'072});
+                       Outcome::cancelled, 0, album, 2, 131'072});
         // A bar: completed starts in [low, high); optionally one prior (a clicked segment).
         const auto bar = picked.details({}, {1'000'000, 1'500'000});
         assert(bar.size() == 2 && bar[0].path == "C:\\refs\\5-aa.djt" && bar[0].requests == 3 &&
@@ -97,13 +97,13 @@ int main() {
         StartLog small(1, 2);
         const auto first = small.track("C:\\refs\\1-a.djt");
         small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
-                      Outcome::completed, first, 1, 1});
+                      Outcome::completed, 0, first, 1, 1});
         const auto second = small.track("C:\\refs\\2-b.djt");
         small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
-                      Outcome::completed, second, 1, 1});
+                      Outcome::completed, 0, second, 1, 1});
         assert(small.tracks_held() == 2);
         small.record({100, Prior::nothing, Host::mega, Storage::rar, Format::flac, Kind::file_start,
-                      Outcome::completed, second, 1, 1});  // cap 2: the first start goes, and its path
+                      Outcome::completed, 0, second, 1, 1});  // cap 2: the first start goes, and its path
         assert(small.tracks_held() == 1 && small.track_path(first).empty());
         const auto third = small.track("C:\\refs\\3-c.djt");
         assert(third == first && small.tracks_held() == 2 && small.track_path(third) == "C:\\refs\\3-c.djt");
@@ -188,7 +188,7 @@ int main() {
     {
         StartLog moves;
         moves.record({1'048'576, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::cursor,
-                      Outcome::completed, no_track, 1, 33'554'432});
+                      Outcome::completed, 0, no_track, 1, 33'554'432});
         assert(moves.binned({.kind = Kind::cursor}).completed[1].total() == 1);
     }
 
@@ -203,7 +203,7 @@ int main() {
     {
         StartLog reads;
         reads.record({120'000, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::chunk,
-                      Outcome::completed, no_track, 1, 65'536});
+                      Outcome::completed, 0, no_track, 1, 65'536});
         assert(reads.binned({.kind = Kind::chunk}).completed[1].total() == 1);
         const auto listed = reads.details({.kind = Kind::chunk}, {});
         const auto row = row_text(listed.at(0), "", "");
@@ -317,9 +317,9 @@ int main() {
         exported.record(file);
         assert(export_rows(exported, "reads") ==
                std::string(export_header) +
-                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\t\t\t\t\n"
-                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\t\t\t\t\n"
-                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\t1\t<=1s\t\t\t\t\n");
+                   "reads\t1\tRequest\tNew connection\tMediaFire\tRAR\tFLAC\tcancelled\t1500\tus\t4096\t1\t\tfile://a.djt\t\t\t\t\t\t\t\n"
+                   "reads\t2\tThroughput\tStreamed\tMediaFire\tRAR\tFLAC\tcompleted\t5000000\tB/s\t4096\t1\t\t\t\t\t\t\t\t\t\n"
+                   "reads\t3\tWhole file\tNothing known\tMediaFire\tZIP stored\tFLAC\tcompleted\t2000\tus\t0\t0\t1,2,3,0,0,0,0,0\t\t1\t<=1s\t\t\t\t\t\n");
         // The judgment of a start or a seek: one place holds the levels.
         {
             using namespace doujin::policy;
@@ -349,6 +349,13 @@ int main() {
             assert(std::string_view(judge({.us = 100, .bytes = 19 * mib, .unit = 20 * mib}).why) == "all of it fetched");
             assert(std::string_view(judge({.us = 100, .bytes = 12 * mib, .unit = 20 * mib}).why) == "over half of it fetched");
             assert(std::string_view(judge({.us = 100, .bytes = 30 * mib, .unit = 20 * mib}).why) == "all of it fetched");
+            // The share is of what the start itself read: what another reader or read-ahead fetched meanwhile is not its own.
+            assert(std::string_view(judge({.us = 100, .bytes = 3 * mib, .unit = 20 * mib}).why) == "over a tenth of it fetched");
+            assert(level({.us = 100, .bytes = 3 * mib, .unit = 20 * mib, .used = mib / 2}) == Level::fine);
+            assert(level({.us = 100, .bytes = 3 * mib, .unit = 20 * mib, .used = 0}) == Level::fine);
+            assert(std::string_view(judge({.us = 100, .bytes = 3 * mib, .unit = 20 * mib, .used = 19 * mib}).why) ==
+                   "over a tenth of it fetched");  // never more than was fetched
+            assert(std::string_view(judge({.us = 100, .bytes = 19 * mib, .unit = 20 * mib, .used = 19 * mib}).why) == "all of it fetched");
             // Requests: many, and many small ones.
             assert(level({.us = 100, .requests = 7, .bytes = 3 * mib}) == Level::fine);
             assert(level({.us = 100, .requests = 8, .bytes = 3 * mib}) == Level::warning);
@@ -375,9 +382,9 @@ int main() {
         late.outcome = Outcome::cancelled;  // never reached audio: no band
         slow.record(late);
         const auto rows = export_rows(slow, "starts");
-        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\t\n") != rows.npos);
-        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
-        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\texplained\n"));
+        assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\t\t\n") != rows.npos);
+        assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\texplained\tused\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 
@@ -453,10 +460,20 @@ int main() {
         with.explained = time_code(800'000);
         told.record(with);
         const auto told_rows = export_rows(told, "starts");
-        assert(std::string(export_header).ends_with("\tmark\twhy\tsize\texplained\n"));
-        const auto last = told_rows.substr(told_rows.rfind('\t') + 1);
-        const auto explained = std::stoull(last);
+        assert(std::string(export_header).ends_with("\tmark\twhy\tsize\texplained\tused\n"));
+        const auto used_at = told_rows.rfind('\t');
+        const auto explained = std::stoull(told_rows.substr(told_rows.rfind('\t', used_at - 1) + 1));
         assert(explained > 760'000 && explained < 840'000);
+        // What a start itself read is kept in 64 KiB blocks, rounded up, in a record no larger than before.
+        static_assert(sizeof(Start) == 72);
+        Start reading{};
+        assert(!reading.used_known() && reading.used() == 0);
+        reading.used(0);
+        assert(reading.used_known() && reading.used() == 0);
+        reading.used(100'000);
+        assert(reading.used() == 131'072);
+        reading.used(1);
+        assert(reading.used() == 65'536);
         // The timelines kept for starts and seeks are written out by the row they belong to.
         StartLog traced;
         Start plain_start{};
@@ -486,12 +503,12 @@ int main() {
         const auto track = costs.track("C:\\Music\\DoujinStyle\\a fairly long reference name.djt");
         for (int i = 0; i < 100; ++i)
             costs.record({1000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start,
-                          Outcome::completed, track});
+                          Outcome::completed, 0, track});
         const auto hundred = costs.memory_bytes();
         assert(hundred >= empty + 100 * sizeof(Start));
         for (int i = 0; i < 100; ++i)
             costs.record({1000, Prior::nothing, Host::mediafire, Storage::stored, Format::flac, Kind::file_start,
-                          Outcome::completed, track});
+                          Outcome::completed, 0, track});
         assert(costs.memory_bytes() - hundred < 100 * sizeof(Start) + 4096);  // the path is not stored again
         assert(costs.samples() == 200 && costs.cap() == 65536);
     }

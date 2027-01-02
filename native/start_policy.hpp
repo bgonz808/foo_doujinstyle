@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace doujin::policy {
 
@@ -32,6 +33,7 @@ struct Measured {
     std::uint32_t requests = 0;
     std::uint64_t bytes = 0;   // fetched for it
     std::uint64_t unit = 0;    // the size of what is played (a member; a CUE track's own stretch); 0: not known
+    std::optional<std::uint64_t> used = std::nullopt;  // archive bytes read for the start, held already or not; none: not known
 };
 struct Verdict {
     Level level = Level::fine;
@@ -60,11 +62,13 @@ inline Verdict judge(const Measured& m) {
     const bool warm = m.seek || !m.cold;
     if (m.us >= error_us) raise(Level::error, "5 s or more");
     else if (m.us >= (warm ? warm_warning_us : cold_warning_us)) raise(Level::warning, warm ? "0.5 s or more" : "1 s or more");
-    if (m.unit && m.bytes > share_floor) {
+    // The share is of what the start read itself: what arrived meanwhile for another reader is not its own.
+    const auto own = m.used ? std::min(*m.used, m.bytes) : m.bytes;
+    if (m.unit && own > share_floor) {
         // Nine tenths or more is the whole of it: named apart, so that whole reads can be counted.
-        if (m.bytes >= m.unit / 10 * 9) raise(Level::error, "all of it fetched");
-        else if (m.bytes > m.unit / 2) raise(Level::error, "over half of it fetched");
-        else if (m.bytes > m.unit / 10) raise(Level::warning, "over a tenth of it fetched");
+        if (own >= m.unit / 10 * 9) raise(Level::error, "all of it fetched");
+        else if (own > m.unit / 2) raise(Level::error, "over half of it fetched");
+        else if (own > m.unit / 10) raise(Level::warning, "over a tenth of it fetched");
     }
     if (m.bytes > amount_error) raise(Level::error, "over 16 MiB fetched");
     else if (m.bytes > amount_warning) raise(Level::warning, "over 4 MiB fetched");

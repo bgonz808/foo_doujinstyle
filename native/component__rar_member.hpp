@@ -44,6 +44,7 @@ public:
 
 private:
     void decode() noexcept {
+        const doujin::timeline::Following following(started_by_);
         bool good = false;
         try {
             {
@@ -93,6 +94,7 @@ private:
     abort_callback_impl stop_;
     std::once_flag started_;
     std::thread thread_;
+    std::shared_ptr<doujin::timeline::Tally> started_by_ = doujin::timeline::started_by();
 };
 
 struct RarMembers {

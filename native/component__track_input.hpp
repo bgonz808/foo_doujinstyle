@@ -779,7 +779,9 @@ private:
                                                            : doujin::stats::Host::direct;
         doujin::stats::Start start{us, prior, host, storage_,
                                    stats_format(),
-                                   kind, outcome, track, requests, bytes};
+                                   kind, outcome, 0, track, requests, bytes};
+        const bool sought = kind == doujin::stats::Kind::seek || kind == doujin::stats::Kind::seek_cursor;
+        if (archive_resource_) start.used((sought ? seek_stage_ : stage_trace_).work->snapshot().archive_read);
         // A CUE track is a stretch of its image, whose own size is not known here: its share is not judged.
         start.unit(descriptor_.track_frames ? 0 : played_bytes_);
         // What the link explains of it, beside what it took: a start on a session it did not find open began on a
