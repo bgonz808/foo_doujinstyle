@@ -101,7 +101,10 @@ inline nlohmann::json select(sqlite3* db, const nlohmann::json& ids, std::int64_
                                      = lower(substr(json_extract(cue.value,'$.path'), 1, length(json_extract(cue.value,'$.path')) - 4)))
                              AND NOT EXISTS (SELECT 1 FROM json_each(c.archive,'$.cue_sheets') AS sheet
                                              WHERE sheet.key=json_extract(cue.value,'$.path')))
-                   )) ELSE c.archive IS NOT NULL END)))
+                   )) OR (json_extract(c.archive,'$.format') NOT IN )SQL" + content::publishable_catalog_formats_sql() + R"SQL(
+                       -- Nothing to publish was found by a build that read less than this one: looked at once more.
+                       AND json_extract(c.archive,'$.readers') IS NOT )SQL" + std::to_string(content::reader_set) + R"SQL()
+                   ELSE c.archive IS NOT NULL END)))
           AND c.host IN )SQL" + hosts::families_sql() + R"SQL(
           -- By id, so that only the wanted releases' archives are parsed, not every archive in the catalog.
           AND c.id IN (SELECT rc.copy_id FROM release_copies rc
