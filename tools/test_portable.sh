@@ -338,6 +338,7 @@ linked_test mega_transfer
 linked_test mega_zip_catalog
 linked_test site_layouts
 linked_test whole_file_track
+linked_test unpacker_listing
 linked_test memory_window
 linked_test live_view
 linked_test menu_label
