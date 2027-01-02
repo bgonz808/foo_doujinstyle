@@ -28,10 +28,11 @@ public:
                     throw std::runtime_error("invalid remote audio member address");
                 locator = locator.substr(0, slash);
             } else {
-                if (!locator.starts_with(archive_prefix) || !locator.ends_with(zip_container.outer_suffix))
+                const auto* format = doujin::content::archive_format_of_address(locator);
+                if (!locator.starts_with(archive_prefix) || !format)
                     throw std::runtime_error("invalid remote archive address");
                 locator.remove_prefix(archive_prefix.size());
-                locator.remove_suffix(zip_container.outer_suffix.size());
+                locator.remove_suffix(format->outer_suffix.size());
             }
             const auto member_separator = locator.find('~');
             const auto member_address = member_separator == locator.npos ? std::string_view{} :
