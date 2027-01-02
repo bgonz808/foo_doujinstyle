@@ -20,6 +20,10 @@ struct Member {
 };
 inline constexpr std::size_t most_members = 10'000, longest_path = 1024;
 
+// The address the archive unpacker is given for an archive at a link: ours, so its reads go through our session.
+inline constexpr std::string_view address_prefix = "doujinarchive://";
+inline std::string address(std::string_view, std::string_view, std::string_view) { return {}; }
+
 // One "<size>\t<path>" a line.
 inline std::string text(const std::vector<Member>& members) {
     std::string out;

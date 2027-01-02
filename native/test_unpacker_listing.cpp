@@ -60,6 +60,13 @@ int main() {
     const auto track = doujin::parse_descriptor(track_text);
     assert(track.container == "7z" && track.member == "Disc 1/01 a.flac" && !track.member_data);
 
+    // The address the unpacker is given: the link and the page it came from, in hex, ending as the format's files do.
+    assert(doujin::unpacker_listing::address("7z", "https://h/a", "https://s/?p=1") ==
+           "doujinarchive://" + doujin::encode_hex("https://h/a") + "." + doujin::encode_hex("https://s/?p=1") + ".7z");
+    assert(doujin::unpacker_listing::address("7z", "https://h/a", "") == "doujinarchive://" + doujin::encode_hex("https://h/a") + ".7z");
+    assert(doujin::unpacker_listing::address("zip", "https://h/a", "").empty() &&
+           doujin::unpacker_listing::address("7z", "ftp://h/a", "").empty());
+
     // A later inspection of the same archive by the worker, which reads nothing of it, does not lose the list.
     const auto db = doujin::connect(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
     doujin::execute(db.get(), "CREATE TABLE copies (id INTEGER PRIMARY KEY,share_url TEXT,host TEXT,offer TEXT,"
