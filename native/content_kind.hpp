@@ -74,6 +74,8 @@ inline constexpr ArchiveFormat archive_formats[] = {
 // Raised whenever a build reads a format or a host's files that builds before it could not: an inspection that
 // found nothing to publish is made again by a build whose number differs from the one kept with it.
 inline constexpr int reader_set = 2;
+// Where the archive unpacker is sent for an archive at a link: an address of ours, so its reads go through our session.
+inline constexpr std::string_view unpacker_address_prefix = "doujinarchive://";
 
 // A download that is one audio file, not an archive, is kept as a container of one member: the file itself.
 inline constexpr std::string_view whole_file_format = "file";

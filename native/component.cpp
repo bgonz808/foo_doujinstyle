@@ -154,7 +154,7 @@ VALIDATE_COMPONENT_FILENAME("foo_doujinstyle.dll");
 DECLARE_FILE_TYPE("DoujinStyle track references", "*.djt");
 
 namespace {
-constexpr std::string_view archive_prefix = "doujinarchive://";
+constexpr std::string_view archive_prefix = doujin::content::unpacker_address_prefix;
 constexpr std::string_view member_prefix = "doujinmember://";
 constexpr std::size_t block_size = units::kibi{256};
 constexpr std::size_t stream_block_size = doujin::archive_range_window;
