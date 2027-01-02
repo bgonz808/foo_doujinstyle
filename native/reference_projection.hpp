@@ -469,6 +469,9 @@ public:
             optional("MEMBER_KEY", text(get(item, "key")));
             add_text("MEMBER_DATA", format_member_data(place->data));
             if (place->coding) add_text("MEMBER_CODING", format_member_coding(*place->coding));
+        } else if (const auto* named = content::archive_format_named(format); named && !named->member_places) {
+            // Only foobar2000's archive unpacker reads it: the member is named, and has no place of its own.
+            add_text("ARCHIVE_CONTAINER", format);
         } else if (!raw.empty() && decode_hex(raw) != member && (method == 0 || method == 8) &&
             bytes.is_number_unsigned() && packed.is_number_unsigned() &&
             bytes.get<std::uint64_t>() <= UINT32_MAX && packed.get<std::uint64_t>() <= UINT32_MAX) {

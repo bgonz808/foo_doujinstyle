@@ -47,7 +47,8 @@ int main() {
     const auto release = nlohmann::ordered_json::parse(
         R"({"id":248,"url":"https://doujinstyle.com/?p=page&type=1&id=248","title":"Album","album":"Album"})");
     const std::string share = "https://www.mediafire.com/file/abc/Album.7z/file";
-    const doujin::projection::ReleaseProjection projection(release, kept, nlohmann::ordered_json::array());
+    const auto no_tracklists = nlohmann::ordered_json::array();
+    const doujin::projection::ReleaseProjection projection(release, kept, no_tracklists);
     nlohmann::ordered_json audio;
     for (const auto& item : kept.at("inventory"))
         if (item.at("path") == "Disc 1/01 a.flac") audio = item;
