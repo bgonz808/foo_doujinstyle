@@ -121,7 +121,6 @@ public:
         }
         ranges_at_open_ = 0;
         bytes_at_open_ = 0;
-        opened_reads_ = {};
         played_bytes_ = 0;
         storage_ = doujin::stats::Storage::plain;
         budgeted_member_.reset();
@@ -520,7 +519,6 @@ public:
         if (playback_) doujin::host_trace::emit("component.decoder.seek.begin");
         const auto bytes = archive_resource_ ? archive_resource_->body_bytes() : 0;
         const auto ranges = archive_resource_ ? archive_resource_->range_count() : 0;
-        seek_reads_ = {};
         const auto restores = playback_member_ ? playback_member_->restores() : DeflatedMember::Restores{};
         playback_stage("audio seek", [&] { decoder_->seek(range_.seek_target(seconds), abort); });
         range_.on_seek(seconds);
@@ -749,16 +747,6 @@ private:
     input_decoder::ptr decoder_;
     std::shared_ptr<RangeObject> archive_resource_;
     PlaybackClock::time_point decode_started_;
-    // What this thread had read, not already held, when a start or seek began: its own reads are on its thread.
-    struct ReadMark {
-        std::uint64_t read = g_read_tally.total - g_read_tally.cached;
-        std::thread::id thread = std::this_thread::get_id();
-        std::optional<std::uint64_t> since() const {
-            if (thread != std::this_thread::get_id()) return std::nullopt;
-            return g_read_tally.total - g_read_tally.cached - read;
-        }
-    };
-    ReadMark opened_reads_, seek_reads_;
     struct SeekTrace {
         PlaybackClock::time_point started;
         double seconds;
@@ -793,8 +781,7 @@ private:
                                    stats_format(),
                                    kind, outcome, 0, track, requests, bytes};
         const bool sought = kind == doujin::stats::Kind::seek || kind == doujin::stats::Kind::seek_cursor;
-        if (const auto used = archive_resource_ ? (sought ? seek_reads_ : opened_reads_).since() : std::nullopt)
-            start.used(*used);
+        if (archive_resource_) start.used((sought ? seek_stage_ : stage_trace_).work->snapshot().archive_read);
         // A CUE track is a stretch of its image, whose own size is not known here: its share is not judged.
         start.unit(descriptor_.track_frames ? 0 : played_bytes_);
         // What the link explains of it, beside what it took: a start on a session it did not find open began on a

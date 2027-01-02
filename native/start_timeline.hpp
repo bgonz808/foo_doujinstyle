@@ -89,6 +89,7 @@ struct Work {
         diff.restored -= earlier.restored;
         diff.restored_sticky -= earlier.restored_sticky;
         diff.start_cache -= earlier.start_cache;
+        diff.archive_read -= earlier.archive_read;
         diff.new_memory -= earlier.new_memory;
         for (std::size_t bucket = 0; bucket < size_buckets; ++bucket) diff.sizes[bucket] -= earlier.sizes[bucket];
         return diff;
@@ -105,6 +106,7 @@ public:
     void allocate(std::uint64_t bytes) { new_memory_.fetch_add(bytes, std::memory_order_relaxed); }
     void sticky_restore() { restored_sticky_.fetch_add(1, std::memory_order_relaxed); }
     void serve(std::uint64_t bytes) { start_cache_.fetch_add(bytes, std::memory_order_relaxed); }
+    void read_archive(std::uint64_t bytes) { archive_read_.fetch_add(bytes, std::memory_order_relaxed); }
     void inflate(std::uint64_t bytes, std::uint64_t nanoseconds) {
         inflated_.fetch_add(bytes, std::memory_order_relaxed);
         inflate_ns_.fetch_add(nanoseconds, std::memory_order_relaxed);
@@ -138,6 +140,7 @@ public:
         work.restored = restored_.load(std::memory_order_relaxed);
         work.restored_sticky = restored_sticky_.load(std::memory_order_relaxed);
         work.start_cache = start_cache_.load(std::memory_order_relaxed);
+        work.archive_read = archive_read_.load(std::memory_order_relaxed);
         work.new_memory = new_memory_.load(std::memory_order_relaxed);
         for (std::size_t bucket = 0; bucket < Work::size_buckets; ++bucket)
             work.sizes[bucket] = sizes_[bucket].load(std::memory_order_relaxed);
@@ -149,7 +152,7 @@ public:
 private:
     std::atomic<std::uint64_t> restarts_{0}, inflated_{0}, inflate_ns_{0}, delivered_{0}, reads_{0}, read_ns_{0},
         waits_{0}, wait_ns_{0}, memory_reads_{0}, memory_ns_{0}, restored_{0}, new_memory_{0}, restored_sticky_{0},
-        start_cache_{0};
+        start_cache_{0}, archive_read_{0};
     std::array<std::atomic<std::uint64_t>, Work::size_buckets> sizes_{};
     std::atomic<bool> open_{true};
 };
@@ -204,7 +207,9 @@ inline void note_start_cache(std::uint64_t bytes) {
     if (counting()) current_tally->serve(bytes);
 }
 // Archive bytes read for the start, held already or not, on whichever thread works for it.
-inline void note_archive_read(std::uint64_t) {}
+inline void note_archive_read(std::uint64_t bytes) {
+    if (counting()) current_tally->read_archive(bytes);
+}
 // Memory newly asked of the system (not reused).
 inline void note_new_memory(std::uint64_t bytes) {
     session().allocate(bytes);

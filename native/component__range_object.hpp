@@ -546,6 +546,7 @@ public:
             }
             if (source) *source += count;
             g_read_tally.total += count;
+            count_archive_read(count);
             written += count;
             at += count;
         }
