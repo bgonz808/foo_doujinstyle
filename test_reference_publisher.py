@@ -983,6 +983,8 @@ class NativePublisherTests(unittest.TestCase):
                                  None, totals, probe_headers=False, probe_cover=False)
             archive = cache.copies_for(20)[0]["archive"]
             self.assertEqual(archive["archive_http"].pop("directory_reader"), "native")
+            # The build's reader number, which the reference does not keep.
+            self.assertIsInstance(archive.pop("readers"), int)
             # Python's zipfile may fetch one extra byte immediately before the
             # central directory (observed on Python 3.12). The native directory
             # parser avoids this redundant I/O. Preserve EXACT metadata parity
@@ -1418,7 +1420,15 @@ class NativePublisherTests(unittest.TestCase):
         with patch("catalog_cache.time.time", return_value=1770000000):
             python = exercise(self.root / "old.sqlite", None)
             native = exercise(self.root / "new.sqlite", ReferencePublisher(PUBLISHER))
-        self.assertEqual(native, python)
+
+        def without_readers(value):  # the build's reader number, which the reference does not keep
+            if isinstance(value, dict):
+                return {key: without_readers(item) for key, item in value.items() if key != "readers"}
+            if isinstance(value, (list, tuple)):
+                return type(value)(without_readers(item) for item in value)
+            return value
+
+        self.assertEqual(without_readers(native), python)
 
     def test_native_writer_enables_wal_with_an_old_python_reader(self):
         path = self.root / "new.sqlite"

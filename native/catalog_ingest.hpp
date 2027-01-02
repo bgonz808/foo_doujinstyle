@@ -212,6 +212,7 @@ inline void save_archive(sqlite3* db, const nlohmann::ordered_json& request) {
         const auto old = document(db, "SELECT archive FROM copies WHERE id=?", id);
         if (old.is_object()) archive = combine_archive(std::move(archive), old);
     }
+    if (archive.is_object()) archive["readers"] = content::reader_set;
     write(db, "UPDATE copies SET archive=COALESCE(?,archive), archive_checked=?, archive_error=? WHERE id=?",
           {archive.is_null() ? nlohmann::ordered_json() : nlohmann::ordered_json(archive.dump()), request.at("now"), request.at("error"), id});
 }
