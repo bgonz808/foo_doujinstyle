@@ -17,7 +17,8 @@ inline std::string without_tracks(const nlohmann::json& archive, const std::stri
             if (kind == audio) return "its download is one audio file (" + kind + "), not an archive, which is not read yet";
         return "its download is of a kind that is not known";
     }
-    if (!format.empty() && format != "zip" && format != "rar") return "its archive is a " + format + ", which cannot be read";
+    if (!format.empty() && format != "zip" && format != "rar" && !(archive.is_object() && archive.contains("listed_by")))
+        return "its archive is a " + format + ", which cannot be read";
     // The music may be in an archive inside it.
     const auto rar = archive.is_object() ? archive.value("rar", nlohmann::json()) : nlohmann::json();
     const auto inventory = archive.is_object() && archive.value("inventory", nlohmann::json()).is_array()
@@ -51,9 +52,9 @@ inline Outcome of(sqlite3* db, std::int64_t release) {
         const auto* value = sqlite3_column_text(row, column);
         return value ? std::string(reinterpret_cast<const char*>(value)) : std::string{};
     };
-    std::optional<Outcome> gone;
+    std::optional<Outcome> gone, unpack;
     bool any = false;
-    auto copies = query(db, "SELECT c.host, c.archive, c.archive_error FROM release_copies r JOIN copies c ON c.id=r.copy_id "
+    auto copies = query(db, "SELECT c.host, c.archive, c.archive_error, c.share_url FROM release_copies r JOIN copies c ON c.id=r.copy_id "
                             "WHERE r.release_id=? AND r.current=1 ORDER BY c.id", {release});
     while (next(copies.get())) {
         any = true;
@@ -71,9 +72,21 @@ inline Outcome of(sqlite3* db, std::int64_t release) {
             return {Kind::ready, {}};
         const auto format = archive.is_object() && archive.value("format", nlohmann::json()).is_string()
                                 ? archive.at("format").get<std::string>() : std::string{};
+        // Only foobar2000's archive unpacker reads it, and it has not listed it yet: the player is to ask it.
+        if (const auto* named = content::archive_format_named(format);
+            named && !named->member_places && !(archive.is_object() && archive.contains("listed_by"))) {
+            const auto link = text(copies.get(), 3);
+            if (link.starts_with("https://") || link.starts_with("http://")) {
+                if (!unpack)
+                    unpack = Outcome{Kind::unpack, "its archive is a " + format + ", which foobar2000's archive unpacker is to list",
+                                     format, link};
+                continue;
+            }
+        }
         if (!gone || gone->reason.find("which is not read") != std::string::npos)
             gone = Outcome{Kind::gone, without_tracks(archive, format)};
     }
+    if (unpack) return *unpack;
     if (gone) return *gone;
     return any ? Outcome{} : Outcome{Kind::gone, "the site names no download for it"};
 }

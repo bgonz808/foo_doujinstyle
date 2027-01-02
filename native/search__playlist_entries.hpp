@@ -139,6 +139,7 @@ public:
             const std::lock_guard lock(guard_);
             stopping_ = true;
         }
+        listing_stop_.set();
         wake_.notify_all();
         if (thread_.joinable()) thread_.join();
     }
@@ -323,6 +324,22 @@ private:
                 running_.clear();
             }
             if (stopping()) return;
+            // An archive only foobar2000's archive unpacker reads: it lists it, and the worker publishes what it listed.
+            for (const auto release : left) {
+                const auto told = outcomes_.find(release);
+                if (told == outcomes_.end() || told->second.kind != doujin::entry_outcome::Kind::unpack) continue;
+                set(release, State::indexing);
+                std::string why;
+                try {
+                    why = list_with_unpacker(release, told->second, batch.places);
+                } catch (const std::exception& error) {
+                    why = std::string("its archive could not be listed: ") + error.what();
+                }
+                if (stopping()) return;
+                told->second = why.empty() ? doujin::entry_outcome::Outcome{doujin::entry_outcome::Kind::gone,
+                                                                            "its archive holds nothing that can be played"}
+                                           : doujin::entry_outcome::Outcome{doujin::entry_outcome::Kind::retry, why};
+            }
             // What the worker did not report: ready after all, or to be tried again.
             std::size_t retry = 0;
             std::vector<std::int64_t> gone;
@@ -375,6 +392,73 @@ private:
     // The worker lists the batch's address (from the page given), indexes under the queue and publishes; each
     // release is swapped in as its references are reported. One worker serves every batch, asked to stay between
     // them, so that all of them ask the site as one visitor on one connection; it is let go after a quiet while.
+    // Has foobar2000's archive unpacker list the archive through our session, and the worker keep the list and
+    // publish the tracks. Says why when it could not; says nothing when the worker took the list.
+    std::string list_with_unpacker(std::int64_t release, const doujin::entry_outcome::Outcome& told,
+                                   const SiteLinkLoader::Folders& places) {
+        const auto* format = doujin::content::archive_format_named(told.format);
+        const auto address = doujin::unpacker_listing::address(told.format, told.address, doujin::discovery::release_url(release));
+        const auto unread = "its archive is a " + told.format + ", which ";
+        if (!format || address.empty()) return unread + "cannot be read";
+        archive::ptr unpacker;
+        service_enum_t<filesystem> each;
+        for (filesystem::ptr one; !unpacker.is_valid() && each.next(one);) {
+            archive_v3::ptr lists;
+            if (!one->cast(lists)) continue;
+            pfc::string8 types;
+            lists->list_extensions(types);
+            for (std::string_view rest = types.c_str(); !rest.empty();) {
+                const auto end = rest.find_first_of(",:");
+                if (rest.substr(0, end) == format->unpack_type) unpacker = lists;
+                rest.remove_prefix(end == rest.npos ? rest.size() : end + 1);
+            }
+        }
+        if (!unpacker.is_valid()) return unread + "foobar2000's archive unpacker (foo_unpack) does not read here";
+        std::vector<doujin::unpacker_listing::Member> members;
+        unpacker->archive_list_(address.c_str(), nullptr, [&](const char* url, const t_filestats& stats, const file::ptr&) {
+            pfc::string8 outer, member;
+            if (members.size() >= doujin::unpacker_listing::most_members || !url ||
+                !archive_impl::g_parse_unpack_path(url, outer, member) || !doujin::unpacker_listing::named(member.c_str()))
+                return;
+            members.push_back({member.c_str(), stats.m_size == filesize_invalid ? 0 : stats.m_size});
+        }, false, listing_stop_);
+        if (members.empty()) return unread + "foobar2000's archive unpacker (foo_unpack) found nothing in";
+        const auto list_file = profile_directory() / (L"archive-listing-" + std::to_wstring(release) + L".txt");
+        struct Removed {
+            const fs::path& file;
+            ~Removed() {
+                std::error_code ignored;
+                fs::remove(file, ignored);
+            }
+        } removed{list_file};
+        {
+            const auto text = doujin::unpacker_listing::text(members);
+            std::ofstream out(list_file, std::ios::binary | std::ios::trunc);
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
+            out.close();
+            if (!out) return std::string("the list of its archive could not be kept for the worker");
+        }
+        const auto profile = profile_directory();
+        const auto worker = catalog_worker(profile);
+        auto command = quote_command_arg(worker.wstring()) + L" --archive-listing --cache " + quote_command_arg(places.catalog.wstring()) +
+                       L" --output " + quote_command_arg(places.tracks.wstring()) + L" --release " + std::to_wstring(release) +
+                       L" --url " + quote_command_arg(wide(told.address)) + L" --format " + quote_command_arg(wide(told.format)) +
+                       L" --members " + quote_command_arg(list_file.wstring());
+        Handle job, running, reader;
+        launch_process(worker, profile, std::move(command), job, running, reader, false);
+        std::string said;
+        while (WaitForSingleObject(running.value, 100) == WAIT_TIMEOUT) {
+            said += read_child_output(reader.value);
+            if (stopping()) return {};
+        }
+        said += read_child_output(reader.value);
+        DWORD code = 1;
+        if (GetExitCodeProcess(running.value, &code) && code == 0) return {};
+        // The worker's own line says the kind of failure, and names no value.
+        const auto line = said.substr(0, said.find_first_of("\r\n"));
+        return "the worker did not take the list of its archive" + (line.empty() ? std::string() : " (" + line.substr(0, 160) + ")");
+    }
+
     void index(const Batch& batch) {
         if (!batch.places.catalog.is_absolute() || !batch.places.tracks.is_absolute()) return;
         fs::path page_file;
@@ -605,6 +689,7 @@ private:
     std::chrono::steady_clock::time_point asked_at_{};
     bool stopping_ = false;
     abort_callback_dummy quiet_;
+    abort_callback_impl listing_stop_;  // set when the service stops: ends a listing under way
     std::thread thread_;
 };
 
