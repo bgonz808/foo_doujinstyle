@@ -212,6 +212,14 @@ inline void save_archive(sqlite3* db, const nlohmann::ordered_json& request) {
         const auto old = document(db, "SELECT archive FROM copies WHERE id=?", id);
         if (old.is_object()) archive = combine_archive(std::move(archive), old);
     }
+    // The worker reads nothing of an archive that only foobar2000's archive unpacker reads: the list the player made
+    // of it stays while the archive is the same one.
+    if (archive.is_object() && !archive.contains("listed_by")) {
+        const auto old = document(db, "SELECT archive FROM copies WHERE id=?", id);
+        if (old.is_object() && old.contains("listed_by") && old.value("format", nlohmann::ordered_json()) == archive.value("format", nlohmann::ordered_json()) &&
+            old.value("archive_bytes", nlohmann::ordered_json()) == archive.value("archive_bytes", nlohmann::ordered_json()))
+            archive = old;
+    }
     if (archive.is_object()) archive["readers"] = content::reader_set;
     write(db, "UPDATE copies SET archive=COALESCE(?,archive), archive_checked=?, archive_error=? WHERE id=?",
           {archive.is_null() ? nlohmann::ordered_json() : nlohmann::ordered_json(archive.dump()), request.at("now"), request.at("error"), id});
