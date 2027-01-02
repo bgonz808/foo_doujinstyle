@@ -188,6 +188,7 @@ struct Start {
     Format format;
     Kind kind;
     Outcome outcome = Outcome::completed;
+    std::uint16_t used_blocks = 0;  // in the record's padding: 0 not known, else one more than the blocks
     std::uint32_t track = no_track;  // StartLog::track
     std::uint32_t requests = 0;  // archive range requests it took
     std::uint64_t bytes = 0;     // archive response bytes it took
@@ -202,9 +203,11 @@ struct Start {
     std::uint16_t unit_blocks = 0;
     static constexpr std::uint64_t unit_block = 65'536;
     // What the start itself read that was not already held, in the same blocks rounded up.
-    bool used_known() const { return false; }
-    std::uint64_t used() const { return 0; }
-    void used(std::uint64_t) {}
+    bool used_known() const { return used_blocks != 0; }
+    std::uint64_t used() const { return used_blocks ? (used_blocks - 1) * unit_block : 0; }
+    void used(std::uint64_t size) {
+        used_blocks = static_cast<std::uint16_t>(1 + std::min<std::uint64_t>((size + unit_block - 1) / unit_block, UINT16_MAX - 1));
+    }
     std::uint64_t unit() const { return unit_blocks * unit_block; }
     void unit(std::uint64_t size) {
         unit_blocks = static_cast<std::uint16_t>(std::min<std::uint64_t>((size + unit_block - 1) / unit_block, UINT16_MAX));
@@ -586,7 +589,7 @@ private:
 };
 
 inline constexpr const char* export_header =
-    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\tpolicy\tband\tmark\twhy\tsize\texplained\n";
+    "log\tn\tkind\tcategory\thost\tarchive\tformat\toutcome\tvalue\tunit\tbytes\trequests\tstages\treference\tpolicy\tband\tmark\twhy\tsize\texplained\tused\n";
 
 // The whole log as tab-separated rows with raw values (UTF-8), one per start, in recording order.
 // The timelines kept for a log's starts and seeks, as text: each under a line "<log> <n><TAB><kind><TAB><value>"
@@ -622,7 +625,8 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
         const bool weighed = start.kind == Kind::file_start || start.kind == Kind::cue_track || start.kind == Kind::seek;
         const auto verdict = weighed ? policy::judge({start.us, start.outcome == Outcome::completed, start.outcome == Outcome::failed,
                                                       start.kind == Kind::seek, start.prior == Prior::nothing, start.requests,
-                                                      start.bytes, start.unit()})
+                                                      start.bytes, start.unit(),
+                                                      start.used_known() ? std::optional(start.used()) : std::nullopt})
                                      : policy::Verdict{};
         std::string reference(path);
         std::replace_if(reference.begin(), reference.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
@@ -636,7 +640,8 @@ inline std::string export_rows(const StartLog& log, std::string_view name) {
                 (judged ? policy::band_labels[policy::band(start.us)] : "") + '\t' +
                 policy::level_names[static_cast<std::size_t>(verdict.level)] + '\t' + verdict.why + '\t' +
                 (start.unit_blocks ? std::to_string(start.unit()) : std::string()) + '\t' +
-                (start.explained ? std::to_string(time_of_code(start.explained)) : std::string()) + '\n';
+                (start.explained ? std::to_string(time_of_code(start.explained)) : std::string()) + '\t' +
+                (start.used_known() ? std::to_string(start.used()) : std::string()) + '\n';
     });
     return text;
 }

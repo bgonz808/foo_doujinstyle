@@ -25,7 +25,7 @@ int main() {
     assert(std::string_view(kind_names[static_cast<std::size_t>(Kind::headroom)]) == "Headroom");
     assert(category_count(Kind::headroom) == 4 && std::string_view(category_names(Kind::headroom)[2]) == "New connection");
     StartLog log;
-    log.record({800'000, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::headroom, Outcome::failed, no_track, 1, 0});
+    log.record({800'000, Prior{1}, Host::mega, Storage::stored, Format::flac, Kind::headroom, Outcome::failed, 0, no_track, 1, 0});
     log.record({3'000'000, Prior{0}, Host::mega, Storage::stored, Format::flac, Kind::headroom});
     const auto binned = log.binned({.kind = Kind::headroom});
     assert(binned.failed[1].total() == 1 && binned.completed[0].total() == 1);

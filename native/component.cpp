@@ -724,7 +724,7 @@ void record_read(doujin::stats::Kind kind, int category, std::chrono::steady_clo
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(took).count();
         doujin::read_log.record({static_cast<std::uint64_t>(std::max<std::int64_t>(us, 0)),
                                  static_cast<doujin::stats::Prior>(category), host, storage, format, kind,
-                                 outcome, reading_track(), 1, bytes});
+                                 outcome, 0, reading_track(), 1, bytes});
     } catch (...) {
     }
 }

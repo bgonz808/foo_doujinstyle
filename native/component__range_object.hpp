@@ -138,7 +138,7 @@ public:
                                      static_cast<doujin::stats::Prior>(category), stats_host_, storage, format,
                                      doujin::stats::Kind::prewarm,
                                      category == 2 ? doujin::stats::Outcome::failed : doujin::stats::Outcome::completed,
-                                     track, requests, bytes});
+                                     0, track, requests, bytes});
         } catch (...) {
         }
     }
@@ -152,7 +152,7 @@ public:
         try {
             doujin::stats::Start sample{std::max<std::uint64_t>(distance, 1), static_cast<doujin::stats::Prior>(category),
                                         stats_host_, doujin::stats::Storage::compressed, format,
-                                        doujin::stats::Kind::archive_cursor, doujin::stats::Outcome::completed, track,
+                                        doujin::stats::Kind::archive_cursor, doujin::stats::Outcome::completed, 0, track,
                                         requests, bytes};
             sample.stages = stages;
             sample.timeline = timeline;
@@ -213,7 +213,7 @@ public:
                                      static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
                                      static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)),
                                      doujin::stats::Kind::cursor, doujin::stats::Outcome::completed,
-                                     reading_track(), 1, distance});
+                                     0, reading_track(), 1, distance});
         } catch (...) {
         }
     }
@@ -1155,7 +1155,7 @@ private:
                                      stats_host_,
                                      static_cast<doujin::stats::Storage>(stats_storage_.load(std::memory_order_relaxed)),
                                      static_cast<doujin::stats::Format>(stats_format_.load(std::memory_order_relaxed)), kind,
-                                     doujin::stats::Outcome::completed, reading_track(), requests, bytes});
+                                     doujin::stats::Outcome::completed, 0, reading_track(), requests, bytes});
         } catch (...) {
         }
     }
