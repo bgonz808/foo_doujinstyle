@@ -349,6 +349,13 @@ int main() {
             assert(std::string_view(judge({.us = 100, .bytes = 19 * mib, .unit = 20 * mib}).why) == "all of it fetched");
             assert(std::string_view(judge({.us = 100, .bytes = 12 * mib, .unit = 20 * mib}).why) == "over half of it fetched");
             assert(std::string_view(judge({.us = 100, .bytes = 30 * mib, .unit = 20 * mib}).why) == "all of it fetched");
+            // The share is of what the start itself read: what another reader or read-ahead fetched meanwhile is not its own.
+            assert(std::string_view(judge({.us = 100, .bytes = 3 * mib, .unit = 20 * mib}).why) == "over a tenth of it fetched");
+            assert(level({.us = 100, .bytes = 3 * mib, .unit = 20 * mib, .used = mib / 2}) == Level::fine);
+            assert(level({.us = 100, .bytes = 3 * mib, .unit = 20 * mib, .used = 0}) == Level::fine);
+            assert(std::string_view(judge({.us = 100, .bytes = 3 * mib, .unit = 20 * mib, .used = 19 * mib}).why) ==
+                   "over a tenth of it fetched");  // never more than was fetched
+            assert(std::string_view(judge({.us = 100, .bytes = 19 * mib, .unit = 20 * mib, .used = 19 * mib}).why) == "all of it fetched");
             // Requests: many, and many small ones.
             assert(level({.us = 100, .requests = 7, .bytes = 3 * mib}) == Level::fine);
             assert(level({.us = 100, .requests = 8, .bytes = 3 * mib}) == Level::warning);
@@ -377,7 +384,7 @@ int main() {
         const auto rows = export_rows(slow, "starts");
         assert(rows.find("\t7300000\tus\t0\t0\t0,0,0,0,0,0,0,0\t\t1\t5-60s\terror\t5 s or more\t\t\n") != rows.npos);
         assert(rows.find("\tcancelled\t7300000\tus\t0\t0\t\t\t\t\t\t\t\t\n") != rows.npos);  // left before audio: no band, no mark
-        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\texplained\n"));
+        assert(std::string(export_header).ends_with("\treference\tpolicy\tband\tmark\twhy\tsize\texplained\tused\n"));
     }
     assert(measures_rate(Kind::throughput) && !measures_rate(Kind::window) && !measures_rate(Kind::first_byte));
 
@@ -453,10 +460,20 @@ int main() {
         with.explained = time_code(800'000);
         told.record(with);
         const auto told_rows = export_rows(told, "starts");
-        assert(std::string(export_header).ends_with("\tmark\twhy\tsize\texplained\n"));
-        const auto last = told_rows.substr(told_rows.rfind('\t') + 1);
-        const auto explained = std::stoull(last);
+        assert(std::string(export_header).ends_with("\tmark\twhy\tsize\texplained\tused\n"));
+        const auto used_at = told_rows.rfind('\t');
+        const auto explained = std::stoull(told_rows.substr(told_rows.rfind('\t', used_at - 1) + 1));
         assert(explained > 760'000 && explained < 840'000);
+        // What a start itself read is kept in 64 KiB blocks, rounded up, in a record no larger than before.
+        static_assert(sizeof(Start) == 72);
+        Start reading{};
+        assert(!reading.used_known() && reading.used() == 0);
+        reading.used(0);
+        assert(reading.used_known() && reading.used() == 0);
+        reading.used(100'000);
+        assert(reading.used() == 131'072);
+        reading.used(1);
+        assert(reading.used() == 65'536);
         // The timelines kept for starts and seeks are written out by the row they belong to.
         StartLog traced;
         Start plain_start{};

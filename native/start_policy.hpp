@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace doujin::policy {
 
@@ -32,6 +33,7 @@ struct Measured {
     std::uint32_t requests = 0;
     std::uint64_t bytes = 0;   // fetched for it
     std::uint64_t unit = 0;    // the size of what is played (a member; a CUE track's own stretch); 0: not known
+    std::optional<std::uint64_t> used = std::nullopt;  // what the start itself read that was not already held; none: not known
 };
 struct Verdict {
     Level level = Level::fine;

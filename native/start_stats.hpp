@@ -201,6 +201,10 @@ struct Start {
     // known. In the record's padding: a start stays 72 bytes.
     std::uint16_t unit_blocks = 0;
     static constexpr std::uint64_t unit_block = 65'536;
+    // What the start itself read that was not already held, in the same blocks rounded up.
+    bool used_known() const { return false; }
+    std::uint64_t used() const { return 0; }
+    void used(std::uint64_t) {}
     std::uint64_t unit() const { return unit_blocks * unit_block; }
     void unit(std::uint64_t size) {
         unit_blocks = static_cast<std::uint16_t>(std::min<std::uint64_t>((size + unit_block - 1) / unit_block, UINT16_MAX));
