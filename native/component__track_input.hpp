@@ -154,7 +154,11 @@ public:
                 bytes_at_open_ = doujin::stats::counted_from(session_reused_, archive_resource_->body_bytes());
                 const auto& resource = archive_resource_;
                 // Containers without a central directory (RAR) carry the stored member's data location.
-                const auto entry = descriptor_.member_data
+                // An archive that only foobar2000's archive unpacker reads has no member places to look up.
+                const auto* named = doujin::content::archive_format_named(descriptor_.container);
+                const auto& container = named && !named->member_places ? *named : zip_container;
+                const auto entry = &container != &zip_container ? std::optional<doujin::ZipMember>{}
+                    : descriptor_.member_data
                     ? doujin::member_from_data(*descriptor_.member_data, resource->size(), descriptor_.member_coding)
                     : locate_member(*resource, descriptor_.member, abort, descriptor_.zip_locator, descriptor_.member_at);
                 if (!entry && (descriptor_.zip_locator || descriptor_.member_data))
@@ -242,13 +246,13 @@ public:
                     storage_ = doujin::stats::Storage::host_reader;
                     member_format_ = stats_format();
                     archive_resource_->stats_context(storage_, member_format_);
-                    console::print(("DoujinStyle: no reader for this member's packing (ZIP method " +
-                                    (entry ? std::to_string(entry->method) : std::string("unknown")) +
+                    console::print(("DoujinStyle: no reader for this member (" + std::string(container.catalog_format) +
+                                    (entry ? " method " + std::to_string(entry->method) : std::string()) +
                                     "); foobar2000's archive unpacker (foo_unpack) unpacks it").c_str());
-                    const auto outer = std::string(archive_prefix) + locator + std::string(zip_container.outer_suffix);
+                    const auto outer = std::string(archive_prefix) + locator + std::string(container.outer_suffix);
                     pfc::string8 member_path;
                     archive_impl::g_make_unpack_path(member_path, outer.c_str(), descriptor_.member.c_str(),
-                                                     std::string(zip_container.unpack_type).c_str());
+                                                     std::string(container.unpack_type).c_str());
                     path = member_path.c_str();
                     filesystem::g_open_read(source, path.c_str(), abort);
                 }

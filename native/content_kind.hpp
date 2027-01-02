@@ -63,10 +63,12 @@ struct ArchiveFormat {
     std::string_view unpack_type, outer_suffix, catalog_format;
     Kind kind;
     bool publishable;
+    // The component reads members at places it keeps. Without, only foobar2000's archive unpacker reads the format.
+    bool member_places;
 };
 inline constexpr ArchiveFormat archive_formats[] = {
-    {"zip", ".zip", "zip", Kind::zip, true}, {"rar", ".rar", "rar", Kind::rar4, true},
-    {"rar", ".rar", "rar", Kind::rar5, true}, {"7z", ".7z", "7z", Kind::seven_zip, false},
+    {"zip", ".zip", "zip", Kind::zip, true, true}, {"rar", ".rar", "rar", Kind::rar4, true, true},
+    {"rar", ".rar", "rar", Kind::rar5, true, true}, {"7z", ".7z", "7z", Kind::seven_zip, false, false},
 };
 
 // Raised whenever a build reads a format or a host's files that builds before it could not: an inspection that
@@ -119,6 +121,17 @@ inline std::string_view name(Kind kind) {
 
 inline const ArchiveFormat* archive_format(Kind kind) {
     for (const auto& format : archive_formats) if (format.kind == kind) return &format;
+    return nullptr;
+}
+
+// The archive format an outer address ends with, and the one the catalog names: none for any other.
+inline const ArchiveFormat* archive_format_of_address(std::string_view address) {
+    for (const auto& format : archive_formats)
+        if (address.size() > format.outer_suffix.size() && address.ends_with(format.outer_suffix)) return &format;
+    return nullptr;
+}
+inline const ArchiveFormat* archive_format_named(std::string_view name) {
+    for (const auto& format : archive_formats) if (format.catalog_format == name) return &format;
     return nullptr;
 }
 

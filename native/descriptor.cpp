@@ -1,5 +1,6 @@
 #include "descriptor.hpp"
 #include "zip_catalog.hpp"
+#include "content_kind.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -774,7 +775,8 @@ Descriptor parse_descriptor(std::string_view text) {
             result.member_at = parse_member_at(value);
         }
         else if (key == "ARCHIVE_CONTAINER") {
-            if (!result.container.empty() || (value != "rar" && value != "file"))
+            const auto* format = content::archive_format_named(value);
+            if (!result.container.empty() || (value != "rar" && value != "file" && (!format || format->member_places)))
                 throw std::runtime_error("unsupported archive container");
             result.container = value;
         }
@@ -814,8 +816,13 @@ Descriptor parse_descriptor(std::string_view text) {
     if (result.zip_locator && result.member.empty()) throw std::runtime_error("ZIP locator requires a member");
     if (result.member_at && (result.member.empty() || result.zip_locator || result.member_data))
         throw std::runtime_error("a member position belongs to a ZIP member found by name");
-    if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
-        (result.member_data && result.zip_locator))
+    // A member of an archive that only foobar2000's archive unpacker reads is named, with no place of its own.
+    const auto* named = content::archive_format_named(result.container);
+    if (named && !named->member_places) {
+        if (result.member.empty() || result.member_data || result.zip_locator || result.member_coding || result.track_frames)
+            throw std::runtime_error("a member of an archive read by the archive unpacker is named and nothing else");
+    } else if (result.container.empty() != !result.member_data || (result.member_data && result.member.empty()) ||
+               (result.member_data && result.zip_locator))
         throw std::runtime_error("archive container requires member data and a member");
     // A download that is one audio file is its own member: from its first byte, not packed, never part of a CUE image.
     if (result.container == "file" && (result.member_data->offset != 0 || result.member_coding || result.track_frames))
