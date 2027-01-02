@@ -345,6 +345,21 @@ int main(int argc, char** argv) {
         expect_error([bad] { doujin::parse_descriptor(std::string("DOUJIN-TRACK 1\nURL=https://download.example/a.rar\n"
                                                                   "MEMBER=a.flac\n") + bad); });
     expect_error([] { doujin::parse_descriptor("DOUJIN-TRACK 1\nURL=https://download.example/a.flac\nCUE_FRAMES=0:\n"); });
+    // A member of an archive that only foobar2000's archive unpacker reads is named, with no place of its own.
+    const auto unpacked = []() -> std::optional<decltype(doujin::parse_descriptor(""))> {
+        try {
+            return doujin::parse_descriptor(
+                "DOUJIN-TRACK 1\nURL=https://download.example/a.7z\nMEMBER=Disc 1/01 a.flac\nARCHIVE_CONTAINER=7z\n");
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }();
+    assert(unpacked && unpacked->container == "7z" && unpacked->member == "Disc 1/01 a.flac" && !unpacked->member_data);
+    for (const char* bad : {"ARCHIVE_CONTAINER=7z\n", "MEMBER=a.flac\nARCHIVE_CONTAINER=tar\n",
+                            "MEMBER=a.flac\nARCHIVE_CONTAINER=7z\nCUE_FRAMES=0:\n",
+                            "MEMBER=a.flac\nARCHIVE_CONTAINER=7z\nMEMBER_CODING=rar29:4194304\n",
+                            "MEMBER=a.flac\nARCHIVE_CONTAINER=7z\nMEMBER_AT=12\n"})
+        expect_error([bad] { doujin::parse_descriptor(std::string("DOUJIN-TRACK 1\nURL=https://download.example/a.7z\n") + bad); });
     assert(doujin::zip_filename_crc("123456789") == 0xcbf43926u);
     auto japanese_zip = doujin::make_single_member_zip({0, 3, 3, 0x8c736521, 0}, "xxxx.mp3");
     const auto& raw = from_descriptor.zip_locator->raw_name;
