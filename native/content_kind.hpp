@@ -118,6 +118,10 @@ inline const ArchiveFormat* archive_format(Kind kind) {
     return nullptr;
 }
 
+// The archive format an outer address ends with, and the one the catalog names: none for any other.
+inline const ArchiveFormat* archive_format_of_address(std::string_view) { return nullptr; }
+inline const ArchiveFormat* archive_format_named(std::string_view) { return nullptr; }
+
 inline Kind kind_from_extension(std::string_view filename) {
     const auto base = filename.substr(filename.find_last_of("/\\") == filename.npos ? 0 : filename.find_last_of("/\\") + 1);
     const auto dot = base.rfind('.');

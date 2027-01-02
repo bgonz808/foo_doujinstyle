@@ -72,6 +72,18 @@ int main() {
     assert(doujin::content::archive_format(Kind::rar5)->unpack_type == "rar");
     assert(doujin::content::archive_format(Kind::flac) == nullptr);
     assert(doujin::content::name(Kind::rar5) == "rar5");
+    // An outer address says which of foobar2000's archive readers takes it: every format in the table, no other.
+    using doujin::content::archive_format_of_address;
+    using doujin::content::archive_format_named;
+    assert(archive_format_of_address("doujinarchive://6162.zip") && archive_format_of_address("doujinarchive://6162.zip")->unpack_type == "zip");
+    assert(archive_format_of_address("doujinarchive://6162.7z") && archive_format_of_address("doujinarchive://6162.7z")->unpack_type == "7z");
+    assert(archive_format_of_address("doujinarchive://6162.rar") && archive_format_of_address("doujinarchive://6162.rar")->unpack_type == "rar");
+    assert(archive_format_of_address("doujinarchive://6162.flac") == nullptr);
+    assert(archive_format_of_address("doujinarchive://6162") == nullptr);
+    assert(archive_format_of_address(".7z") == nullptr);  // a suffix alone names nothing
+    assert(archive_format_named("7z") && archive_format_named("7z")->outer_suffix == ".7z");
+    assert(archive_format_named("rar") && archive_format_named("rar")->unpack_type == "rar");
+    assert(archive_format_named("file") == nullptr);
 
     // Catalog probe routes MP3 by content: a mislabelled MP3 is parsed and flagged...
     auto mislabelled = doujin::catalog_audio_prefix(id3v2(10) + mpeg_frames(2), ".flac", 5000);
