@@ -59,5 +59,20 @@ int main() {
         assert(track_text.find(absent) == std::string::npos);
     const auto track = doujin::parse_descriptor(track_text);
     assert(track.container == "7z" && track.member == "Disc 1/01 a.flac" && !track.member_data);
+
+    // A later inspection of the same archive by the worker, which reads nothing of it, does not lose the list.
+    const auto db = doujin::connect(":memory:", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+    doujin::execute(db.get(), "CREATE TABLE copies (id INTEGER PRIMARY KEY,share_url TEXT,host TEXT,offer TEXT,"
+                              "archive_checked INTEGER,archive_error TEXT,archive TEXT)");
+    doujin::execute(db.get(), "INSERT INTO copies VALUES (7,'https://www.mediafire.com/file/abc/Album.7z/file','mediafire.com','{}',NULL,NULL,NULL)");
+    doujin::save_archive(db.get(), {{"id", 7}, {"archive", kept}, {"now", 1000}, {"error", nullptr}});
+    doujin::save_archive(db.get(), {{"id", 7}, {"archive", {{"format", "7z"}, {"archive_bytes", 76'021'400}, {"inspection", "No ZIP directory available"}}},
+                                    {"now", 2000}, {"error", nullptr}});
+    auto stored = doujin::document(db.get(), "SELECT archive FROM copies WHERE id=?", 7);
+    assert(stored.is_object() && stored.value("audio_members", 0) == 2 && stored.value("listed_by", std::string()) == "foo_unpack");
+    // An archive of another size at the same link is another archive: its list goes.
+    doujin::save_archive(db.get(), {{"id", 7}, {"archive", {{"format", "7z"}, {"archive_bytes", 5}}}, {"now", 3000}, {"error", nullptr}});
+    stored = doujin::document(db.get(), "SELECT archive FROM copies WHERE id=?", 7);
+    assert(stored.is_object() && !stored.contains("audio_members"));
     return 0;
 }
